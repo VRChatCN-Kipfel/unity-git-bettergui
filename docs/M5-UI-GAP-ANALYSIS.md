@@ -510,14 +510,31 @@ grep "public" Editor/GitSession.cs | Select-String "UnstageHunk|RunDiffUnified0|
 
 ## 7. 已知局限与 captain 决议（2026-10-12）
 
-1. **Rebased 自行截图未达成**（已如实记录，无需补救）。
-   Rebased 启动阻塞在 IntelliJ 项目信任对话框（"Trust Project and Open
-   'unity-git-bettergui'?"），点击该按钮需人工批准（computer use 手动批准模式），
-   会话内无法自动完成。已改用官方 README 截图（覆盖 Log + Commit 面板）；
-   Diff/Blame/Merge3/Conflict 面板的视觉基线依赖 t2 源码深读，无截图证据。
-   **决议**：接受此局限。理由：(a) 官方截图是权威视觉基线，优于自行截图；
-   (b) 其余四个面板的语义已由 t2 逐条 `path:line` 覆盖，视觉缺失不影响矩阵结论；
-   (c) 若日后需要，人工点一次 Trust Project 即可补拍，成本极低，不必现在阻塞。
+1. **Rebased 打开本仓库的实拍截图：已采集，但因隐私主动撤下，未入库**。
+   经过：首轮采集受阻——Rebased 启动阻塞在 IntelliJ 项目信任对话框
+   （"Trust Project and Open 'unity-git-bettergui'?"），点击该按钮需逐次人工批准，
+   而当时用户不在电脑前，故首轮仅用官方 README 截图。用户回来后批准了 computer use，
+   captain 成功补拍三张**打开本仓库实际数据**的截图（Log 面板全景 / 提交详情面板 /
+   分支下拉+泳道），并一度提交入库（`0d38661`）。
+   随后用户提示"图片和个人隐私信息谨慎考虑后再入库"——**该三张截图含真实隐私数据**
+   （作者真实姓名与邮箱、完整 commit hash、时间戳、远程分支名），
+   且当时的提交信息正文还把邮箱明文写了进去，构成双重泄露。
+   **处置**：经用户临时授权改写历史（这些提交从未推送，`origin/main` 仍为 `0f4ec5e`），
+   已用 `git rebase --onto` 将 `0d38661` 与其 revert 提交从 `main` 剔除，
+   本地缓存中的原始截图一并删除，含 PII 的备份分支也已删除。
+   **当前状态**：`main` 上仅保留官方截图
+   [rebased-official-screenshot.png](screenshots/rebased-official-screenshot.png)
+   （DetachHead/rebased 作者自己发布的 UI，不含本仓库数据）。
+
+   **沉淀的纪律（后续所有调研/文档一律遵守）**：
+   - 凡要入库的截图，先检查是否含真实姓名、邮箱、token、完整 hash、内网地址；
+   - 确有必要时用测试仓库/脱敏数据重拍，而非直接截真实仓库；
+   - 提交信息正文同样不得出现上述信息（本次的第二重泄露就在消息里）；
+   - 拿不准就先不入库，把结论用文字写清，交由仓库作者判断。
+
+   **仍未覆盖的面板**：Diff Viewer 独立视图、Blame、Merge3/Conflict 无视觉证据
+   （语义已由 t2 逐条 `path:line` 覆盖）。如需补齐，应在**测试仓库**中制造冲突/打开
+   大文件后拍摄，勿再直接截真实仓库。
 
 2. **`Editor/UIElementsProbe.cs` 探针文件的去留**——**决议：删除，不提交**。
    理由：(a) 它是为产出 §2 而写的一次性工具，使命已完成；
