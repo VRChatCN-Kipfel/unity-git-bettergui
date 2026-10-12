@@ -282,4 +282,51 @@ Git 实现 `GitRefManager.groupForTable`（`plugins/git4idea/backend/src/log/Git
 
 ---
 
+## 9. P0 首选方案与开关总则
+
+### 9.1 P0 首选方案：把行虚拟化交给 UITK（messageColumn → MultiColumnListView）
+
+§1.1 给出的「重构 `GraphTable.SetData`/`PaintGraph` 为按可见区间构建」只是**保底改法**。首选方案是把消息列换成 UITK 的列表控件，让引擎负责行回收与命中测试，图谱列退化为一个按可见区间绘制的 cell 渲染器：
+
+```
+messageColumn  → MultiColumnListView（itemsSource = List<GitLogEntry>，单 Column）
+graphColumn    → 不再是全表 Painter2D 覆盖层，而是「按当前可见行区间」计算的绘制器
+                  （scrollOffset → 首/末可见行 → 只画该区间的边与节点）
+```
+
+依据：
+
+- **(a) 我方 Unity 2022.3.22f1 实测**：`MultiColumnListView` + `Columns`/`Column` 可用，见 `docs/M5-UNITY-UIELEMENTS-PROBE.md`（captain 侧 Unity 控件实测结论）。这正是本仓库此前缺的那块能力。
+- **(b) JetBrains 侧同一思想**：`GraphTableModel.kt:46-48` 的 `getRowCount()` 只返回 `visibleCommitCount`、从不物化行对象；渲染由 Swing 的 viewport 驱动。也就是说"数据只提供计数、UI 只画可见区间"在 JetBrains 是既定架构，不是可选项。
+- **(c) 优于手写 `scrollOffset` 分页的理由**：
+  1. UITK 负责行元素回收、滚动偏移换算与指针命中，本仓库不必再维护一套自己的分页/裁剪状态机（当前 `Editor/GraphTable.cs:114` 的 `style.height = printer.Rows * RowHeight` 就是手写全量方案的直接症状）；
+  2. `ChangesTree` 已证明 `TreeView` 在本仓库可用（`Editor/ChangesTree.cs:64-73`），列表控件路线在本仓库不是未知领域；
+  3. 命中/选择事件由控件统一派发，键盘导航（§6 缺口）可以顺势挂到控件的 `selectedIndicesChanged` 与 `Event.current` 上，不必自己实现行索引→命中测试的全套逻辑。
+
+保留不变的部分：`RowPrinter`（`Editor/GraphEngine/RowPrinter.cs`）的打印元素模型、长边判定（`:36-45`）、per-cell graphWidth 口径（`:66-71`）全部可以继续复用——它们本身就是"按行查询"的纯数据层，与上层用不用虚拟化无关。这也意味着本次改造的边界是 `GraphTable` 一个文件加 `GitWindow.BuildLogPage()` 的组装（`Editor/GitWindow.cs:2747-2761`），不动图谱引擎。
+
+### 9.2 开关总则：做减法时必须保留可回退的开关
+
+**总则**：凡本路线图中"先砍掉/先不显示某项能力"的条目，都必须同时落一个默认关闭（或默认开启）的布尔开关，使其可回退；不允许留下"只能改代码才能恢复"的减法。这不只是工程习惯，而是本仓库参照系（JetBrains 与 Rebased）用反复横跳换来的结论。
+
+**可直接照搬的 JetBrains 模式**：
+
+| 组成 | 证据 |
+|---|---|
+| 属性声明 | `platform/vcs-log/impl/src/com/intellij/vcs/log/impl/MainVcsLogUiProperties.java:16` — `SHOW_LONG_EDGES = new VcsLogUiProperty<>("Graph.ShowLongEdges")`；同文件另有 `SHOW_CHANGES_FROM_PARENTS` |
+| 开关动作 | `.../ui/actions/ShowLongEdgesAction.java:13-16`、`.../ui/actions/ShowChangesFromParentsAction.java:23-27` — 均继承 `BooleanPropertyToggleAction`，只实现 `getProperty()`，十几行即可落地 |
+| 属性变化 → 重算闭环 | `.../ui/CommonVcsLogUiImpl.java:85-114` — 监听 `SHOW_LONG_EDGES` 变化，与 `actionController.areLongEdgesHidden()` 比对后调用 `setLongEdgesHidden()`；`VcsLogAsyncChangesTreeModel.kt:83-90` 对 `SHOW_CHANGES_FROM_PARENTS` 是同一套路（setter 写属性 → 属性监听 → 重建树） |
+| 开关未开时的空态引导 | `.../ui/frame/VcsLogChangesTreeComponents.kt:96-101` — 父分组关闭时不"消失"，而是在空态给出 "Show changes to parents" 链接，一键打开 |
+
+即：**属性 + Toggle 动作 + 属性变化监听重算 + 空态引导链接**四件套，缺一件都会退化成"改代码才能恢复"的死减法。
+
+**现实来源**：Rebased 在砍 IDE 功能时反复横跳——先禁用索引、后又重新启用；先砍 run configurations、后又补回——最终靠开关收场。同样的教训在本路线图中直接适用：
+
+- `SHOW_LONG_EDGES`（§4 缺口）：长边中部不画是性能优化，必须可逆；JetBrains 用 `showLongEdges` 同时切 `longEdgeSize`/`visiblePartSize`/`edgeWithArrowSize` 三组阈值（`PrintElementGeneratorImpl.kt:44-51`），即开关同时决定几何口径，不是单纯显隐。
+- `SHOW_CHANGES_FROM_PARENTS`（§5 缺口）：本仓库当前"始终显示父分组"（`Editor/GitWindow.cs:2512-2527`），补开关时应采用 JetBrains 的**默认关闭 + 空态链接**，而不是默认打开后让用户自己去设置里关。
+
+**本仓库落地建议**：照 `kf.gitui.branches.paneVisible`（`Editor/GitWindow.cs:2549-2550`，`EditorPrefs` 持久化布尔）的既有形状加 `EditorPrefs` key，UI 侧沿用已有的按钮/菜单承载（`Editor/GitWindow.cs:2577-2580` 的工具条按钮模式），无需新建设置页。
+
+---
+
 *本清单所有行号均基于 `D:\.cache\rebased-src` 当前 checkout；本仓库行号基于 `E:\Users\30885\unity-git-bettergui` 当前工作区。*
