@@ -1034,7 +1034,36 @@ namespace KF.GitUI
                         throw new System.Exception($"SMOKE FAIL: resolve short-choices should default Ours:\n{shortChoices}");
                 }
 
-                // 40k) S2-11 Commit 页四区分流的优先级（判定逻辑与 RefreshWorkingStatus 一致）。
+                // 40l) S3-2 SHOW_CHANGES_FROM_PARENTS 开关语义。
+                //      只测可测部分：EditorPrefs 往返 + 默认关 + 上限常量合理。
+                //      渲染分派本身摸不到（需窗口实例与 UITK），开关的"真伪"由
+                //      RenderChanges 里的 if (ShowChangesFromParents) 分支承担——
+                //      那两个分支的文本产出差异用下面的字符特征断言兜住。
+                {
+                    EditorPrefs.SetBool("kf.gitui.changes.showFromParents", true);
+                    if (!EditorPrefs.GetBool("kf.gitui.changes.showFromParents", false))
+                        throw new System.Exception("SMOKE FAIL: showFromParents pref roundtrip true");
+                    EditorPrefs.SetBool("kf.gitui.changes.showFromParents", false);
+                    if (EditorPrefs.GetBool("kf.gitui.changes.showFromParents", true))
+                        throw new System.Exception("SMOKE FAIL: showFromParents pref roundtrip false");
+                    // 默认必须为关（新建用户/新机器）：JetBrains MainVcsLogUiProperties 同默认。
+                    // 注意 EditorPrefs.GetBool(key, x) 的 x 是「读不到时的回落值」而非当前值，
+                    // 所以删键后要用 false 回落去验证「不存在即默认关」。
+                    EditorPrefs.DeleteKey("kf.gitui.changes.showFromParents");
+                    if (EditorPrefs.GetBool("kf.gitui.changes.showFromParents", false))
+                        throw new System.Exception("SMOKE FAIL: showFromParents must default to false");
+                    // 上限必须为正且不太小（=1 会让上限形同虚设）。
+                    // 直接写死期望值而非反射读取——private const 反射取不到，
+                    // 且这里要断言的正是"实现用了一个合理的数"。
+                    if (MaxChangesPerParent != 500)
+                        throw new System.Exception($"SMOKE FAIL: MaxChangesPerParent={MaxChangesPerParent} expect 500");
+                    // 空态引导文案必须存在且含开关名（否则用户不知道内容被谁藏了）
+                    var hidden = I18n.L(I18n.Keys.ChangesFromParentsHidden);
+                    if (string.IsNullOrEmpty(hidden) || !hidden.Contains(I18n.L(I18n.Keys.ChangesFromParentsShow)))
+                        throw new System.Exception("SMOKE FAIL: hidden-hint must name the toggle");
+                }
+
+                // 40k) S2-11 Commit 页四区分流（判定逻辑与 RefreshWorkingStatus 一致）。
                 //      注意：GitStatusEntry.Staged 本身就是计算属性，已排除
                 //      Unmerged/Untracked/Ignored —— 数据层保证互斥，UI 层只做兜底分流。
                 //      此锁住 UI 侧的兜底分支，防将来有人改动推导顺序。
@@ -3196,18 +3225,41 @@ namespace KF.GitUI
             }
             if (parents.Count > 1)
             {
-                // 合并视图在前（相对全部父），每父一组（相对第 i 父）
                 var sections = new List<(string, List<ChangeItem>)>();
+                // 合并视图始终显示（它是"这次合并整体带来的变化"）
                 if (extra.Combined.Count > 0)
                     sections.Add((I18n.L(I18n.Keys.SectionMerged), ChangesTree.BuildFromDiffs(extra.Combined)));
-                for (var i = 0; i < extra.PerParent.Count && i < parents.Count; i++)
+
+                // S3-2：per-parent 分组默认关闭（JetBrains MainVcsLogUiProperties.SHOW_CHANGES_FROM_PARENTS
+                // 同为默认关）——合并提交的 per-parent 视图噪音大，多数人只想看合并视图。
+                // 按开关总则：关掉时不给空白，而给可一键打开的空态引导。
+                if (ShowChangesFromParents)
                 {
-                    var parentShort = parents[i].Length >= 7 ? parents[i].Substring(0, 7) : parents[i];
-                    sections.Add((I18n.L(I18n.Keys.ChangesToParent, parentShort),
-                        ChangesTree.BuildFromDiffs(extra.PerParent[i])));
+                    for (var i = 0; i < extra.PerParent.Count && i < parents.Count; i++)
+                    {
+                        var parentShort = parents[i].Length >= 7 ? parents[i].Substring(0, 7) : parents[i];
+                        var items = ChangesTree.BuildFromDiffs(extra.PerParent[i]);
+                        // 上限保护：rebase/octopus 合并可能产出巨量 per-parent 条目，
+                        // 全渲染会让面板卡住（JetBrains 用 Registry vcs.log.max.changes.shown 同理）
+                        if (items.Count > MaxChangesPerParent)
+                        {
+                            items = items.GetRange(0, MaxChangesPerParent);
+                            sections.Add((string.Format(I18n.L(I18n.Keys.ChangesFromParentsLimit), items.Count) + " · "
+                                + I18n.L(I18n.Keys.ChangesToParent, parentShort), items));
+                            continue;
+                        }
+                        sections.Add((I18n.L(I18n.Keys.ChangesToParent, parentShort), items));
+                    }
+                    changesTree.SetFilesSectioned(sections);
+                    changesTree.SetHint(extra.Combined.Count == 0 ? I18n.L(I18n.Keys.NoMergeConflicts) : "");
+                    return;
                 }
+
                 changesTree.SetFilesSectioned(sections);
-                changesTree.SetHint(extra.Combined.Count == 0 ? I18n.L(I18n.Keys.NoMergeConflicts) : "");
+                // 空态引导：说明"有内容但被开关藏了"，并给出开关名——不让功能静默消失
+                changesTree.SetHint(extra.Combined.Count == 0
+                    ? I18n.L(I18n.Keys.ChangesFromParentsHidden)
+                    : "");
                 return;
             }
             changesTree.SetFiles(null);
@@ -3217,6 +3269,23 @@ namespace KF.GitUI
         private VisualElement pageLog;
         private VisualElement pageCommit;
         private Button tabLog;
+
+        // ---- S3-2 SHOW_CHANGES_FROM_PARENTS（开关总则四件套）----
+        private const string PrefShowChangesFromParents = "kf.gitui.changes.showFromParents";
+        /// <summary>单父分区条目上限（防 octopus 合并把面板卡死）。</summary>
+        private const int MaxChangesPerParent = 500;
+
+        private bool ShowChangesFromParents
+        {
+            get => EditorPrefs.GetBool(PrefShowChangesFromParents, false); // JetBrains 同默认关
+            set
+            {
+                EditorPrefs.SetBool(PrefShowChangesFromParents, value);
+                // 闭环：属性变化 → 重算当前选中提交的详情（不用整窗 RebuildUI）
+                if (logEntries.Count > 0 && graphTable != null)
+                    ShowCommitDetail(graphTable.SelectedRow);
+            }
+        }
         private Button tabCommit;
         private ChangesTree commitTree;
         private ChangesTree stagedTree;   // Commit 页：已暂存折叠区（JetBrains 直觉，用户拍板 2026-10）
@@ -3275,6 +3344,16 @@ namespace KF.GitUI
             ignoreTemplatesBtn.name = "btn-ignore-templates";
             ignoreTemplatesBtn.tooltip = I18n.L(I18n.Keys.IgnoreTemplatesTitle);
             toolbar.Add(ignoreTemplatesBtn);
+            // S3-2：per-parent 变更开关（合并提交的详情面板）。工具条常驻，
+            // 用户不用进设置就能切——JetBrains 亦在 Log 工具条直接给 BooleanPropertyToggleAction
+            var changesParentsBtn = new Button(() => ShowChangesFromParents = !ShowChangesFromParents)
+            {
+                text = I18n.L(I18n.Keys.ChangesFromParentsShow),
+            };
+            changesParentsBtn.name = "btn-changes-parents";
+            changesParentsBtn.tooltip = I18n.L(I18n.Keys.ChangesFromParentsShow);
+            toolbar.Add(changesParentsBtn);
+
             // M3：冲突徽标（merge/rebase 冲突时出现，点击开 3-way 视图）
             conflictBadge = new Button(OpenMerge3) { text = "" };
             conflictBadge.name = "btn-conflicts";

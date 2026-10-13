@@ -130,6 +130,9 @@ namespace KF.GitUI
         public const string CommitUntrackedGroup = "commit.untrackedGroup";
         public const string CommitNoConflicts = "commit.noConflicts";
         public const string CommitNoUntracked = "commit.noUntracked";
+        public const string ChangesFromParentsShow = "changes.showFromParents";
+        public const string ChangesFromParentsHidden = "changes.fromParentsHidden";
+        public const string ChangesFromParentsLimit = "changes.fromParentsLimit";
         public const string CommitAuthor = "commit.author";
         public const string CommitAuthorDate = "commit.authorDate";
         public const string CommitAuthorHint = "commit.authorHint";
