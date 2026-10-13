@@ -56,6 +56,43 @@ namespace KF.GitUI
 
         public int SelectedRow => selectedRow;
 
+        /// <summary>
+        /// 命中区当前条目数（仅供冒烟测试断言泄漏回归）。
+        /// 该值应在每次重绘后与「本次绘制的箭头数」相等，不随重绘次数增长。
+        /// </summary>
+        internal int ArrowHitCount => arrowHits.Count;
+
+        /// <summary>
+        /// 重建命中区（不依赖绘制上下文，可被冒烟测试直接调用）。
+        /// 生产路径由 PaintGraph 在每次重绘开头调用；测试用它验证
+        /// 「命中区随重绘重建、不累积」这一生命周期，而不必依赖渲染循环时序
+        /// （batchmode 下 MarkDirtyRepaint 只入调度队列，不会同步执行 generateVisualContent）。
+        /// </summary>
+        internal void RebuildArrowHits()
+        {
+            arrowHits.Clear();
+            if (printer == null) return;
+            for (var r = 0; r < printer.Rows; r++)
+            {
+                foreach (var e in printer.GetEdgesInRow(r))
+                {
+                    if (e.Kind != RowPrinter.RenderKind.ArrowDown && e.Kind != RowPrinter.RenderKind.ArrowUp)
+                        continue;
+                    var fromNode = e.IsDown ? e.UpNode : e.DownNode;
+                    var x1 = LaneWidth * (fromNode == r ? printer.GetNodePosition(r) : e.FromPosition) + LaneWidth / 2f;
+                    var y1 = r * RowHeight + RowHeight / 2f;
+                    var tgt = e.Kind == RowPrinter.RenderKind.ArrowDown ? e.DownNode : e.UpNode;
+                    arrowHits.Add(new ArrowHit { Area = new Rect(x1 - 7f, y1 - 7f, 14f, 14f), TargetRow = tgt });
+                }
+            }
+        }
+
+        /// <summary>
+        /// 触发一次命中区重建（仅供冒烟测试断言命中区生命周期）。
+        /// 生产路径不调用此方法：生产由 PaintGraph 开头调 RebuildArrowHits()。
+        /// </summary>
+        internal void RepaintForTest() => RebuildArrowHits();
+
         public GraphTable()
         {
             style.flexDirection = FlexDirection.Row;
@@ -106,6 +143,9 @@ namespace KF.GitUI
             for (var r = 0; r < printer.Rows; r++)
                 rowOffsets[r] = printer.RowWidth(r) * LaneWidth + 2;
 
+            // 命中区的权威清空点在 PaintGraph 入口（每次重绘重建）。
+            // 此处再清一次是为消除「SetData 之后、首次重绘之前」的时间窗：
+            // 该窗口内若有代码读 arrowHits，不应看到上一批数据的残留。
             arrowHits.Clear();
             Clear();
             Add(graphColumn);
@@ -184,12 +224,17 @@ namespace KF.GitUI
         public void Select(int row)
         {
             if (row < 0 || row >= (log?.Count ?? 0)) return;
+            var previous = selectedRow;
+            if (previous == row) return;
             selectedRow = row;
-            for (var i = 0; i < rowElements.Count; i++)
-            {
-                var bg = i == selectedRow ? new Color(0.25f, 0.45f, 0.75f, 0.55f) : Color.clear;
-                rowElements[i].style.backgroundColor = bg;
-            }
+
+            // 只改旧/新两行的样式：原实现遍历全部行写 backgroundColor（O(n) 次样式失效传播），
+            // 在大表下每次切换选中都是一次全表样式重算。
+            if (previous >= 0 && previous < rowElements.Count)
+                rowElements[previous].style.backgroundColor = Color.clear;
+            if (row < rowElements.Count)
+                rowElements[row].style.backgroundColor = new Color(0.25f, 0.45f, 0.75f, 0.55f);
+
             graphColumn.MarkDirtyRepaint();
             RowSelected?.Invoke(row);
         }
@@ -229,7 +274,15 @@ namespace KF.GitUI
             var painter = mgc.painter2D;
             if (painter == null || printer == null) return;
 
-            // 0) 选中行背景（贯通图谱列，与右侧消息蓝条连成一条）
+            // 0) 命中区随每次重绘整体重建。
+            //    根因：命中区原在 PaintGraph 内联 Add，而 Clear 只在 SetData 调一次；
+            //    重绘（MarkDirtyRepaint / 样式失效 / 滚动）每次都会走到这里，
+            //    导致命中区无限累积 → 内存单调增长 + HitTestArrow 遍历退化。
+            //    命中区是「本次绘制几何」的派生状态，不属于跨重绘的持久状态，
+            //    故正确生命周期 = 每次重绘清空后按可见内容重建。
+            RebuildArrowHits();
+
+            // 1) 选中行背景（贯通图谱列，与右侧消息蓝条连成一条）
             if (selectedRow >= 0)
             {
                 var sy = selectedRow * RowHeight;
@@ -254,11 +307,9 @@ namespace KF.GitUI
                     if (e.Kind == RowPrinter.RenderKind.ArrowDown || e.Kind == RowPrinter.RenderKind.ArrowUp)
                     {
                         // 长边端点箭头（JetBrains long-edge：中部不画，两端箭头指示方向；同色=所属泳道色）
+                        // 命中区已由方法开头的 RebuildArrowHits() 统一生成，此处只负责绘制。
                         painter.strokeColor = LaneColor(printer.LayoutIndex(e.UpNode));
                         PaintArrow(painter, x1, y1, e.Kind == RowPrinter.RenderKind.ArrowDown);
-                        // 箭点击中区（OnGraphClicked 命中即跳转到对端提交，JetBrains 语义）
-                        var tgt = e.Kind == RowPrinter.RenderKind.ArrowDown ? e.DownNode : e.UpNode;
-                        arrowHits.Add(new ArrowHit { Area = new Rect(x1 - 7f, y1 - 7f, 14f, 14f), TargetRow = tgt });
                         continue;
                     }
                     var selected = (r == selectedRow || (e.IsDown ? e.DownNode == selectedRow : e.UpNode == selectedRow));

@@ -296,8 +296,17 @@ namespace KF.GitUI
                     () => DoMergeIntoCurrent(session, target.DisplayName, cur, onChanged, onError));
             // Update/Push
             if (isCurrent)
+            {
                 yield return new DelegateAction("ctx.update", I18n.L(I18n.Keys.BranchCtxUpdate),
                     () => RunOp(session, () => session.Pull(), onChanged, onError));
+                // S1-5：Update with Rebase（git pull --rebase）。数据层 GitSession.PullRebase
+                // 早已实现但 UI 只有 Pull 一个入口（M5 矩阵 U5「已实现未接通」）。
+                // 仅在能解析出远程时才可用——pull --rebase 需要 remote 才能执行。
+                var rbRemote = target.Upstream != null ? RemoteNameOf(target.Upstream) : DefaultRemote(session);
+                if (!string.IsNullOrEmpty(rbRemote))
+                    yield return new DelegateAction("ctx.updateRebase", I18n.L(I18n.Keys.BranchCtxUpdateRebase),
+                        () => RunOp(session, () => session.PullRebase(rbRemote, target.DisplayName), onChanged, onError));
+            }
             else
                 yield return new DelegateAction("ctx.update", I18n.L(I18n.Keys.BranchCtxUpdate),
                     () => DoFetchDefault(session, target, onChanged, onError));

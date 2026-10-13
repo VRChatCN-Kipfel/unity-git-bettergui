@@ -90,10 +90,20 @@ namespace KF.GitUI
         // M3 P2 blame
         public const string BlameTitle = "blame.title";
         public const string MenuBlame = "menu.blame";
+        public const string Merge3SideDeletedOurs = "merge3.sideDeletedOurs";
+        public const string Merge3SideDeletedTheirs = "merge3.sideDeletedTheirs";
+        public const string BlameLoading = "blame.loading";
+        public const string BlameColLine = "blame.col.line";
+        public const string BlameColCommit = "blame.col.commit";
+        public const string BlameColAuthor = "blame.col.author";
+        public const string BlameColContent = "blame.col.content";
+        public const string BlameTooltip = "blame.tooltip";
+        public const string BlameCopyHash = "blame.copyHash";
 
         // M3 hunk 操作菜单
         public const string DiffStageHunk = "diff.stageHunk";
         public const string DiffRevertHunk = "diff.revertHunk";
+        public const string DiffUnstageHunk = "diff.unstageHunk";
         public const string DiffBinary = "diff.binaryFiles";
         public const string DiffNoChanges = "diff.noChanges";
         public const string MenuCompareBranch = "menu.compareWithBranch";
@@ -121,6 +131,7 @@ namespace KF.GitUI
         public const string BranchCtxCheckout = "branch.ctx.checkout";
         public const string BranchCtxNewFrom = "branch.ctx.newFrom"; // {0}=基准分支/标签
         public const string BranchCtxUpdate = "branch.ctx.update";
+        public const string BranchCtxUpdateRebase = "branch.ctx.updateRebase";
         public const string BranchCtxPush = "branch.ctx.push";
         public const string BranchCtxFetch = "branch.ctx.fetch";
         public const string BranchCtxRename = "branch.ctx.rename";

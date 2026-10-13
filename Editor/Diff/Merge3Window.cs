@@ -207,8 +207,11 @@ namespace KF.GitUI
             {
                 try
                 {
-                    var blobs = sessionCopy.LoadConflictBlobs(pathCopy, out _, out _);
-                    ctx?.Post(_ => me.ShowBlobs(pathCopy, blobs), null);
+                    // S1-4：保留 hasOurs/hasTheirs（原先是 out _ 丢弃）——
+                    // 删除侧冲突（对侧 stage 不存在）需要据此在 UI 呈现并用正确动作解决，
+                    // 否则用户看到空侧还以为是自己那边内容为空。
+                    var blobs = sessionCopy.LoadConflictBlobs(pathCopy, out var hasOurs, out var hasTheirs);
+                    ctx?.Post(_ => me.ShowBlobs(pathCopy, blobs, hasOurs, hasTheirs), null);
                 }
                 catch (Exception ex)
                 {
@@ -219,6 +222,11 @@ namespace KF.GitUI
 
         private void ShowBlobs(string path, GitSession.ConflictBlobs blobs)
         {
+            ShowBlobs(path, blobs, true, true);
+        }
+
+        private void ShowBlobs(string path, GitSession.ConflictBlobs blobs, bool hasOurs, bool hasTheirs)
+        {
             if (path != currentPath) return;
             cache[path] = blobs;
             loading = false;
@@ -227,6 +235,14 @@ namespace KF.GitUI
             // 词级高亮：对 ours↔theirs 行做逐行配对（DiffRows 风格）；两侧文本 + 行级底色由 label 样式承担
             oursLabel.text = BuildSideText(blobs.Ours ?? string.Empty, blobs.Theirs ?? string.Empty, sideIsOurs: true);
             theirsLabel.text = BuildSideText(blobs.Ours ?? string.Empty, blobs.Theirs ?? string.Empty, sideIsOurs: false);
+
+            // S1-4：删除侧冲突呈现。stage 缺失（对侧已删除）时不能只显示空文本——
+            // 那会被误读为「该侧内容为空」。明确标注，并让用户知道该用哪个动作收尾。
+            var deletedNotice = new System.Text.StringBuilder();
+            if (!hasOurs) deletedNotice.Append(I18n.L(I18n.Keys.Merge3SideDeletedOurs)).Append("  ");
+            if (!hasTheirs) deletedNotice.Append(I18n.L(I18n.Keys.Merge3SideDeletedTheirs));
+            if (deletedNotice.Length > 0)
+                headerLabel.text = deletedNotice.ToString();
         }
 
         /// <summary>把一侧文本按"与对侧的词级差异"染成 rich text：ours 侧染删除、theirs 侧染新增。</summary>

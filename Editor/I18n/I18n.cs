@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using UnityEditor;
 using UnityEngine;
@@ -95,8 +96,18 @@ namespace KF.GitUI
                 [Keys.MenuCopyPath] = "Copy Path",
                 [Keys.BlameTitle] = "Blame — {0}",
                 [Keys.MenuBlame] = "Blame",
+                [Keys.Merge3SideDeletedOurs] = "(Ours side was deleted)",
+                [Keys.Merge3SideDeletedTheirs] = "(Theirs side was deleted)",
+                [Keys.BlameLoading] = "Loading blame…",
+                [Keys.BlameColLine] = "Line",
+                [Keys.BlameColCommit] = "Commit",
+                [Keys.BlameColAuthor] = "Author",
+                [Keys.BlameColContent] = "Content",
+                [Keys.BlameTooltip] = "{0}\n{1}\n{2}",
+                [Keys.BlameCopyHash] = "Copy Hash",
                 [Keys.DiffStageHunk] = "Stage hunk",
                 [Keys.DiffRevertHunk] = "Revert hunk (discard changes)",
+                [Keys.DiffUnstageHunk] = "Unstage hunk",
                 [Keys.DiffBinary] = "Binary files differ",
                 [Keys.DiffNoChanges] = "(no changes for this file at this scope)",
                 [Keys.MenuCompareBranch] = "Compare with Branch…",
@@ -122,6 +133,7 @@ namespace KF.GitUI
                 [Keys.BranchCtxCheckout] = "Checkout",
                 [Keys.BranchCtxNewFrom] = "Branch from {0}…",
                 [Keys.BranchCtxUpdate] = "Update",
+                [Keys.BranchCtxUpdateRebase] = "Update with Rebase",
                 [Keys.BranchCtxPush] = "Push",
                 [Keys.BranchCtxFetch] = "Fetch",
                 [Keys.BranchCtxRename] = "Rename…",
@@ -394,7 +406,20 @@ namespace KF.GitUI
         /// <summary>取键值并格式化（键值为 {0} 占位格式串）。</summary>
         public static string L(string key, params object[] args)
         {
-            return string.Format(L(key), args);
+            var text = L(key);
+            // 占位符与参数数量不匹配时，string.Format 会抛 FormatException 并直接冒泡到 UI 层
+            // （表现为用户点开窗口才炸，且栈里看不出是哪个键写错）。
+            // 此处先做一次一致性检查，失败时给出可诊断信息，而不是让裸异常穿透。
+            try
+            {
+                return string.Format(text, args);
+            }
+            catch (FormatException)
+            {
+                Debug.LogError($"[i18n] format mismatch: key '{key}' has placeholder count that does not "
+                    + $"match {args.Length} argument(s). text=\"{text}\"");
+                return text;
+            }
         }
     }
 }

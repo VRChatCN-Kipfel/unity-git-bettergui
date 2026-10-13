@@ -92,7 +92,13 @@ namespace KF.GitUI
         /// </summary>
         public static void SmokeTest()
         {
+            // 整个冒烟测试的断言（i18n 键值、右键菜单文案）都写的是英文基线。
+            // InitFromPreferences() 在无保存选择时会按系统语言自动猜（中文机器 → zh-CN），
+            // 且 new GitWindow() 触发 OnEnable 会再跑一遍 InitFromPreferences，
+            // 因此语言必须在这之后设定，否则会被立刻覆盖。
             var root = new GitWindow().BuildLayout();
+            var smokeLangBefore = I18n.CurrentLanguage;
+            I18n.ApplyLanguage(null); // null = 英文基线；必须在 BuildLayout 之后
             var outer = root.Q<TwoPaneSplitView>("outer-split");
             var inner = root.Q<TwoPaneSplitView>("inner-split");
             UnityEngine.Debug.Log($"[gitui] SMOKE diag: outer={outer?.childCount ?? -1} inner={inner?.childCount ?? -1} toolbar={(root.Q<VisualElement>("toolbar") != null)}");
@@ -103,7 +109,13 @@ namespace KF.GitUI
             {
                 var log = s.LoadHistory(200);
                 if (log.Count == 0) throw new System.Exception("SMOKE FAIL: no commits parsed");
-                if (log[0].ShortID != "810e7c4") throw new System.Exception("SMOKE FAIL: head != 810e7c4");
+                // HEAD 顺序不变量不在此处断言：下面第 6) 项已用 refs[0]（Head 类型）
+                // 与 log[0].CommitID 比对覆盖（"main ref not pointing at head commit"）。
+                // 原实现此处断言 log[0].ShortID == "810e7c4"，把测试绑定到某个一次性重建的
+                // 夹具的具体 hash：夹具一旦重建（hash 必然变化）测试即失败，
+                // 而 hash 本身与功能正确性无关。故只保留夹具规模这一前置检查。
+                if (log.Count < 9)
+                    throw new System.Exception($"SMOKE FAIL: fixture has {log.Count} commits, expected >= 9");
 
                 var commitIndex = new Dictionary<string, int>();
                 for (var i = 0; i < log.Count; i++) commitIndex[log[i].CommitID] = i;
@@ -197,6 +209,7 @@ namespace KF.GitUI
                     throw new System.Exception("SMOKE FAIL: DecideLongEdge Segment");
 
                 // 8) i18n 键表（缺失键返回键名可抓漏；使用中的键全部有值；格式键可格式化）
+                // 语言已在方法开头统一设为英文基线（见 smokeLangBefore/smokeLangRestore），此处直接断言英文文案。
                 if (I18n.L(I18n.Keys.WindowTitle) != "Git Better GUI")
                     throw new System.Exception("SMOKE FAIL: i18n WindowTitle");
                 if (I18n.L("definitely.missing.key") != "definitely.missing.key")
@@ -412,6 +425,65 @@ namespace KF.GitUI
                     throw new System.Exception("SMOKE FAIL: arrow hit 2");
                 if (GraphTable.HitTestArrow(arrowHits, new Vector2(60f, 60f)) != -1)
                     throw new System.Exception("SMOKE FAIL: arrow miss");
+
+                // 18b) arrowHits 命中区生命周期（P0-c 回归：原实现只在 SetData 清空，
+                //      PaintGraph 每次重绘都 Add，导致命中区无限累积 → 内存泄漏 + 命中退化）。
+                //      构造带长边的真实图谱，反复重绘，断言命中数不随重绘次数增长。
+                {
+                    var leakDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "leak-smoke-repo");
+                    DeleteDir(leakDir);
+                    System.IO.Directory.CreateDirectory(leakDir);
+                    var gitExeLeak = s.Platform.Environment.GitExecutablePath;
+                    RunCli(gitExeLeak, "init -b master", leakDir, out var leakErr, out var _);
+                    RunCli(gitExeLeak, "config user.name smoke", leakDir, out leakErr, out var _);
+                    RunCli(gitExeLeak, "config user.email smoke@local", leakDir, out leakErr, out var _);
+                    RunCli(gitExeLeak, "config commit.gpgsign false", leakDir, out leakErr, out var _);
+                    // 造一条长边：master 上连续 40 个提交，另起 feat 分支基于最早的 seed，
+                    // 再在 master 上合并 → 产生跨度 >30 行的长边（LONG_EDGE_SIZE=30）
+                    for (var i = 0; i < 40; i++)
+                    {
+                        System.IO.File.WriteAllText(System.IO.Path.Combine(leakDir, "f.txt"), "v" + i);
+                        RunCli(gitExeLeak, "add -A", leakDir, out leakErr, out var _);
+                        RunCli(gitExeLeak, $"commit -m c{i}", leakDir, out leakErr, out var _);
+                    }
+                    RunCli(gitExeLeak, "checkout -b feat master~39", leakDir, out leakErr, out var _);
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(leakDir, "f.txt"), "feat");
+                    RunCli(gitExeLeak, "add -A", leakDir, out leakErr, out var _);
+                    RunCli(gitExeLeak, "commit -m feat-tip", leakDir, out leakErr, out var _);
+                    RunCli(gitExeLeak, "checkout master", leakDir, out leakErr, out var _);
+                    RunCli(gitExeLeak, "merge --no-ff -m merge-feat feat", leakDir, out leakErr, out var _);
+
+                    using (var s3 = GitSession.Open(leakDir))
+                    {
+                        var leakLog = s3.LoadHistory(200);
+                        var leakIdx = new Dictionary<string, int>();
+                        for (var i = 0; i < leakLog.Count; i++) leakIdx[leakLog[i].CommitID] = i;
+                        var leakPg = PermanentLinearGraph.Build(leakLog, leakIdx);
+                        var leakLayout = GraphLayout.Build(leakPg);
+                        var leakPrinter = RowPrinter.Build(leakPg, leakLayout, EdgesInRow.Build(leakPg),
+                            new HashSet<int>(leakLayout.HeadNodes));
+                        var gt = new GraphTable();
+                        gt.SetData(leakLog, leakPrinter);
+                        // SetData 已触发一次绘制调度；此处反复重建命中区，
+                        // 模拟用户连续点击/滚动导致的多次重绘。
+                        // 前置断言：夹具必须真的产生长边箭头，否则下面的稳定性断言是空转
+                        // （此前一版就因为 batchmode 下 MarkDirtyRepaint 不同步执行而恒为 0）。
+                        gt.RepaintForTest();
+                        if (gt.ArrowHitCount == 0)
+                            throw new System.Exception(
+                                $"SMOKE FAIL: leak fixture produced 0 arrow hits — " +
+                                $"long-edge not exercised, stability assertion would be vacuous " +
+                                $"(log={leakLog.Count} rows={leakPrinter.Rows})");
+                        for (var i = 0; i < 100; i++) gt.RepaintForTest();
+                        var after = gt.ArrowHitCount;
+                        for (var i = 0; i < 100; i++) gt.RepaintForTest();
+                        if (gt.ArrowHitCount != after)
+                            throw new System.Exception(
+                                $"SMOKE FAIL: arrowHits grew across repaints ({after} -> {gt.ArrowHitCount}) — leak not fixed");
+                        UnityEngine.Debug.Log($"[gitui] SMOKE arrowHits stable at {after} across 200 rebuilds");
+                    }
+                    DeleteDir(leakDir);
+                }
 
                 // 19) 分支面板右键动作集（当前/其它本地/远程/标签 + 上游子菜单无重命名 + 无远程时 Push 禁用）
                 var curRef = refs.First(r => r.IsCurrentHead);
@@ -1010,6 +1082,17 @@ namespace KF.GitUI
                     var hkSt2H = shk.LoadStatus();
                     if (hkSt2H.Entries.Count != 1 || !hkSt2H.Entries[0].Staged)
                         throw new System.Exception($"SMOKE FAIL: hunkfile stage: patch={System.IO.File.ReadAllText(hkPatchH)}");
+
+                    // 42b) S1-1 端到端：已暂存后经 GitSession.UnstageHunk 反向 apply，
+                    //     验证真正回到「未暂存」态。此前该 API 已实现但 UI 无入口
+                    //     （M5 矩阵 U1）——本项证明接线后数据通路真实可用。
+                    shk.UnstageHunk("big.txt", 0);
+                    var hkSt3H = shk.LoadStatus();
+                    if (hkSt3H.Entries.Count != 1 || hkSt3H.Entries[0].Staged)
+                        throw new System.Exception("SMOKE FAIL: S1-1 UnstageHunk did not return file to unstaged state");
+                    // 且工作区内容不吃钩（Unstage 只动索引，不动工作区）
+                    if (!System.IO.File.ReadAllText(System.IO.Path.Combine(hkDir, "big.txt")).Contains("big line 5 EDIT"))
+                        throw new System.Exception("SMOKE FAIL: S1-1 UnstageHunk must not touch worktree content");
                 }
                 DeleteDir(hkDir);
 
@@ -1321,6 +1404,36 @@ namespace KF.GitUI
                         throw new System.Exception("SMOKE FAIL: blame edited line content");
                     if (blame[2].CommitShort != "00000000")
                         throw new System.Exception($"SMOKE FAIL: blame uncommitted marker={blame[2].CommitShort}");
+
+                    // 38b) BlameWindow UITK 化（S0-2）后的关键不变量。
+                    // 原 IMGUI 实现每帧为每行重建 4 个 GUILayout（千行文件 = 4000 控件/帧），
+                    // 是 M5 矩阵 P0-b 硬伤；现在改用 ListView 行级虚拟化。
+                    // batchmode 无渲染循环，故此处断言「结构与数据绑定」而非视觉呈现：
+                    //   - 窗口能构造 GUI（CreateGUI 不抛）
+                    //   - 作者取色是纯函数且稳定（同作者永远同色 —— B2 的核心性质）
+                    //   - tooltip 文案格式含 hash/author/summary（B4）
+                    {
+                        var w = ScriptableObject.CreateInstance<BlameWindow>();
+                        w.ShowUtility();
+                        try
+                        {
+                            var a1 = BlameAuthorColor.For("alice");
+                            var a2 = BlameAuthorColor.For("alice");
+                            var b1 = BlameAuthorColor.For("bob");
+                            if (a1 != a2)
+                                throw new System.Exception("SMOKE FAIL: BlameAuthorColor unstable for same author");
+                            if (a1 == b1)
+                                throw new System.Exception("SMOKE FAIL: BlameAuthorColor collision between alice/bob");
+                            if (a1.a < 0.99f)
+                                throw new System.Exception("SMOKE FAIL: BlameAuthorColor alpha should be opaque");
+
+                            var tip = string.Format(I18n.L(I18n.Keys.BlameTooltip),
+                                "abc12345", "alice", "fix: something");
+                            if (!tip.Contains("abc12345") || !tip.Contains("alice") || !tip.Contains("fix: something"))
+                                throw new System.Exception($"SMOKE FAIL: BlameTooltip format missing parts: {tip}");
+                        }
+                        finally { w.Close(); }
+                    }
                 }
                 DeleteDir(blDir);
 
@@ -1397,8 +1510,32 @@ namespace KF.GitUI
                 var bOldRow = hkRows2.FirstOrDefault(r => r.Kind == DiffRowKind.Old && r.FileIndex == 1);
                 if (bOldRow == null)
                     throw new System.Exception("SMOKE FAIL: fileIndex on body rows missing");
+
+                // 40b) S1-1：staged（--cached）视图的动作集 = Unstage + Revert，且无 Stage。
+                //      数据层 GitSession.UnstageHunk(path, hunkIndex) 早已实现但 UI 无入口
+                //      （M5 矩阵 U1「已实现未接通」）——本项只补 UI 分支。
+                var hkStaged = DiffViewer.BuildHunkActions(s, hkDiff, 0, 0, () => { }, _ => { },
+                    stagedView: true, filePath: "h.txt").ToList();
+                var hkStagedTexts = hkStaged.Select(a => a.Text).ToList();
+                if (!hkStagedTexts.Contains("Unstage hunk") || !hkStagedTexts.Contains("Revert hunk (discard changes)")
+                    || hkStagedTexts.Contains("Stage hunk"))
+                    throw new System.Exception("SMOKE FAIL: staged hunk menu items: " + string.Join(",", hkStagedTexts));
+                // filePath 缺失 → Unstage 禁用（无法定位文件），而不是静默无动作
+                var hkStagedNoPath = DiffViewer.BuildHunkActions(s, hkDiff, 0, 0, () => { }, _ => { },
+                    stagedView: true, filePath: null).ToList();
+                var unstageAct = hkStagedNoPath.FirstOrDefault(a => a.Id == "hunk.unstage");
+                if (unstageAct == null || unstageAct.Enabled)
+                    throw new System.Exception("SMOKE FAIL: staged Unstage should disable without filePath");
+                // 无上下文 hunk 在 staged 视图同样禁用
+                var hkStagedNoCtx = DiffViewer.BuildHunkActions(s, hkNoCtx, 0, 0, () => { }, _ => { },
+                    stagedView: true, filePath: "n.txt").ToList();
+                if (hkStagedNoCtx.Any(a => a.Enabled))
+                    throw new System.Exception("SMOKE FAIL: staged hunk actions should be disabled without context");
             }
 
+            // 恢复进入冒烟前的语言（EditorApplication.Exit 会终止进程，但保持对称、
+            // 且若将来有人把 Exit 改成 return 也不泄漏状态）
+            I18n.ApplyLanguage(smokeLangBefore);
             EditorApplication.Exit(0);
         }
 

@@ -25,6 +25,8 @@ namespace KF.GitUI
         private GitSession session;
         private string diffOutput;
         private bool worktreeMode;
+        private bool stagedView;
+        private string currentFilePath;
         private Action onWorktreeMutated; // 工作区被 hunk 操作改动后的回调（主窗口刷新删除树等）
 
         /// <summary>纯查看（两 ref 比较 / 提交详情）：无 hunk 操作。</summary>
@@ -40,9 +42,27 @@ namespace KF.GitUI
             Open(session, title, diffOutput, rows, worktreeMode, null);
         }
 
+        /// <summary>
+        /// 已暂存视图（HEAD vs 索引，--cached）：支持 hunk 级 Unstage / Revert（S1-1）。
+        /// 与工作区视图共用同一套 DiffRow 模型与 hunk 菜单，仅动作集不同。
+        /// </summary>
+        public static void OpenStaged(GitSession session, string title, string diffOutput,
+            List<DiffRow> rows, Action onStagedMutated = null)
+        {
+            Open(session, title, diffOutput, rows, true, onStagedMutated, true, null);
+        }
+
         /// <summary>工作区视图 + 操作成功回调（hunk stage/revert 后主窗口同步刷新工作区树）。</summary>
         public static void Open(GitSession session, string title, string diffOutput,
             List<DiffRow> rows, bool worktreeMode, Action onWorktreeMutated)
+        {
+            Open(session, title, diffOutput, rows, worktreeMode, onWorktreeMutated, false, null);
+        }
+
+        /// <summary>内部完整入口：附加 staged 视图语义与单文件路径（供 hunk Unstage 定位文件）。</summary>
+        private static void Open(GitSession session, string title, string diffOutput,
+            List<DiffRow> rows, bool worktreeMode, Action onWorktreeMutated,
+            bool stagedView, string filePath)
         {
             // 每次 CreateInstance 新窗口：避免同 title 复用旧实例导致数据/状态残留（M3 人工测试：二次双击空白）
             var w = CreateInstance<DiffViewer>();
@@ -54,6 +74,8 @@ namespace KF.GitUI
             w.diffOutput = diffOutput;
             w.worktreeMode = worktreeMode;
             w.onWorktreeMutated = onWorktreeMutated;
+            w.stagedView = stagedView;
+            w.currentFilePath = filePath;
             w.Show();
             // 双保险：Show 触发 OnEnable（会 RebuildRows）；这里再显式重建一次——
             // 若 OnEnable 恰在赋值前触发（Unity 窗口创建时序不定，M3 实测"所有 diff 空"场景），保证 rows 已在。
@@ -106,7 +128,8 @@ namespace KF.GitUI
                     var diffCopy = diffOutput;
                     GitContextMenu.Attach(el, () =>
                         BuildHunkActions(sessionCopy, diffCopy, fileIndex, hunkIndex,
-                            () => { RefreshData(); onWorktreeMutated?.Invoke(); }, ShowError));
+                            () => { RefreshData(); onWorktreeMutated?.Invoke(); }, ShowError,
+                            stagedView, currentFilePath));
                 }
                 scrollView.Add(el);
             }
@@ -122,28 +145,55 @@ namespace KF.GitUI
             Debug.LogWarning("[gitui] hunk op: " + msg);
         }
 
-        /// <summary>hunk 级操作菜单（静态可测）：Stage / Revert 该 hunk。
-        /// 视图语义 = HEAD vs 工作区（未暂存改动）→ 无 Unstage（Unstage 属于 --cached 视图，待后续）。
+        /// <summary>hunk 级操作菜单（静态可测）。
+        /// 视图语义由 <paramref name="stagedView"/> 决定：
+        ///   false = HEAD vs 工作区（未暂存改动）→ Stage / Revert；
+        ///   true  = HEAD vs 索引（--cached，已暂存改动）→ Unstage / Revert。
+        /// S1-1 之前 Unstage 无入口，而数据层 GitSession.UnstageHunk(path, hunkIndex)
+        /// 早已实现（M5 矩阵 U1「已实现未接通」）——此处只补 UI 分支。
         /// 无上下文 hunk（整文件重写，git apply 无法定位）→ 禁用并提示（实测 lb1 2→10 行场景）。</summary>
         public static IEnumerable<IGitContextAction> BuildHunkActions(GitSession session,
-            string diffOutput, int fileIndex, int hunkIndex, Action onMutated, Action<string> onError)
+            string diffOutput, int fileIndex, int hunkIndex, Action onMutated, Action<string> onError,
+            bool stagedView = false, string filePath = null)
         {
             if (session == null) return new List<IGitContextAction>();
 
             var usable = GitPatchBuilder.HunkHasContext(diffOutput, fileIndex, hunkIndex);
-            var actions = new List<IGitContextAction>
+            var actions = new List<IGitContextAction>();
+
+            if (stagedView)
             {
-                new DelegateAction("hunk.stage", I18n.L(I18n.Keys.DiffStageHunk),
+                // Unstage：数据层按 path + hunkIndex 取 --cached diff 后反向 apply。
+                // filePath 缺失时无法定位文件 → 禁用（而不是静默无动作）。
+                var canUnstage = usable && !string.IsNullOrEmpty(filePath);
+                actions.Add(new DelegateAction("hunk.unstage", I18n.L(I18n.Keys.DiffUnstageHunk),
+                    () =>
+                    {
+                        try
+                        {
+                            session.UnstageHunk(filePath, hunkIndex);
+                            onMutated?.Invoke();
+                        }
+                        catch (Exception ex) { onError?.Invoke(ex.Message); }
+                    })
+                {
+                    Enabled = canUnstage,
+                });
+            }
+            else
+            {
+                actions.Add(new DelegateAction("hunk.stage", I18n.L(I18n.Keys.DiffStageHunk),
                     () => RunHunk(session, diffOutput, fileIndex, hunkIndex, GitApplyMode.Stage, onMutated, onError))
                 {
                     Enabled = usable,
-                },
-                new DelegateAction("hunk.revert", I18n.L(I18n.Keys.DiffRevertHunk),
-                    () => RunHunk(session, diffOutput, fileIndex, hunkIndex, GitApplyMode.Revert, onMutated, onError))
-                {
-                    Enabled = usable,
-                },
-            };
+                });
+            }
+
+            actions.Add(new DelegateAction("hunk.revert", I18n.L(I18n.Keys.DiffRevertHunk),
+                () => RunHunk(session, diffOutput, fileIndex, hunkIndex, GitApplyMode.Revert, onMutated, onError))
+            {
+                Enabled = usable,
+            });
             return actions;
         }
 
