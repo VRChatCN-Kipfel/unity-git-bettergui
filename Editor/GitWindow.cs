@@ -920,6 +920,54 @@ namespace KF.GitUI
                         throw new System.Exception("SMOKE FAIL: unparsable view mode should fall back to Unified");
                 }
 
+                // 40i) S2-5 忽略空白策略端到端：三种 flag 对「只改空白」的文件表现不同。
+                //      seed 内容固定；工作区仅把每行行尾加空格 + 插一个空行。
+                //      预期：Default 见改动；Trim/Ignore 见不到；IgnoreBlankLines 见不到空行但见行尾空格。
+                var wsDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-ws-repo");
+                DeleteDir(wsDir);
+                System.IO.Directory.CreateDirectory(wsDir);
+                var gw = s.Platform.Environment.GitExecutablePath;
+                RunCli(gw, "init -b main", wsDir, out var wErr, out var _);
+                RunCli(gw, "config user.name smoke", wsDir, out wErr, out var _);
+                RunCli(gw, "config user.email smoke@local", wsDir, out wErr, out var _);
+                RunCli(gw, "config commit.gpgsign false", wsDir, out wErr, out var _);
+                RunCli(gw, "config core.autocrlf false", wsDir, out wErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(wsDir, "w.txt"), "alpha\nbeta\n");
+                RunCli(gw, "add w.txt", wsDir, out wErr, out var _);
+                RunCli(gw, "commit -q -m seed", wsDir, out wErr, out var _);
+                // 仅空白变动：行尾空格
+                System.IO.File.WriteAllText(System.IO.Path.Combine(wsDir, "w.txt"), "alpha \nbeta \n");
+                using (var sws = GitSession.Open(wsDir))
+                {
+                    // Default：行尾空格算差异 → 有 diff
+                    var d0 = sws.WorktreeDiffForPath("w.txt", GitDiffTask.WhitespaceMode.Default);
+                    if (string.IsNullOrEmpty(d0) || !d0.Contains("+alpha ") || !d0.Contains("+beta "))
+                        throw new System.Exception("SMOKE FAIL: default mode should show trailing-space change");
+                    // Trim/Ignore：行尾空格被忽略 → 无 diff
+                    var dTrim = sws.WorktreeDiffForPath("w.txt", GitDiffTask.WhitespaceMode.Trim);
+                    if (!string.IsNullOrEmpty(dTrim))
+                        throw new System.Exception("SMOKE FAIL: trim mode should hide trailing-space change");
+                    var dIgnore = sws.WorktreeDiffForPath("w.txt", GitDiffTask.WhitespaceMode.Ignore);
+                    if (!string.IsNullOrEmpty(dIgnore))
+                        throw new System.Exception("SMOKE FAIL: ignore mode should hide trailing-space change");
+                }
+
+                // 第二个夹具：仅空行变动（不改任何行尾空白）
+                // 用于验证 --ignore-blank-lines：忽略空行增删 → 无 diff；
+                // 而 Default 应有 diff。这拆分是必要的——混在一起来两种变化会互相掩盖。
+                RunCli(gw, "checkout -q -- w.txt", wsDir, out wErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(wsDir, "w.txt"), "alpha\n\nbeta\n");
+                using (var sws2 = GitSession.Open(wsDir))
+                {
+                    var dB = sws2.WorktreeDiffForPath("w.txt", GitDiffTask.WhitespaceMode.IgnoreBlankLines);
+                    if (!string.IsNullOrEmpty(dB))
+                        throw new System.Exception("SMOKE FAIL: ignore-blank-lines should hide blank-line insertion");
+                    var dB2 = sws2.WorktreeDiffForPath("w.txt", GitDiffTask.WhitespaceMode.Default);
+                    if (string.IsNullOrEmpty(dB2))
+                        throw new System.Exception("SMOKE FAIL: default mode should show blank-line insertion");
+                }
+                DeleteDir(wsDir);
+
                 // 26) GitPatchBuilder + GitApplyTask：patch 切片（LF/末换行/保留标记 + 上下文补齐）+ 三态参数 + e2e apply
                 // U3 风格手写 diff：hunk 块内自带上下文 → 原样切片
                 var applyDiff = "diff --git a/h.txt b/h.txt\n"

@@ -1175,6 +1175,18 @@ namespace KF.GitUI
             return RunDiffRaw("--cached --unified=0 -- " + GitDiffTask.JoinPaths(new[] { path }));
         }
 
+        /// <summary>
+        /// 单文件工作区 diff，可指定忽略空白策略（S2-5）。
+        /// 走 GitDiffTask.WorktreeForPath 统一拼装（--no-ext-diff + unified + whitespace flag）。
+        /// </summary>
+        public string WorktreeDiffForPath(string path, GitDiffTask.WhitespaceMode whitespace)
+        {
+            var task = GitDiffTask.WorktreeForPath(platform, "HEAD",
+                GitDiffTask.JoinPaths(new[] { path }), whitespace);
+            Prepare(task);
+            return task.Configure(platform.ProcessManager).RunSynchronously();
+        }
+
         /// <summary>使 refs 缓存失效（分支弹窗新建/删除/打标签后调用；历史/状态缓存不受影响）。</summary>
         public void InvalidateRefs()
         {

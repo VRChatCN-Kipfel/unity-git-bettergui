@@ -59,6 +59,47 @@ namespace KF.GitUI
             return new GitDiffTask(platform, arguments, token);
         }
 
+        /// <summary>
+        /// 忽略空白策略（S2-5；对齐 JetBrains DiffBundle.properties:276-282 的前三档，
+        /// 第四档 formatting 需 libxdiff 支持，git CLI 无对应开关，故不提供）。
+        /// </summary>
+        public enum WhitespaceMode
+        {
+            /// <summary>不忽略（默认）。</summary>
+            Default,
+            /// <summary>忽略行尾空白（git -w / --ignore-all-space 的近邻：--ignore-space-at-eol）。</summary>
+            Trim,
+            /// <summary>忽略全部空白（git --ignore-all-space）。</summary>
+            Ignore,
+            /// <summary>忽略空白 + 忽略空行变动（--ignore-blank-lines）。</summary>
+            IgnoreBlankLines,
+        }
+
+        /// <summary>
+        /// ref vs 工作区 + 忽略空白策略（S2-5；OpenFileDiff 等单文件路径场景用）。
+        /// reference/paths 由调用方提供；whitespace 为空串 = 默认不忽略。
+        /// </summary>
+        public static GitDiffTask WorktreeForPath(IPlatform platform, string reference,
+            string paths, WhitespaceMode whitespace = WhitespaceMode.Default,
+            int contextLines = 3, CancellationToken token = default)
+        {
+            return new GitDiffTask(platform,
+                BuildUnified(contextLines) + BuildWhitespace(whitespace)
+                + (string.IsNullOrEmpty(reference) ? "" : " " + Quote(reference))
+                + (string.IsNullOrEmpty(paths) ? "" : " " + paths.Trim()), token);
+        }
+
+        public static string BuildWhitespace(WhitespaceMode mode)
+        {
+            switch (mode)
+            {
+                case WhitespaceMode.Trim: return " --ignore-space-at-eol";
+                case WhitespaceMode.Ignore: return " --ignore-all-space";
+                case WhitespaceMode.IgnoreBlankLines: return " --ignore-blank-lines";
+                default: return string.Empty;
+            }
+        }
+
         private static string BuildUnified(int contextLines)
         {
             return contextLines == 0 ? "--unified=0" : "--unified=" + contextLines;
