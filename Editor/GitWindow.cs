@@ -810,6 +810,35 @@ namespace KF.GitUI
                 if (rowLabel.style.whiteSpace != WhiteSpace.NoWrap)
                     throw new System.Exception("SMOKE FAIL: diffviewer row text must be NoWrap for virtualization");
 
+                // 40f) S2-4 变更行导航（FindChangeRow 纯函数）：从当前行起找上/下一个 Old/New 行。
+                {
+                    System.Func<DiffRowKind, DiffRow> mk = k => new DiffRow { Kind = k, RichText = "x" };
+                    var navRows = new List<DiffRow>
+                    {
+                        mk(DiffRowKind.Context),  mk(DiffRowKind.Old),     // 0 ctx, 1 old
+                        mk(DiffRowKind.New),      mk(DiffRowKind.Context), // 2 new, 3 ctx
+                        mk(DiffRowKind.Old),      mk(DiffRowKind.Context), // 4 old, 5 ctx
+                        mk(DiffRowKind.FileHeader),                         // 6 header（非变更）
+                    };
+                    if (DiffViewer.FindChangeRow(navRows, 0, true) != 1)
+                        throw new System.Exception("SMOKE FAIL: nav forward from 0 should land on 1");
+                    if (DiffViewer.FindChangeRow(navRows, 1, true) != 2)
+                        throw new System.Exception("SMOKE FAIL: nav forward from 1 should land on 2");
+                    if (DiffViewer.FindChangeRow(navRows, 2, false) != 1)
+                        throw new System.Exception("SMOKE FAIL: nav back from 2 should land on 1");
+                    if (DiffViewer.FindChangeRow(navRows, 3, true) != 4)
+                        throw new System.Exception("SMOKE FAIL: nav forward should skip context");
+                    if (DiffViewer.FindChangeRow(navRows, 5, true) != -1)
+                        throw new System.Exception("SMOKE FAIL: nav forward past last change must be -1 (no wrap)");
+                    if (DiffViewer.FindChangeRow(navRows, 0, false) != -1)
+                        throw new System.Exception("SMOKE FAIL: nav back before first change must be -1 (no wrap)");
+                    if (DiffViewer.FindChangeRow(new List<DiffRow>(), 0, true) != -1)
+                        throw new System.Exception("SMOKE FAIL: nav on empty rows must be -1");
+                    // FileHeader/HunkHeader/Context 都不算变更行
+                    if (DiffViewer.FindChangeRow(new List<DiffRow> { mk(DiffRowKind.FileHeader) }, 0, true) != -1)
+                        throw new System.Exception("SMOKE FAIL: FileHeader is not a change row");
+                }
+
                 // 26) GitPatchBuilder + GitApplyTask：patch 切片（LF/末换行/保留标记 + 上下文补齐）+ 三态参数 + e2e apply
                 // U3 风格手写 diff：hunk 块内自带上下文 → 原样切片
                 var applyDiff = "diff --git a/h.txt b/h.txt\n"

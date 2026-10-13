@@ -134,6 +134,63 @@ namespace KF.GitUI
             scrollView.name = "diff-scroll";
             RebuildRows();
             rootVisualElement.Add(scrollView);
+
+            // S2-4：变更行导航（Prev/Next change）。仅在有变更行时才有意义
+            if (rows != null && rows.Exists(IsChangeRow))
+                rootVisualElement.Add(BuildChangeNavBar());
+        }
+
+        /// <summary>S2-4：底部导航条 —— ‹ 变更 / 变更 ›，附当前位置（第 N 处）。</summary>
+        private VisualElement BuildChangeNavBar()
+        {
+            var bar = new VisualElement();
+            bar.name = "diff-nav";
+            bar.style.flexDirection = FlexDirection.Row;
+            bar.style.alignItems = Align.Center;
+            bar.style.paddingTop = 2;
+            bar.style.paddingBottom = 2;
+            bar.style.paddingLeft = 4;
+            bar.style.borderTopWidth = 1;
+            bar.style.borderTopColor = new Color(0.3f, 0.3f, 0.3f, 1f);
+
+            var prev = new Button(() => NavigateChange(false)) { text = "‹ " + I18n.L(I18n.Keys.DiffPrevChange) };
+            var next = new Button(() => NavigateChange(true)) { text = I18n.L(I18n.Keys.DiffNextChange) + " ›" };
+            prev.style.marginRight = 4;
+            next.style.marginRight = 8;
+            bar.Add(prev);
+            bar.Add(next);
+            navLabel = new Label();
+            bar.Add(navLabel);
+            UpdateNavLabel();
+            return bar;
+        }
+
+        private int currentRow = -1; // 最近一次导航落在的行（S2-4）
+        private Label navLabel;
+
+        /// <summary>S2-4：跳到上/下一个变更行并滚到可见区。</summary>
+        private void NavigateChange(bool forward)
+        {
+            var target = FindChangeRow(rows, currentRow, forward);
+            if (target < 0) return;
+            currentRow = target;
+            ScrollToRow(target);
+            UpdateNavLabel();
+        }
+
+        private void UpdateNavLabel()
+        {
+            if (navLabel == null || rows == null) return;
+            if (currentRow < 0)
+            {
+                navLabel.text = string.Empty;
+                return;
+            }
+            // 第 N 处变更：数到当前行为止的变更行数
+            var nth = 0;
+            for (var i = 0; i <= currentRow && i < rows.Count; i++)
+                if (IsChangeRow(rows[i])) nth++;
+            navLabel.text = string.Format(I18n.L(I18n.Keys.DiffChangePosition), nth);
         }
 
         /// <summary>重建内容（Open 赋值后调用；OnEnable 首建时也走）。scrollView 未建时跳过（等 OnEnable）。</summary>
@@ -162,6 +219,46 @@ namespace KF.GitUI
             };
             list.style.flexGrow = 1f;
             scrollView.Add(list);
+        }
+
+        /// <summary>
+        /// S2-4：变更行导航的索引计算（纯函数，冒烟可断言）。
+        /// 从 <paramref name="currentRow"/> 起向前/后找第一个变更行（Old/New = 真正的 +/- 行）。
+        /// 找不到返回 -1（循环不绕回：绕回会让用户在大 diff 里迷路）。
+        /// </summary>
+        public static int FindChangeRow(List<DiffRow> rows, int currentRow, bool forward)
+        {
+            if (rows == null || rows.Count == 0) return -1;
+            if (forward)
+            {
+                for (var i = currentRow + 1; i < rows.Count; i++)
+                    if (IsChangeRow(rows[i])) return i;
+            }
+            else
+            {
+                for (var i = currentRow - 1; i >= 0; i--)
+                    if (IsChangeRow(rows[i])) return i;
+            }
+            return -1;
+        }
+
+        private static bool IsChangeRow(DiffRow row)
+        {
+            return row != null && (row.Kind == DiffRowKind.Old || row.Kind == DiffRowKind.New);
+        }
+
+        /// <summary>
+        /// 把指定行滚动到可见区（S2-4）。ListView 虚拟化下不能直接设 scrollToItem 的
+        /// 子元素位置，用 ScrollView.scrollOffset 按行高换算——行高固定才能这样算
+        /// （这也是 S2-3 必须先做的原因）。
+        /// </summary>
+        private void ScrollToRow(int row)
+        {
+            if (scrollView == null || row < 0) return;
+            var target = row * RowHeightPx + RowHeightPx * 0.5f;   //  viewport 中部
+            var viewport = scrollView.resolvedStyle.height;
+            if (float.IsNaN(viewport) || viewport <= 0f) return;
+            scrollView.scrollOffset = new Vector2(0f, System.Math.Max(0f, target - viewport * 0.5f));
         }
 
         /// <summary>ListView.makeItem：建行结构（只调一次/每批可见行）。</summary>
