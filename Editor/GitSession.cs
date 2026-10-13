@@ -488,11 +488,13 @@ namespace KF.GitUI
             RunOp("git checkout --", new GitCheckoutPathsTask(platform, paths).Configure(platform.ProcessManager));
         }
 
-        /// <summary>提交（git commit -F 临时消息文件 + flaga；失败抛 stderr（含 gpg 探测）。</summary>
-        public void Commit(string message, string body, bool amend, bool signoff, bool noVerify)
+        /// <summary>提交（git commit -F 临时消息文件 + flags；失败抛 stderr（含 gpg 探测）。
+        /// author / authorDate 为空 = 不传（回落到 git config 与当前时间）——S2-10。</summary>
+        public void Commit(string message, string body, bool amend, bool signoff, bool noVerify,
+            string author = null, string authorDate = null)
         {
             RunOp("git commit",
-                new GitCommitTaskEx(platform, message, body, amend, signoff, noVerify)
+                new GitCommitTaskEx(platform, message, body, amend, signoff, noVerify, author, authorDate)
                     .Configure(platform.ProcessManager));
         }
 
@@ -748,6 +750,46 @@ namespace KF.GitUI
                 var path = all[0].Trim();
                 if (!System.IO.File.Exists(path)) return null;
                 return System.IO.File.ReadAllText(path);
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// git config 的 user.name + user.email（S2-10 供 Author 不一致提示用）。
+        /// 返回 "Name <email>" 形态；任一部分缺失则只返回有的部分；全失败返回 null。
+        /// 限定 Local 优先、User 回落：否则比对提示会拿全局身份与仓库级设置比较，
+        /// 得出错误结论。
+        /// </summary>
+        public string GetConfigUser()
+        {
+            try
+            {
+                string name = null, email = null;
+                foreach (var src in new[] { GitConfigSource.Local, GitConfigSource.User })
+                {
+                    if (!string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(email)) break;
+                    foreach (var key in new[] { "user.name", "user.email" })
+                    {
+                        var wantName = key == "user.name";
+                        if (wantName && !string.IsNullOrEmpty(name)) continue;
+                        if (!wantName && !string.IsNullOrEmpty(email)) continue;
+                        var task = new GitConfigGetAllTask(platform, key, src)
+                            .Configure(platform.ProcessManager);
+                        Prepare(task);
+                        var all = task.RunSynchronously();
+                        if (task.Successful && all != null && all.Count > 0)
+                        {
+                            var v = all[0]?.Trim();
+                            if (wantName) name = v; else email = v;
+                        }
+                    }
+                }
+                if (string.IsNullOrEmpty(name) && string.IsNullOrEmpty(email)) return null;
+                if (!string.IsNullOrEmpty(name) && !string.IsNullOrEmpty(email)) return name + " <" + email + ">";
+                return name ?? email;
             }
             catch
             {

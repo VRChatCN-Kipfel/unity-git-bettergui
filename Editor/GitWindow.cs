@@ -1708,7 +1708,46 @@ namespace KF.GitUI
                         if (h.Lines == null || h.Lines.Count == 0)
                             throw new System.Exception("SMOKE FAIL: U0 hunk empty");
                 }
-                DeleteDir(dualDir);
+                // 40e) S2-10 Author 覆盖端到端：带 author 提交后，git log 的作者应等于所填值，
+                //      且不传 author 时回落到 git config（JetBrains GitCommitOptions.kt:91 语义）。
+                var authDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-author-repo");
+                DeleteDir(authDir);
+                System.IO.Directory.CreateDirectory(authDir);
+                var ga = s.Platform.Environment.GitExecutablePath;
+                RunCli(ga, "init -b main", authDir, out var auErr, out var _);
+                RunCli(ga, "config user.name cfg-name", authDir, out auErr, out var _);
+                RunCli(ga, "config user.email cfg@local", authDir, out auErr, out var _);
+                RunCli(ga, "config commit.gpgsign false", authDir, out auErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(authDir, "a.txt"), "a\n");
+                using (var sa = GitSession.Open(authDir))
+                {
+                    sa.Stage(new[] { "a.txt" });
+                    // 不传 author → 回落 config
+                    sa.Commit("baseline", null, false, false, false);
+                    var cfgUser = sa.GetConfigUser();
+                    if (cfgUser == null || !cfgUser.Contains("cfg-name") || !cfgUser.Contains("cfg@local"))
+                        throw new System.Exception($"SMOKE FAIL: GetConfigUser unexpected: {cfgUser}");
+                    var hist0 = sa.LoadHistory(5);
+                    if (hist0.Count == 0 || string.IsNullOrEmpty(hist0[0].AuthorName)
+                        || !hist0[0].AuthorName.Contains("cfg-name"))
+                        throw new System.Exception(
+                            $"SMOKE FAIL: commit without author should fall back to git config, got {hist0[0].AuthorName}");
+
+                    // 显式 author → 覆盖
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(authDir, "a.txt"), "b\n");
+                    sa.Stage(new[] { "a.txt" });
+                    sa.Commit("with author", null, false, false, false, "Overridden Name <over@local>");
+                    var hist1 = sa.LoadHistory(5);
+                    if (string.IsNullOrEmpty(hist1[0].AuthorName)
+                        || !hist1[0].AuthorName.Contains("Overridden Name"))
+                        throw new System.Exception(
+                            $"SMOKE FAIL: explicit author not applied, got {hist1[0].AuthorName}");
+                    // author 只影响作者，committer 仍应是 config 用户（git 语义）
+                    if (!string.IsNullOrEmpty(hist1[0].CommitName)
+                        && hist1[0].CommitName.Contains("Overridden"))
+                        throw new System.Exception("SMOKE FAIL: author override leaked into committer");
+                }
+                DeleteDir(authDir);
             }
 
             // 恢复进入冒烟前的语言（EditorApplication.Exit 会终止进程，但保持对称、
@@ -2005,12 +2044,15 @@ namespace KF.GitUI
             var signoff = optSignoff.value;
             var noVerify = optNoVerify.value;
             var body = msgBody.value ?? string.Empty;
+            // S2-10：Author 覆盖。空 = 不传，回落 git config（JetBrains 同语义）
+            var author = authorField != null && !string.IsNullOrWhiteSpace(authorField.value)
+                ? authorField.value.Trim() : null;
             var ctx = System.Threading.SynchronizationContext.Current;
             System.Threading.Tasks.Task.Run(() =>
             {
                 try
                 {
-                    session?.Commit(summary, body, amend, signoff, noVerify);
+                    session?.Commit(summary, body, amend, signoff, noVerify, author);
                     ctx?.Post(_ =>
                     {
                         // 成功：历史+refs 全量刷新（自动刷新 1.5s 也会兜底），工作区状态重载，清空消息
@@ -2856,6 +2898,8 @@ namespace KF.GitUI
         private Toggle optAmend;
         private Toggle optSignoff;
         private Toggle optNoVerify;
+        private TextField authorField;
+        private Label authorMismatch;
         private Label commitError;
         private Button commitButton;
         private List<GitStatusEntry> workingEntries = new List<GitStatusEntry>();
@@ -3043,6 +3087,41 @@ namespace KF.GitUI
             branchFilterBtn.tooltip = I18n.L(I18n.Keys.BranchFilterAll);
         }
 
+        /// <summary>
+        /// S2-10：Author 输入与 git config user 不一致时给黄字提示（JetBrains
+        /// GitRepositoryCommitter.kt:125 语义）。config 读失败则静默——不为提示阻断提交。
+        /// </summary>
+        private void UpdateAuthorMismatch()
+        {
+            if (authorMismatch == null || authorField == null) return;
+            var typed = authorField.value;
+            if (string.IsNullOrWhiteSpace(typed))
+            {
+                authorMismatch.style.display = DisplayStyle.None;
+                return;
+            }
+            string cfg = null;
+            try
+            {
+                if (session != null) cfg = session.GetConfigUser();
+            }
+            catch { cfg = null; }
+            if (string.IsNullOrEmpty(cfg))
+            {
+                authorMismatch.style.display = DisplayStyle.None;
+                return;
+            }
+            // 只比对 name 部分（邮箱常被人为改写；JetBrains 亦以 name 为主判据）
+            var typedName = typed.Split('<')[0].Trim();
+            var cfgName = cfg.Split('<')[0].Trim();
+            authorMismatch.text = string.Equals(typedName, cfgName, StringComparison.Ordinal)
+                ? string.Empty
+                : string.Format(I18n.L(I18n.Keys.CommitAuthorMismatch), cfg);
+            authorMismatch.style.display = authorMismatch.text.Length == 0
+                ? DisplayStyle.None
+                : DisplayStyle.Flex;
+        }
+
         private static string DisplayRevisionName(string rev)
         {
             if (rev.StartsWith("refs/remotes/", StringComparison.Ordinal)) return rev.Substring("refs/remotes/".Length);
@@ -3178,6 +3257,27 @@ namespace KF.GitUI
             opts.Add(optSignoff);
             opts.Add(optNoVerify);
             editor.Add(opts);
+
+            // S2-10：Author 覆盖（矩阵 C7/C8；JetBrains GitCommitOptions.kt:91 语义）
+            var authorRow = new VisualElement();
+            authorRow.style.flexDirection = FlexDirection.Row;
+            authorRow.style.alignItems = Align.Center;
+            authorRow.style.paddingTop = 2;
+            var authorLabel = new Label(I18n.L(I18n.Keys.CommitAuthor));
+            authorLabel.style.width = 90;
+            authorRow.Add(authorLabel);
+            authorField = new TextField();
+            authorField.style.flexGrow = 1f;
+            authorField.tooltip = I18n.L(I18n.Keys.CommitAuthorHint);
+            authorField.RegisterValueChangedCallback(_ => UpdateAuthorMismatch());
+            authorRow.Add(authorField);
+            editor.Add(authorRow);
+            authorMismatch = new Label();
+            authorMismatch.style.color = new Color(0.85f, 0.65f, 0.15f, 1f);
+            authorMismatch.style.paddingLeft = 90;
+            authorMismatch.style.display = DisplayStyle.None;
+            authorMismatch.style.whiteSpace = WhiteSpace.Normal;
+            editor.Add(authorMismatch);
 
             var btns = new VisualElement();
             btns.style.flexDirection = FlexDirection.Row;

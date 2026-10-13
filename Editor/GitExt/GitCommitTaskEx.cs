@@ -9,7 +9,9 @@ namespace KF.GitUI
 {
     /// <summary>
     /// git commit 扩展任务（自研，非子树内容）：上游 GitCommitTask 仅 --file 消息文件，
-    /// 这里补 --amend / --signoff / --no-verify（JetBrains GitRepositoryCommitter 参数交集）。
+    /// 这里补 --amend / --signoff / --no-verify / --author / --date
+    /// （JetBrains GitCommitOptions + GitRepositoryCommitter 参数交集）。
+    /// author/date 为空 = 不传该参数（分别回落到 git config 与当前时间）。
     /// </summary>
     public sealed class GitCommitTaskEx : GitProcessTask<string>
     {
@@ -22,6 +24,7 @@ namespace KF.GitUI
         public GitCommitTaskEx(IPlatform platform,
             string message, string body,
             bool amend = false, bool signoff = false, bool noVerify = false,
+            string author = null, string authorDate = null,
             CancellationToken token = default)
             : base(platform, null, outputProcessor: new StringOutputProcessor(), token)
         {
@@ -35,6 +38,8 @@ namespace KF.GitUI
             if (amend) args += " --amend";
             if (signoff) args += " --signoff";
             if (noVerify) args += " --no-verify";
+            if (!string.IsNullOrWhiteSpace(author)) args += " --author=\"" + author + "\"";
+            if (!string.IsNullOrWhiteSpace(authorDate)) args += " --date=\"" + authorDate + "\"";
             arguments = string.Format(args, tempFile);
         }
 

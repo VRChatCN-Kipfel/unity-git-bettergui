@@ -106,6 +106,10 @@ namespace KF.GitUI
         public const string DiffStageHunk = "diff.stageHunk";
         public const string DiffRevertHunk = "diff.revertHunk";
         public const string DiffUnstageHunk = "diff.unstageHunk";
+        public const string CommitAuthor = "commit.author";
+        public const string CommitAuthorDate = "commit.authorDate";
+        public const string CommitAuthorHint = "commit.authorHint";
+        public const string CommitAuthorMismatch = "commit.authorMismatch";
         public const string DiffBinary = "diff.binaryFiles";
         public const string DiffNoChanges = "diff.noChanges";
         public const string MenuCompareBranch = "menu.compareWithBranch";
