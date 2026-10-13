@@ -114,6 +114,11 @@ namespace KF.GitUI
         public const string DiffViewMode = "diff.viewMode";
         public const string DiffSideOld = "diff.sideOld";
         public const string DiffSideNew = "diff.sideNew";
+        public const string DiffWhitespace = "diff.whitespace";
+        public const string DiffWsDefault = "diff.wsDefault";
+        public const string DiffWsTrim = "diff.wsTrim";
+        public const string DiffWsIgnore = "diff.wsIgnore";
+        public const string DiffWsIgnoreBlankLines = "diff.wsIgnoreBlankLines";
         public const string CommitAuthor = "commit.author";
         public const string CommitAuthorDate = "commit.authorDate";
         public const string CommitAuthorHint = "commit.authorHint";

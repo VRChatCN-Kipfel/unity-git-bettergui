@@ -2434,7 +2434,12 @@ namespace KF.GitUI
         }
 
         /// <summary>M3：双击文件联动（ChangesTree.ItemChosen）——HEAD vs 工作区 单文件 diff → DiffViewer。</summary>
-        private void OpenFileDiff(ChangeItem item)
+        private void OpenFileDiff(ChangeItem item) => OpenFileDiff(item, EditorPrefs.GetString(PrefDiffWhitespace, nameof(GitDiffTask.WhitespaceMode.Default)));
+
+        /// <summary>忽略空白持久化键（S2-5，照开关总则：默认值明确）。</summary>
+        private const string PrefDiffWhitespace = "kf.gitui.diff.whitespace";
+
+        private void OpenFileDiff(ChangeItem item, string whitespaceRaw)
         {
             if (session == null || item == null || item.IsDirectory) return;
             var path = item.OpsPath ?? item.Path;
@@ -2442,6 +2447,22 @@ namespace KF.GitUI
             var sessionCopy = session;
             var title = "HEAD vs " + path;
             var ctx = System.Threading.SynchronizationContext.Current;
+            var mode = System.Enum.TryParse(whitespaceRaw, out GitDiffTask.WhitespaceMode m) ? m : GitDiffTask.WhitespaceMode.Default;
+
+            // S2-5：策略变更后关闭旧窗口、用新策略重新打开（每次新建窗口是项目既有做法，
+            // 避免就地刷新带来的 rows/diffOutput/hunkDiff 三处状态不一致）
+            System.Action<GitDiffTask.WhitespaceMode> reloader = newMode =>
+            {
+                EditorPrefs.SetString(PrefDiffWhitespace, newMode.ToString());
+                ctx?.Post(_ =>
+                {
+                    var existing = Resources.FindObjectsOfTypeAll<DiffViewer>()
+                        .FirstOrDefault(w => w.currentFilePath == path && w.titleContent.text == title);
+                    existing?.Close();
+                    OpenFileDiff(item, newMode.ToString());
+                }, null);
+            };
+
             System.Threading.Tasks.Task.Run(() =>
             {
                 try
@@ -2456,9 +2477,9 @@ namespace KF.GitUI
                     }
                     else
                     {
-                        // git diff HEAD -- path（工作区含未暂存+暂存合并视图）
-                        var task = GitDiffTask.Raw(sessionCopy.Platform,
-                                "HEAD -- " + GitDiffTask.JoinPaths(new[] { path }))
+                        // git diff HEAD -- path（工作区含未暂存+暂存合并视图；S2-5 起带忽略空白策略）
+                        var task = GitDiffTask.WorktreeForPath(sessionCopy.Platform, "HEAD",
+                                GitDiffTask.JoinPaths(new[] { path }), mode)
                             .Configure(sessionCopy.Platform.ProcessManager);
                         output = task.RunSynchronously();
                         rows = new List<DiffRow>();
@@ -2466,7 +2487,7 @@ namespace KF.GitUI
                             rows = DiffRows.Build(UnifiedDiffParser.Parse(output));
                     }
                     // worktreeMode=true：hunk 级 Stage/Revert 可用
-                    ctx?.Post(_ => DiffViewer.Open(sessionCopy, title, output, rows, true, RefreshWorkingStatus), null);
+                    ctx?.Post(_ => DiffViewer.Open(sessionCopy, title, output, rows, true, RefreshWorkingStatus, reloader), null);
                 }
                 catch (Exception ex)
                 {

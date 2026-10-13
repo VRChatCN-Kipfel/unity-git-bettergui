@@ -29,7 +29,7 @@ namespace KF.GitUI
         private string hunkDiffOutput;
         private bool worktreeMode;
         private bool stagedView;
-        private string currentFilePath;
+        internal string currentFilePath; // S2-5：reloader 靠它定位要关闭的旧窗口
         private Action onWorktreeMutated; // 工作区被 hunk 操作改动后的回调（主窗口刷新删除树等）
 
         /// <summary>纯查看（两 ref 比较 / 提交详情）：无 hunk 操作。</summary>
@@ -52,20 +52,31 @@ namespace KF.GitUI
         public static void OpenStaged(GitSession session, string title, string diffOutput,
             List<DiffRow> rows, Action onStagedMutated = null)
         {
-            Open(session, title, diffOutput, rows, true, onStagedMutated, true, null);
+            Open(session, title, diffOutput, rows, true, onStagedMutated, true, null, null);
         }
 
         /// <summary>工作区视图 + 操作成功回调（hunk stage/revert 后主窗口同步刷新工作区树）。</summary>
         public static void Open(GitSession session, string title, string diffOutput,
             List<DiffRow> rows, bool worktreeMode, Action onWorktreeMutated)
         {
-            Open(session, title, diffOutput, rows, worktreeMode, onWorktreeMutated, false, null);
+            Open(session, title, diffOutput, rows, worktreeMode, onWorktreeMutated, false, null, null);
+        }
+
+        /// <summary>
+        /// 工作区视图 + 忽略空白重取回调（S2-5：策略变更后由调用方用新 mode 重新采集 diff）。
+        /// </summary>
+        public static void Open(GitSession session, string title, string diffOutput,
+            List<DiffRow> rows, bool worktreeMode, Action onWorktreeMutated,
+            System.Action<GitDiffTask.WhitespaceMode> whitespaceReloader)
+        {
+            Open(session, title, diffOutput, rows, worktreeMode, onWorktreeMutated, false, null, whitespaceReloader);
         }
 
         /// <summary>内部完整入口：附加 staged 视图语义与单文件路径（供 hunk Unstage 定位文件）。</summary>
         private static void Open(GitSession session, string title, string diffOutput,
             List<DiffRow> rows, bool worktreeMode, Action onWorktreeMutated,
-            bool stagedView, string filePath)
+            bool stagedView, string filePath,
+            System.Action<GitDiffTask.WhitespaceMode> whitespaceReloader)
         {
             // 每次 CreateInstance 新窗口：避免同 title 复用旧实例导致数据/状态残留（M3 人工测试：二次双击空白）
             var w = CreateInstance<DiffViewer>();
@@ -79,6 +90,7 @@ namespace KF.GitUI
             w.onWorktreeMutated = onWorktreeMutated;
             w.stagedView = stagedView;
             w.currentFilePath = filePath;
+            w.whitespaceReloader = whitespaceReloader;
             // S1-2：hunk 操作用 U0 diff 单独采集。不改成 diffOutput 本身——
             // 显示需要上下文行（可读性 + HunkHasContext 靠 ' ' 前缀行判定），
             // 而 U0 无上下文。故双路：显示 U3、操作 U0。
@@ -141,6 +153,19 @@ namespace KF.GitUI
             sbsBtn.style.marginRight = 4;
             viewBar.Add(unifiedBtn);
             viewBar.Add(sbsBtn);
+
+            // S2-5：忽略空白策略（EditorPrefs 持久化）。仅在有 diff 可重取时才有意义
+            if (whitespaceReloader != null && rows != null && rows.Count > 0)
+            {
+                var wsLabel = new Label(I18n.L(I18n.Keys.DiffWhitespace));
+                wsLabel.style.marginLeft = 8;
+                wsLabel.style.marginRight = 2;
+                viewBar.Add(wsLabel);
+                var wsBtn = new Button(ShowWhitespaceMenu) { text = WhitespaceLabel(CurrentWhitespace) };
+                wsBtn.name = "btn-whitespace";
+                wsBtn.tooltip = I18n.L(I18n.Keys.DiffWhitespace);
+                viewBar.Add(wsBtn);
+            }
             rootVisualElement.Add(viewBar);
 
             scrollView = new ScrollView(ScrollViewMode.Vertical);
@@ -169,6 +194,61 @@ namespace KF.GitUI
         }
 
         private const string PrefViewMode = "kf.gitui.diff.viewMode";
+
+        /// <summary>忽略空白持久化键（S2-5，照开关总则：默认值明确）。</summary>
+        private const string PrefWhitespace = "kf.gitui.diff.whitespace";
+
+        /// <summary>当前忽略空白策略（EditorPrefs 持久化，坏值回落 Default）。</summary>
+        private GitDiffTask.WhitespaceMode CurrentWhitespace
+        {
+            get
+            {
+                var raw = EditorPrefs.GetString(PrefWhitespace, nameof(GitDiffTask.WhitespaceMode.Default));
+                return System.Enum.TryParse(raw, out GitDiffTask.WhitespaceMode m) ? m : GitDiffTask.WhitespaceMode.Default;
+            }
+            set => EditorPrefs.SetString(PrefWhitespace, value.ToString());
+        }
+
+        private static string WhitespaceLabel(GitDiffTask.WhitespaceMode mode)
+        {
+            switch (mode)
+            {
+                case GitDiffTask.WhitespaceMode.Trim: return I18n.L(I18n.Keys.DiffWsTrim);
+                case GitDiffTask.WhitespaceMode.Ignore: return I18n.L(I18n.Keys.DiffWsIgnore);
+                case GitDiffTask.WhitespaceMode.IgnoreBlankLines: return I18n.L(I18n.Keys.DiffWsIgnoreBlankLines);
+                default: return I18n.L(I18n.Keys.DiffWsDefault);
+            }
+        }
+
+        /// <summary>S2-5：忽略空白菜单（四选一；选后用新策略重取 diff）。</summary>
+        private void ShowWhitespaceMenu()
+        {
+            var gm = new GenericMenu();
+            foreach (var mode in new[]
+            {
+                GitDiffTask.WhitespaceMode.Default,
+                GitDiffTask.WhitespaceMode.Trim,
+                GitDiffTask.WhitespaceMode.Ignore,
+                GitDiffTask.WhitespaceMode.IgnoreBlankLines,
+            })
+            {
+                var m = mode;
+                gm.AddItem(new GUIContent(WhitespaceLabel(m)), CurrentWhitespace == m, () =>
+                {
+                    CurrentWhitespace = m;
+                    whitespaceReloader?.Invoke(m);
+                });
+            }
+            var btn = rootVisualElement.Q<Button>("btn-whitespace");
+            var pos = btn != null ? btn.worldBound.position : rootVisualElement.layout.position;
+            gm.DropDown(new Rect(pos.x, pos.y + 20f, 0f, 0f));
+        }
+
+        /// <summary>
+        /// S2-5：策略变更后重取 diff 的回调（由 OpenFileDiff 注入——它才知道
+        /// 当前是哪个文件/哪条 diff 通道）。为空时工具条不显示下拉。
+        /// </summary>
+        private System.Action<GitDiffTask.WhitespaceMode> whitespaceReloader;
 
         /// <summary>S2-4：底部导航条 —— ‹ 变更 / 变更 ›，附当前位置（第 N 处）。</summary>
         private VisualElement BuildChangeNavBar()
