@@ -1153,6 +1153,64 @@ namespace KF.GitUI
                             throw new System.Exception("SMOKE FAIL: empty sort");
                         if (Merge3Window.SortByDirectory(null).Count != 0)
                             throw new System.Exception("SMOKE FAIL: null sort");
+
+                    // 40q) S3-1 refs 分组与名称截断（RefGrouping 纯函数）：
+                    //      HEAD > tracked > local > remote > tag；同组内字典序；
+                    //      tracked = 有 Upstream 的本地分支；截断保留头尾。
+                    {
+                        System.Func<GitSession.RefType, string, string, bool, GitSession.GitRefInfo> mkRef =
+                            (t, name, up, isHead) => new GitSession.GitRefInfo
+                            {
+                                Type = t, DisplayName = name, CommitId = "c1",
+                                Upstream = up, IsCurrentHead = isHead,
+                            };
+                        var refsForGroup = new List<GitSession.GitRefInfo>
+                        {
+                            mkRef(GitSession.RefType.Tag, "v1.0", null, false),
+                            mkRef(GitSession.RefType.Local, "topic", "origin/topic", false),   // tracked
+                            mkRef(GitSession.RefType.Local, "main", null, true),               // HEAD
+                            mkRef(GitSession.RefType.Remote, "origin/r1", null, false),
+                            mkRef(GitSession.RefType.Head, "HEAD -> main", null, false),       // 显式 Head
+                            mkRef(GitSession.RefType.Local, "feature/x", null, false),
+                        };
+                        var groups = RefGrouping.GroupForTable(refsForGroup);
+                        // 组顺序必须升序：Head(2) → Tracked(1) → Local(1) → Remote(1) → Tag(1)
+                        var expectOrder = new[] { RefGroup.Head, RefGroup.Tracked, RefGroup.Local, RefGroup.Remote, RefGroup.Tag };
+                        if (groups.Count != expectOrder.Length)
+                            throw new System.Exception($"SMOKE FAIL: group count={groups.Count} expect 5");
+                        for (var i = 0; i < expectOrder.Length; i++)
+                            if (groups[i].Group != expectOrder[i])
+                                throw new System.Exception($"SMOKE FAIL: group[{i}]={groups[i].Group} expect {expectOrder[i]}");
+                        if (groups[0].Refs.Count != 2)
+                            throw new System.Exception($"SMOKE FAIL: head group should hold HEAD + main, got {groups[0].Refs.Count}");
+                        // 同组内字典序
+                        if (groups[0].Refs[0].DisplayName != "HEAD -> main")
+                            throw new System.Exception($"SMOKE FAIL: head group order, got {groups[0].Refs[0].DisplayName}");
+                        // tracked 判定：有 Upstream 的本地分支 → Tracked；无 Upstream 的 → Local
+                        if (RefGrouping.GroupOf(mkRef(GitSession.RefType.Local, "a", "origin/a", false)) != RefGroup.Tracked)
+                            throw new System.Exception("SMOKE FAIL: local with upstream should be Tracked");
+                        if (RefGrouping.GroupOf(mkRef(GitSession.RefType.Local, "a", null, false)) != RefGroup.Local)
+                            throw new System.Exception("SMOKE FAIL: local without upstream should be Local");
+                        if (RefGrouping.GroupOf(mkRef(GitSession.RefType.Remote, "origin/a", null, false)) != RefGroup.Remote)
+                            throw new System.Exception("SMOKE FAIL: remote ref should be Remote");
+                        // 空/null 不抛
+                        if (RefGrouping.GroupForTable(null).Count != 0 || RefGrouping.GroupForTable(new List<GitSession.GitRefInfo>()).Count != 0)
+                            throw new System.Exception("SMOKE FAIL: empty refs grouping");
+
+                        // L15 名称截断
+                        if (RefGrouping.TruncateName("short", 20) != "short")
+                            throw new System.Exception("SMOKE FAIL: short name must pass through");
+                        var tn = RefGrouping.TruncateName("feature/very-long-branch-name-here", 20);
+                        if (tn.Length != 20 || !tn.Contains("…"))
+                            throw new System.Exception($"SMOKE FAIL: truncate len={tn.Length} text={tn}");
+                        if (!tn.StartsWith("feature") || !tn.EndsWith("ere"))
+                            throw new System.Exception($"SMOKE FAIL: truncate should keep head+tail: {tn}");
+                        // maxChars 过小时原样返回（截到没意义不如不截）
+                        if (RefGrouping.TruncateName("abcdefgh", 2) != "abcdefgh")
+                            throw new System.Exception("SMOKE FAIL: tiny maxChars should pass through");
+                        if (RefGrouping.TruncateName(null, 10) != string.Empty)
+                            throw new System.Exception("SMOKE FAIL: null name truncate");
+                    }
                     }
 
                     // 40o) S3-8 卡片态（BuildCardText / IsCardKind）：
