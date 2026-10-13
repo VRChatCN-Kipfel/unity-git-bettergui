@@ -252,6 +252,133 @@ namespace KF.GitUI
     /// 数量不等时剩余行单独输出（无配对；渲染时整行染色）。
     /// 注意：git 对"替换"输出为若干 - 行后跟若干 + 行，配对按序即可；对纯增/纯删（无对侧行）正确降级。
     /// </summary>
+    /// <summary>diff 视图模式（S2-6：unified 单栏 / side-by-side 并排）。</summary>
+    public enum DiffViewMode
+    {
+        Unified,
+        SideBySide,
+    }
+
+    /// <summary>
+    /// 并排视图的一行：左=旧侧（可为 null=纯新增），右=新侧（可为 null=纯删除）。
+    /// 上下文行两侧同内容（Old/New 均非 null 且 HasPair）。
+    /// 头行（文件/hunk）左置、右侧 null——它们不属于对齐语义（S2-6）。
+    /// </summary>
+    public sealed class SideBySideRow
+    {
+        public DiffRowKind Kind;
+        public DiffLine Old;
+        public DiffLine New;
+        public string OldText = string.Empty;   // 已转义 rich text（Old 非空时有效）
+        public string NewText = string.Empty;
+        public int HunkIndex = -1;
+        public int FileIndex = -1;
+        public string FilePath = string.Empty;
+    }
+
+    public static class SideBySideRows
+    {
+        /// <summary>
+        /// unified <see cref="DiffRow"/> 序列 → 并排行序列（S2-6，纯函数，零 UI）。
+        /// 算法：按 hunk 分组 old/new 行，组内用 HunkLinePairing.Pair 的顺序语义回填
+        /// （olds/news 按出现序同序配对，数量不等时末尾单边行对侧为 null）。
+        /// 上下文/头/折叠行逐行平移（头行右置空）。
+        /// </summary>
+        public static List<SideBySideRow> Build(List<DiffRow> unifiedRows)
+        {
+            var result = new List<SideBySideRow>();
+            if (unifiedRows == null) return result;
+
+            // 就地配对：遇 Old 行先按 hunk 挂起，遇 New 行时若同 hunk 有挂起的 Old
+            // 则与之配成一行产出；单边行在挂起清空点（遇到非变更行 / 连续 Old / 结束时）
+            // 各自单独产出。diff 原文序通常是先 - 后 +，但纯增/纯删时只有单侧行。
+            var pendingOld = new Dictionary<int, DiffRow>();
+            foreach (var r in unifiedRows)
+            {
+                if (r.Kind == DiffRowKind.Old)
+                {
+                    // 一个 Old 挂起点只存一个；若已有挂起（连续多个 - 行），先把旧的单独产出
+                    if (pendingOld.TryGetValue(r.HunkIndex, out var prev) && prev != null)
+                        result.Add(MakeSingle(prev, DiffRowKind.Old, prev.OldLineNo));
+                    pendingOld[r.HunkIndex] = r;
+                    continue;
+                }
+                if (r.Kind == DiffRowKind.New)
+                {
+                    if (pendingOld.TryGetValue(r.HunkIndex, out var oldRow) && oldRow != null)
+                    {
+                        result.Add(MakePair(oldRow, r));
+                        pendingOld[r.HunkIndex] = null;
+                    }
+                    else
+                    {
+                        result.Add(MakeSingle(r, DiffRowKind.New, r.NewLineNo));
+                    }
+                    continue;
+                }
+                // 遇到非变更行：该 hunk 的挂起 Old 已无对侧，先单独产出。
+                // 用 Keys 快照：循环内要给 pendingOld 赋值，直接遍历会抛
+                // 「Collection was modified」
+                foreach (var key in new List<int>(pendingOld.Keys))
+                {
+                    var pending = pendingOld[key];
+                    if (pending != null)
+                    {
+                        result.Add(MakeSingle(pending, DiffRowKind.Old, pending.OldLineNo));
+                        pendingOld[key] = null;
+                    }
+                }
+
+                result.Add(new SideBySideRow
+                {
+                    Kind = r.Kind,
+                    OldText = r.RichText,
+                    NewText = r.Kind == DiffRowKind.Context ? r.RichText : string.Empty,
+                    Old = r.Kind == DiffRowKind.Context
+                        ? new DiffLine { Kind = DiffLineKind.Context, Content = r.RichText, LineNumber = r.OldLineNo } : null,
+                    New = r.Kind == DiffRowKind.Context
+                        ? new DiffLine { Kind = DiffLineKind.Context, Content = r.RichText, LineNumber = r.NewLineNo } : null,
+                    HunkIndex = r.HunkIndex, FileIndex = r.FileIndex, FilePath = r.FilePath,
+                });
+            }
+
+            // 文末兜底：仍有挂起的 Old（diff 以纯删除结尾）→ 单独产出
+            foreach (var kv in pendingOld)
+            {
+                if (kv.Value != null)
+                    result.Add(MakeSingle(kv.Value, DiffRowKind.Old, kv.Value.OldLineNo));
+            }
+            return result;
+        }
+
+        private static SideBySideRow MakePair(DiffRow oldRow, DiffRow newRow)
+        {
+            return new SideBySideRow
+            {
+                Kind = DiffRowKind.New,   // 两侧齐备 = 变更行（供导航/底色）
+                Old = new DiffLine { Kind = DiffLineKind.Old, Content = oldRow.RichText, LineNumber = oldRow.OldLineNo },
+                New = new DiffLine { Kind = DiffLineKind.New, Content = newRow.RichText, LineNumber = newRow.NewLineNo },
+                OldText = oldRow.RichText,
+                NewText = newRow.RichText,
+                HunkIndex = oldRow.HunkIndex, FileIndex = oldRow.FileIndex, FilePath = oldRow.FilePath,
+            };
+        }
+
+        private static SideBySideRow MakeSingle(DiffRow row, DiffRowKind kind, int lineNo)
+        {
+            var isOld = kind == DiffRowKind.Old;
+            return new SideBySideRow
+            {
+                Kind = kind,
+                Old = isOld ? new DiffLine { Kind = DiffLineKind.Old, Content = row.RichText, LineNumber = lineNo } : null,
+                New = !isOld ? new DiffLine { Kind = DiffLineKind.New, Content = row.RichText, LineNumber = lineNo } : null,
+                OldText = isOld ? row.RichText : string.Empty,
+                NewText = !isOld ? row.RichText : string.Empty,
+                HunkIndex = row.HunkIndex, FileIndex = row.FileIndex, FilePath = row.FilePath,
+            };
+        }
+    }
+
     public static class HunkLinePairing
     {
         public sealed class LinePair

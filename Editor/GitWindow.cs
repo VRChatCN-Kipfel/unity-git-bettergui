@@ -839,6 +839,66 @@ namespace KF.GitUI
                         throw new System.Exception("SMOKE FAIL: FileHeader is not a change row");
                 }
 
+                // 40g) S2-6 并排配对（SideBySideRows.Build 纯函数）：
+                //      old/new 按 hunk 归堆后同序对齐，数量不等时末尾单边行对侧为 null。
+                //      unified 9 行（含一对 old/new）应产出 8 行并排——配对行合并，
+                //      故断言之用内容查找而非硬编码下标。
+                {
+                    System.Func<DiffRowKind, string, int, int, int, DiffRow> mkr =
+                        (k, txt, oldNo, newNo, hk) => new DiffRow { Kind = k, RichText = txt, OldLineNo = oldNo, NewLineNo = newNo, HunkIndex = hk };
+                    var uni = new List<DiffRow>
+                    {
+                        mkr(DiffRowKind.FileHeader, "f.txt", -1, -1, -1),
+                        mkr(DiffRowKind.HunkHeader, "@@ -1,4 +1,4 @@", -1, -1, 0),
+                        mkr(DiffRowKind.Context, "ctx", 1, 1, 0),
+                        mkr(DiffRowKind.Old, "oldA", 2, -1, 0),
+                        mkr(DiffRowKind.New, "newA", -1, 2, 0),
+                        mkr(DiffRowKind.Old, "oldB", 3, -1, 0),
+                        mkr(DiffRowKind.Context, "ctx2", 4, 3, 0),
+                        mkr(DiffRowKind.HunkHeader, "@@ -9,1 +9,2 @@", -1, -1, 1),
+                        mkr(DiffRowKind.New, "newOnly", -1, 9, 1),
+                    };
+                    var sbs = SideBySideRows.Build(uni);
+                    if (sbs.Count != 8)
+                        throw new System.Exception(
+                            $"SMOKE FAIL: side-by-side rows={sbs.Count} expect 8 (one old/new pair merged)");
+                    System.Func<SideBySideRow, bool> hasOld = r => r.OldText == "oldA";
+                    System.Func<SideBySideRow, bool> hasNew = r => r.NewText == "newA";
+                    var paired = sbs.FirstOrDefault(r => hasOld(r) && hasNew(r));
+                    if (paired == null || paired.Kind != DiffRowKind.New)
+                        throw new System.Exception("SMOKE FAIL: oldA/newA should merge into one change row");
+                    // 头行右置空
+                    var fh = sbs.First(r => r.Kind == DiffRowKind.FileHeader);
+                    if (!string.IsNullOrEmpty(fh.NewText) || fh.Old != null)
+                        throw new System.Exception("SMOKE FAIL: FileHeader should be left-only");
+                    var hh = sbs.First(r => r.Kind == DiffRowKind.HunkHeader && r.HunkIndex == 0);
+                    if (!string.IsNullOrEmpty(hh.NewText))
+                        throw new System.Exception("SMOKE FAIL: HunkHeader should be left-only");
+                    // 上下文两侧同文
+                    var ctx = sbs.First(r => r.OldText == "ctx");
+                    if (ctx.NewText != "ctx" || ctx.Old == null || ctx.New == null)
+                        throw new System.Exception("SMOKE FAIL: context row must fill both sides");
+                    // oldB 单边：右侧空
+                    var singleOld = sbs.First(r => r.OldText == "oldB");
+                    if (!string.IsNullOrEmpty(singleOld.NewText))
+                        throw new System.Exception("SMOKE FAIL: oldB should leave right side empty");
+                    if (singleOld.Kind != DiffRowKind.Old)
+                        throw new System.Exception("SMOKE FAIL: pure-old row kind should stay Old");
+                    // 纯新增：左侧空
+                    var singleNew = sbs.First(r => r.NewText == "newOnly");
+                    if (!string.IsNullOrEmpty(singleNew.OldText))
+                        throw new System.Exception("SMOKE FAIL: pure-new row should leave left side empty");
+                    if (singleNew.Kind != DiffRowKind.New)
+                        throw new System.Exception("SMOKE FAIL: pure-new row kind should stay New");
+                    // 行号归属：Old 侧用 OldLineNo，New 侧用 NewLineNo
+                    if (paired.Old == null || paired.Old.LineNumber != 2
+                        || paired.New == null || paired.New.LineNumber != 2)
+                        throw new System.Exception("SMOKE FAIL: side-by-side gutter line numbers wrong");
+                    // 第二个 hunk 的行不串到第一个
+                    if (singleNew.HunkIndex != 1)
+                        throw new System.Exception("SMOKE FAIL: hunk index lost");
+                }
+
                 // 26) GitPatchBuilder + GitApplyTask：patch 切片（LF/末换行/保留标记 + 上下文补齐）+ 三态参数 + e2e apply
                 // U3 风格手写 diff：hunk 块内自带上下文 → 原样切片
                 var applyDiff = "diff --git a/h.txt b/h.txt\n"
