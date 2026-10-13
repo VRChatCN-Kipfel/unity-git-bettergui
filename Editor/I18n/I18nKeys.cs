@@ -133,6 +133,8 @@ namespace KF.GitUI
         public const string ChangesFromParentsShow = "changes.showFromParents";
         public const string ChangesFromParentsHidden = "changes.fromParentsHidden";
         public const string ChangesFromParentsLimit = "changes.fromParentsLimit";
+        public const string GraphShowLongEdges = "graph.showLongEdges";
+        public const string GraphLongEdgesHidden = "graph.longEdgesHidden";
         public const string CommitAuthor = "commit.author";
         public const string CommitAuthorDate = "commit.authorDate";
         public const string CommitAuthorHint = "commit.authorHint";

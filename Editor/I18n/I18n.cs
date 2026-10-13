@@ -139,6 +139,8 @@ namespace KF.GitUI
                 [Keys.ChangesFromParentsShow] = "Show Changes from Parents",
                 [Keys.ChangesFromParentsHidden] = "(hidden — enable \"Show Changes from Parents\" to see per-parent diffs)",
                 [Keys.ChangesFromParentsLimit] = "(showing first {0} changes)",
+                [Keys.GraphShowLongEdges] = "Show Long Edges",
+                [Keys.GraphLongEdgesHidden] = "(long edges hidden — enable \"Show Long Edges\" to see them)",
                 [Keys.DiffBinary] = "Binary files differ",
                 [Keys.DiffNoChanges] = "(no changes for this file at this scope)",
                 [Keys.MenuCompareBranch] = "Compare with Branch…",

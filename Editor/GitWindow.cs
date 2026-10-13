@@ -1064,6 +1064,39 @@ namespace KF.GitUI
                 }
 
                 // 40k) S2-11 Commit 页四区分流（判定逻辑与 RefreshWorkingStatus 一致）。
+                //      注意：GitStatusEntry.Staged 是计算属性，已排除
+                //      Unmerged/Untracked/Ignored —— 四区互斥由数据层保证，UI 层只做兜底分流。
+                //      此锁住 UI 侧兜底分支，防将来有人改动推导顺序。
+
+                // 40m) S3-3 长边开关语义（RowPrinter.DecideLongEdge 五参重载）。
+                //      开关关闭时 span 语义反转：长跨度全隐（含两端箭头），只有短跨度仍画 Segment。
+                {
+                    // 短跨度（< 30）与开关无关
+                    if (RowPrinter.DecideLongEdge(10, 5, 4, 14, false) != RowPrinter.RenderKind.Segment)
+                        throw new System.Exception("SMOKE FAIL: short span must stay Segment regardless of toggle");
+                    if (RowPrinter.DecideLongEdge(10, 5, 4, 14, true) != RowPrinter.RenderKind.Segment)
+                        throw new System.Exception("SMOKE FAIL: short span must stay Segment when toggle on");
+                    // 开模式：长边两端出箭头、中部 Hidden（与原四参版一致）
+                    if (RowPrinter.DecideLongEdge(50, 5, 4, 54, true) != RowPrinter.RenderKind.ArrowDown)
+                        throw new System.Exception("SMOKE FAIL: long edge top should be ArrowDown when toggle on");
+                    if (RowPrinter.DecideLongEdge(50, 53, 4, 54, true) != RowPrinter.RenderKind.ArrowUp)
+                        throw new System.Exception("SMOKE FAIL: long edge bottom should be ArrowUp when toggle on");
+                    if (RowPrinter.DecideLongEdge(50, 30, 4, 54, true) != RowPrinter.RenderKind.Hidden)
+                        throw new System.Exception("SMOKE FAIL: long edge middle should be Hidden when toggle on");
+                    // 关模式：长跨度全 Hidden（连箭头也不出）
+                    if (RowPrinter.DecideLongEdge(50, 5, 4, 54, false) != RowPrinter.RenderKind.Hidden)
+                        throw new System.Exception("SMOKE FAIL: toggle off must hide long-edge arrow (top)");
+                    if (RowPrinter.DecideLongEdge(50, 53, 4, 54, false) != RowPrinter.RenderKind.Hidden)
+                        throw new System.Exception("SMOKE FAIL: toggle off must hide long-edge arrow (bottom)");
+                    if (RowPrinter.DecideLongEdge(50, 30, 4, 54, false) != RowPrinter.RenderKind.Hidden)
+                        throw new System.Exception("SMOKE FAIL: toggle off must hide long-edge middle");
+                    // 跨度恰好等于阈值：仍算长边（< LongEdgeSize 才短）
+                    if (RowPrinter.DecideLongEdge(RowPrinter.LongEdgeSize, 5, 4, 34, true) != RowPrinter.RenderKind.ArrowDown)
+                        throw new System.Exception("SMOKE FAIL: span == LongEdgeSize must count as long edge");
+                    // 第二阈值常量存在且大于首阈值（关 mode 的 VeryLongEdgeSize 语义占位）
+                    if (RowPrinter.VeryLongEdgeSize <= RowPrinter.LongEdgeSize)
+                        throw new System.Exception("SMOKE FAIL: VeryLongEdgeSize must exceed LongEdgeSize");
+                }
                 //      注意：GitStatusEntry.Staged 本身就是计算属性，已排除
                 //      Unmerged/Untracked/Ignored —— 数据层保证互斥，UI 层只做兜底分流。
                 //      此锁住 UI 侧的兜底分支，防将来有人改动推导顺序。
@@ -3136,7 +3169,8 @@ namespace KF.GitUI
             var layout = GraphLayout.Build(pGraph);
             var eir = EdgesInRow.Build(pGraph);
             var headSet = new HashSet<int>(layout.HeadNodes);
-            var printer = RowPrinter.Build(pGraph, layout, eir, headSet);
+            // S3-3：长边显隐由用户开关决定（关时长边全隐，只留泳道位）
+            var printer = RowPrinter.Build(pGraph, layout, eir, headSet, ShowLongEdges);
 
             // refs 行内标签（HEAD→本地→remote→tags；for-each-ref 兼容 packed refs）
             List<GitSession.GitRefInfo> refs = null;
@@ -3286,6 +3320,20 @@ namespace KF.GitUI
                     ShowCommitDetail(graphTable.SelectedRow);
             }
         }
+
+        // ---- S3-3 SHOW_LONG_EDGES（开关总则四件套）----
+        private const string PrefShowLongEdges = "kf.gitui.graph.showLongEdges";
+
+        private bool ShowLongEdges
+        {
+            get => EditorPrefs.GetBool(PrefShowLongEdges, true); // JetBrains 默认开
+            set
+            {
+                EditorPrefs.SetBool(PrefShowLongEdges, value);
+                // 闭环：图谱开关 → 需重建日志（RowPrinter 的渲染种类在构建期决定）
+                RefreshData();
+            }
+        }
         private Button tabCommit;
         private ChangesTree commitTree;
         private ChangesTree stagedTree;   // Commit 页：已暂存折叠区（JetBrains 直觉，用户拍板 2026-10）
@@ -3353,6 +3401,16 @@ namespace KF.GitUI
             changesParentsBtn.name = "btn-changes-parents";
             changesParentsBtn.tooltip = I18n.L(I18n.Keys.ChangesFromParentsShow);
             toolbar.Add(changesParentsBtn);
+
+            // S3-3：长边显隐开关（图谱可读性）。关模式下方差极大的跨度全隐（含箭头），
+            // 只留泳道位——JetBrains ShowLongEdgesAction 语义
+            var longEdgesBtn = new Button(() => ShowLongEdges = !ShowLongEdges)
+            {
+                text = I18n.L(I18n.Keys.GraphShowLongEdges),
+            };
+            longEdgesBtn.name = "btn-long-edges";
+            longEdgesBtn.tooltip = I18n.L(I18n.Keys.GraphShowLongEdges);
+            toolbar.Add(longEdgesBtn);
 
             // M3：冲突徽标（merge/rebase 冲突时出现，点击开 3-way 视图）
             conflictBadge = new Button(OpenMerge3) { text = "" };

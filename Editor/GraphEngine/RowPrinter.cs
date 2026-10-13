@@ -34,11 +34,25 @@ namespace KF.GitUI
 
         // JetBrains PrintElementGeneratorImpl：LONG_EDGE_SIZE=30 / LONG_EDGE_PART_SIZE=1
         public const int LongEdgeSize = 30;
+        // 显示长边模式下的第二阈值（JetBrains VERY_LONG_EDGE_SIZE=1000 / PART=250）：
+        // 跨度超过它时连两端箭头也不画，只保留泳道位
+        public const int VeryLongEdgeSize = 1000;
 
         /// <summary>长边渲染判定（纯函数，冒烟可断言）。</summary>
         public static RenderKind DecideLongEdge(int span, int row, int up, int down)
         {
+            return DecideLongEdge(span, row, up, down, true);
+        }
+
+        /// <summary>
+        /// 带长边开关的判定（S3-3）。
+        /// showLongEdges=false = 关模式：span 语义反转——跨度越大越要隐藏
+        /// （连两端箭头也不画），只有短跨度边才画 Segment。
+        /// </summary>
+        public static RenderKind DecideLongEdge(int span, int row, int up, int down, bool showLongEdges)
+        {
             if (span < LongEdgeSize) return RenderKind.Segment;
+            if (!showLongEdges) return RenderKind.Hidden;
             if (row == up + 1) return RenderKind.ArrowDown;
             if (row == down - 1) return RenderKind.ArrowUp;
             return RenderKind.Hidden;
@@ -53,6 +67,7 @@ namespace KF.GitUI
 
         private readonly PermanentLinearGraph graph;
         private readonly GraphLayout layout;
+        private readonly bool showLongEdges; // S3-3：关时长边全隐（含两端箭头）
         private readonly List<RowItem>[] sortedElements; // 每行排序后的元素带
         private readonly int[] nodePosition;             // 每行节点槽位
         private readonly List<NodePrint>[] nodes;
@@ -74,10 +89,21 @@ namespace KF.GitUI
 
         public static RowPrinter Build(PermanentLinearGraph graph, GraphLayout layout, EdgesInRow edgesInRow, HashSet<int> headNodes)
         {
-            return new RowPrinter(graph, layout, edgesInRow, headNodes);
+            return Build(graph, layout, edgesInRow, headNodes, true);
+        }
+
+        /// <summary>带长边开关的构建（S3-3）。showLongEdges=false 时长边全隐（含两端箭头）。</summary>
+        public static RowPrinter Build(PermanentLinearGraph graph, GraphLayout layout, EdgesInRow edgesInRow, HashSet<int> headNodes, bool showLongEdges)
+        {
+            return new RowPrinter(graph, layout, edgesInRow, headNodes, showLongEdges);
         }
 
         private RowPrinter(PermanentLinearGraph graph, GraphLayout layout, EdgesInRow edgesInRow, HashSet<int> headNodes)
+            : this(graph, layout, edgesInRow, headNodes, true)
+        {
+        }
+
+        private RowPrinter(PermanentLinearGraph graph, GraphLayout layout, EdgesInRow edgesInRow, HashSet<int> headNodes, bool showLongEdges)
         {
             this.graph = graph;
             this.layout = layout;
@@ -126,7 +152,7 @@ namespace KF.GitUI
                     var span = ev.Down - ev.Up;
                     if (span >= LongEdgeSize)
                     {
-                        var kind = DecideLongEdge(span, r, ev.Up, ev.Down);
+                        var kind = DecideLongEdge(span, r, ev.Up, ev.Down, showLongEdges);
                         if (kind == RenderKind.ArrowDown || kind == RenderKind.ArrowUp)
                             rowEdges.Add(new EdgePrint { FromPosition = i, ToPosition = -1, IsDown = kind == RenderKind.ArrowDown, UpNode = ev.Up, DownNode = ev.Down, Kind = kind });
                         // Hidden：本行不产出绘制元素
