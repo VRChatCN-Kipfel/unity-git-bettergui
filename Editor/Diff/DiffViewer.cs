@@ -24,6 +24,9 @@ namespace KF.GitUI
         private ScrollView scrollView;
         private GitSession session;
         private string diffOutput;
+        /// <summary>hunk 操作用的 diff（--unified=0：相邻改动各自成 hunk，切片定位更稳）。
+        /// 与 diffOutput（显示用，带上下文）分离：S1-2。为空时回退用 diffOutput。</summary>
+        private string hunkDiffOutput;
         private bool worktreeMode;
         private bool stagedView;
         private string currentFilePath;
@@ -76,11 +79,46 @@ namespace KF.GitUI
             w.onWorktreeMutated = onWorktreeMutated;
             w.stagedView = stagedView;
             w.currentFilePath = filePath;
+            // S1-2：hunk 操作用 U0 diff 单独采集。不改成 diffOutput 本身——
+            // 显示需要上下文行（可读性 + HunkHasContext 靠 ' ' 前缀行判定），
+            // 而 U0 无上下文。故双路：显示 U3、操作 U0。
+            if (!string.IsNullOrEmpty(filePath) && session != null)
+                w.CollectHunkDiff();
             w.Show();
             // 双保险：Show 触发 OnEnable（会 RebuildRows）；这里再显式重建一次——
             // 若 OnEnable 恰在赋值前触发（Unity 窗口创建时序不定，M3 实测"所有 diff 空"场景），保证 rows 已在。
             w.RebuildRows();
         }
+
+        /// <summary>
+        /// S1-2：后台采集 hunk 专用 diff（--unified=0）。
+        /// 采集失败不阻断窗口——回退用 diffOutput（带上下文），hunk 操作仍可用。
+        /// </summary>
+        private void CollectHunkDiff()
+        {
+            var sessionCopy = session;
+            var pathCopy = currentFilePath;
+            var stagedCopy = stagedView;
+            var me = this;
+            var ctx = System.Threading.SynchronizationContext.Current;
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                try
+                {
+                    var u0 = stagedCopy
+                        ? sessionCopy.RunCachedDiffForPathUnified0(pathCopy)
+                        : sessionCopy.RunWorktreeDiffForPathUnified0(pathCopy);
+                    ctx?.Post(_ => me.hunkDiffOutput = u0, null);
+                }
+                catch
+                {
+                    // 采集失败保持 null，HunkDiff 会回退到 diffOutput
+                }
+            });
+        }
+
+        /// <summary>hunk 操作用的 diff：优先 U0（无上下文、改动独立成 hunk），未采集到时回退显示用 diff。</summary>
+        private string HunkDiff => string.IsNullOrEmpty(hunkDiffOutput) ? diffOutput : hunkDiffOutput;
 
         private void OnEnable()
         {
@@ -125,7 +163,7 @@ namespace KF.GitUI
                     var fileIndex = row.FileIndex;
                     var hunkIndex = row.HunkIndex;
                     var sessionCopy = session;
-                    var diffCopy = diffOutput;
+                    var diffCopy = HunkDiff;
                     GitContextMenu.Attach(el, () =>
                         BuildHunkActions(sessionCopy, diffCopy, fileIndex, hunkIndex,
                             () => { RefreshData(); onWorktreeMutated?.Invoke(); }, ShowError,

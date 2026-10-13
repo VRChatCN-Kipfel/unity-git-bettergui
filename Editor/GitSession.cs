@@ -1119,6 +1119,20 @@ namespace KF.GitUI
             return RunDiffRaw("--unified=0");
         }
 
+        /// <summary>单文件工作区 diff（--unified=0）：hunk 级 Stage/Revert 的切片来源（S1-2）。
+        /// 与显示用的带上下文 diff 分离——U0 无上下文， adjacent 改动各自成 hunk，
+        /// 使 git apply 定位更稳、可单独暂存相邻的多处改动。</summary>
+        public string RunWorktreeDiffForPathUnified0(string path)
+        {
+            return RunDiffRaw("--unified=0 -- " + GitDiffTask.JoinPaths(new[] { path }));
+        }
+
+        /// <summary>单文件已暂存 diff（--unified=0）：hunk 级 Unstage 的切片来源（S1-2）。</summary>
+        public string RunCachedDiffForPathUnified0(string path)
+        {
+            return RunDiffRaw("--cached --unified=0 -- " + GitDiffTask.JoinPaths(new[] { path }));
+        }
+
         /// <summary>使 refs 缓存失效（分支弹窗新建/删除/打标签后调用；历史/状态缓存不受影响）。</summary>
         public void InvalidateRefs()
         {

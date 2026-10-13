@@ -1659,6 +1659,56 @@ namespace KF.GitUI
                         $"SMOKE FAIL: expansion should yield more rows (folded={foldedRows.Count} expanded={expandedRows.Count})");
                 if (expandedRows.Any(r => r.FileIndex != 0))
                     throw new System.Exception("SMOKE FAIL: expanded rows lose FileIndex");
+
+                // 40d) S1-2 双路 diff：显示用带上下文（U3），hunk 操作用 U0。
+                //      同一处改动：U3 因上下文相接会并成 1 个 hunk；U0 无上下文 → 2 个独立 hunk，
+                //      于是相邻的两处改动可分别暂存/撤销。此前 RunDiffUnified0Public 零调用方。
+                var dualDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-dual-diff-repo");
+                DeleteDir(dualDir);
+                System.IO.Directory.CreateDirectory(dualDir);
+                var gdu = s.Platform.Environment.GitExecutablePath;
+                RunCli(gdu, "init -b main", dualDir, out var duErr, out var _);
+                RunCli(gdu, "config user.name smoke", dualDir, out duErr, out var _);
+                RunCli(gdu, "config user.email smoke@local", dualDir, out duErr, out var _);
+                RunCli(gdu, "config commit.gpgsign false", dualDir, out duErr, out var _);
+                RunCli(gdu, "config core.autocrlf false", dualDir, out duErr, out var _);
+                // seed：20 行；改第 4 行与第 7 行（相隔 2 行 < U3 上下文半径 3×2，
+                // 故 U3 的上下文相交会并成 1 个 hunk；U0 无上下文仍各自独立 → 2 个 hunk。
+                // 这正是双路的价值：相邻小改动可分别暂存/撤销）
+                var seed = new System.Collections.Generic.List<string>();
+                for (var i = 1; i <= 20; i++) seed.Add("line " + i);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(dualDir, "f.txt"), string.Join("\n", seed) + "\n");
+                RunCli(gdu, "add f.txt", dualDir, out duErr, out var _);
+                RunCli(gdu, "commit -q -m seed", dualDir, out duErr, out var _);
+                seed[3] = "line 4 EDITED";
+                seed[6] = "line 7 EDITED";
+                System.IO.File.WriteAllText(System.IO.Path.Combine(dualDir, "f.txt"), string.Join("\n", seed) + "\n");
+                using (var sdu = GitSession.Open(dualDir))
+                {
+                    // U3（显示路）用 task 直接取，U0（操作路）用本次新增的 session API
+                    var u3Task = GitDiffTask.Raw(sdu.Platform,
+                        "HEAD -- " + GitDiffTask.JoinPaths(new[] { "f.txt" })).Configure(sdu.Platform.ProcessManager);
+                    var u3 = u3Task.RunSynchronously();
+                    var u0 = sdu.RunWorktreeDiffForPathUnified0("f.txt");
+                    if (string.IsNullOrEmpty(u3) || string.IsNullOrEmpty(u0))
+                        throw new System.Exception("SMOKE FAIL: dual diff empty");
+                    var hunksU3 = UnifiedDiffParser.Parse(u3)[0].Hunks.Count;
+                    var hunksU0 = UnifiedDiffParser.Parse(u0)[0].Hunks.Count;
+                    if (hunksU3 != 1)
+                        throw new System.Exception($"SMOKE FAIL: U3 should merge into 1 hunk, got {hunksU3}");
+                    if (hunksU0 != 2)
+                        throw new System.Exception($"SMOKE FAIL: U0 should split into 2 hunks, got {hunksU0}");
+                    // U3 的 hunk 可命中上下文（' ' 前缀行存在）；U0 的没有
+                    if (!GitPatchBuilder.HunkHasContext(u3, 0, 0))
+                        throw new System.Exception("SMOKE FAIL: U3 hunk should have context");
+                    if (GitPatchBuilder.HunkHasContext(u0, 0, 0))
+                        throw new System.Exception("SMOKE FAIL: U0 hunk should not have context");
+                    // U0 的每个 hunk 都必须真的可定位（含行内容）——否则切片会失败
+                    foreach (var h in UnifiedDiffParser.Parse(u0)[0].Hunks)
+                        if (h.Lines == null || h.Lines.Count == 0)
+                            throw new System.Exception("SMOKE FAIL: U0 hunk empty");
+                }
+                DeleteDir(dualDir);
             }
 
             // 恢复进入冒烟前的语言（EditorApplication.Exit 会终止进程，但保持对称、
