@@ -968,7 +968,71 @@ namespace KF.GitUI
                 }
                 DeleteDir(wsDir);
 
-                // 26) GitPatchBuilder + GitApplyTask：patch 切片（LF/末换行/保留标记 + 上下文补齐）+ 三态参数 + e2e apply
+                // 40j) S2-7 冲突标记解析（ConflictParser 纯函数）：
+                //      两段式 / diff3 带 base / 无冲突 / 多冲突块 + Resolve 逐块取值。
+                {
+                    var c1 = string.Join("\n", new[]
+                    {
+                        "line1", "<<<<<<< HEAD", "ours-A", "=======", "theirs-A", ">>>>>>> feature", "line7",
+                    });
+                    var s1 = ConflictParser.Parse(c1);
+                    if (s1.Count != 3)
+                        throw new System.Exception($"SMOKE FAIL: conflict sections={s1.Count} expect 3");
+                    if (s1[0].Kind != ConflictSectionKind.Normal || s1[0].Lines.Count != 1 || s1[0].Lines[0] != "line1")
+                        throw new System.Exception("SMOKE FAIL: leading normal segment");
+                    var cf1 = s1[1];
+                    if (cf1.Kind != ConflictSectionKind.Conflict
+                        || cf1.Ours.Count != 1 || cf1.Ours[0] != "ours-A"
+                        || cf1.Theirs.Count != 1 || cf1.Theirs[0] != "theirs-A"
+                        || cf1.Base.Count != 0)
+                        throw new System.Exception("SMOKE FAIL: two-way conflict block");
+                    if (cf1.OursLabel != "HEAD" || cf1.TheirsLabel != "feature")
+                        throw new System.Exception($"SMOKE FAIL: labels {cf1.OursLabel}/{cf1.TheirsLabel}");
+                    if (s1[2].Kind != ConflictSectionKind.Normal || s1[2].Lines.Count != 1 || s1[2].Lines[0] != "line7")
+                        throw new System.Exception("SMOKE FAIL: trailing normal segment");
+                    if (!ConflictParser.HasConflict(c1))
+                        throw new System.Exception("SMOKE FAIL: HasConflict false negative");
+                    if (ConflictParser.HasConflict("no markers here"))
+                        throw new System.Exception("SMOKE FAIL: HasConflict false positive");
+
+                    var c2 = string.Join("\n", new[]
+                    {
+                        "<<<<<<< HEAD", "ours-B", "||||||| base", "base-B", "=======", "theirs-B", ">>>>>>> feature",
+                    });
+                    var s2 = ConflictParser.Parse(c2);
+                    if (s2.Count != 1 || s2[0].Kind != ConflictSectionKind.Conflict)
+                        throw new System.Exception("SMOKE FAIL: diff3 section count");
+                    if (s2[0].Base.Count != 1 || s2[0].Base[0] != "base-B")
+                        throw new System.Exception("SMOKE FAIL: diff3 base segment");
+
+                    var s3 = ConflictParser.Parse("a\nb\nc");
+                    if (s3.Count != 1 || s3[0].Kind != ConflictSectionKind.Normal || s3[0].Lines.Count != 3)
+                        throw new System.Exception("SMOKE FAIL: conflict-free parse");
+
+                    var c4 = string.Join("\n", new[]
+                    {
+                        "x1", "<<<<<<< HEAD", "o1", "=======", "t1", ">>>>>>> f",
+                        "x2", "<<<<<<< HEAD", "o2", "||||||| base", "b2", "=======", "t2", ">>>>>>> f",
+                        "x3",
+                    });
+                    var s4 = ConflictParser.Parse(c4);
+                    var cfCount = 0;
+                    foreach (var sec in s4) if (sec.Kind == ConflictSectionKind.Conflict) cfCount++;
+                    if (cfCount != 2)
+                        throw new System.Exception($"SMOKE FAIL: multi-conflict count={cfCount} expect 2");
+                    var allOurs = ConflictParser.Resolve(s4, new[] { ConflictSide.Ours, ConflictSide.Ours });
+                    if (allOurs != "x1\no1\nx2\no2\nx3\n")
+                        throw new System.Exception($"SMOKE FAIL: resolve all-ours:\n{allOurs}");
+                    var allTheirs = ConflictParser.Resolve(s4, new[] { ConflictSide.Theirs, ConflictSide.Theirs });
+                    if (allTheirs != "x1\nt1\nx2\nt2\nx3\n")
+                        throw new System.Exception($"SMOKE FAIL: resolve all-theirs:\n{allTheirs}");
+                    var mixed = ConflictParser.Resolve(s4, new[] { ConflictSide.Ours, ConflictSide.Base });
+                    if (mixed != "x1\no1\nx2\nb2\nx3\n")
+                        throw new System.Exception($"SMOKE FAIL: resolve mixed:\n{mixed}");
+                    var shortChoices = ConflictParser.Resolve(s4, new[] { ConflictSide.Theirs });
+                    if (shortChoices != "x1\nt1\nx2\no2\nx3\n")
+                        throw new System.Exception($"SMOKE FAIL: resolve short-choices should default Ours:\n{shortChoices}");
+                }
                 // U3 风格手写 diff：hunk 块内自带上下文 → 原样切片
                 var applyDiff = "diff --git a/h.txt b/h.txt\n"
                     + "index 1111111..2222222 100644\n"
