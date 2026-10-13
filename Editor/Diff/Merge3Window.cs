@@ -23,6 +23,7 @@ namespace KF.GitUI
         private bool rebaseMode;
         private Label oursLabel;
         private Label theirsLabel;
+        private Label baseLabel;
         private Label headerLabel;
         private ListView fileList;
         private Dictionary<string, GitSession.ConflictBlobs> cache = new Dictionary<string, GitSession.ConflictBlobs>();
@@ -98,21 +99,30 @@ namespace KF.GitUI
             };
             rootVisualElement.Add(fileList);
 
-            // Ours | Theirs 两栏
-            var split = new TwoPaneSplitView(0, 200, TwoPaneSplitViewOrientation.Horizontal);
+            // Base | Ours | Theirs 三栏（S1-3：矩阵 U3。此前 blobs.Base 已加载但被 out _ 丢弃）
+            var split = new TwoPaneSplitView(0, 180, TwoPaneSplitViewOrientation.Horizontal);
             split.style.flexGrow = 1f;
             oursLabel = new Label { name = "ours-label", enableRichText = true };
             theirsLabel = new Label { name = "theirs-label", enableRichText = true };
+            baseLabel = new Label { name = "base-label", enableRichText = true };
             oursLabel.style.paddingTop = 4;
             oursLabel.style.paddingLeft = 4;
             oursLabel.style.paddingRight = 4;
             theirsLabel.style.paddingTop = 4;
             theirsLabel.style.paddingLeft = 4;
             theirsLabel.style.paddingRight = 4;
+            baseLabel.style.paddingTop = 4;
+            baseLabel.style.paddingLeft = 4;
+            baseLabel.style.paddingRight = 4;
             oursLabel.style.whiteSpace = WhiteSpace.Normal;
             theirsLabel.style.whiteSpace = WhiteSpace.Normal;
+            baseLabel.style.whiteSpace = WhiteSpace.Normal;
+            // Base 是共同祖先参考，非待选终态：弱化其视觉权重（JetBrains 亦以次要样式呈现 base）
+            baseLabel.style.color = new Color(0.62f, 0.62f, 0.62f, 1f);
+            var basePane = WrapLabel("merge3-base-pane", baseLabel, I18n.L(I18n.Keys.Merge3Base));
             var oursPane = WrapLabel("merge3-ours-pane", oursLabel, rebaseMode ? I18n.L(I18n.Keys.Merge3Theirs) : I18n.L(I18n.Keys.Merge3Yours));
             var theirsPane = WrapLabel("merge3-theirs-pane", theirsLabel, rebaseMode ? I18n.L(I18n.Keys.Merge3Yours) : I18n.L(I18n.Keys.Merge3Theirs));
+            split.Add(basePane);
             split.Add(oursPane);
             split.Add(theirsPane);
             rootVisualElement.Add(split);
@@ -230,14 +240,17 @@ namespace KF.GitUI
             if (path != currentPath) return;
             cache[path] = blobs;
             loading = false;
-            if (oursLabel == null || theirsLabel == null) return;
+            if (oursLabel == null || theirsLabel == null || baseLabel == null) return;
 
             // 词级高亮：对 ours↔theirs 行做逐行配对（DiffRows 风格）；两侧文本 + 行级底色由 label 样式承担
             oursLabel.text = BuildSideText(blobs.Ours ?? string.Empty, blobs.Theirs ?? string.Empty, sideIsOurs: true);
             theirsLabel.text = BuildSideText(blobs.Ours ?? string.Empty, blobs.Theirs ?? string.Empty, sideIsOurs: false);
 
-            // S1-4：删除侧冲突呈现。stage 缺失（对侧已删除）时不能只显示空文本——
-            // 那会被误读为「该侧内容为空」。明确标注，并让用户知道该用哪个动作收尾。
+            baseLabel.text = blobs.Base != null
+                ? DiffRichText.BuildPlainLine(blobs.Base)
+                : I18n.L(I18n.Keys.Merge3BaseEmpty);
+
+            // S1-4：删除侧冲突（某侧 stage 不存在）不能只显示空文本，那会被误读为该侧内容为空
             var deletedNotice = new System.Text.StringBuilder();
             if (!hasOurs) deletedNotice.Append(I18n.L(I18n.Keys.Merge3SideDeletedOurs)).Append("  ");
             if (!hasTheirs) deletedNotice.Append(I18n.L(I18n.Keys.Merge3SideDeletedTheirs));
@@ -316,6 +329,7 @@ namespace KF.GitUI
                         : I18n.L(I18n.Keys.Merge3AllResolvedMerge);
                     oursLabel.text = "";
                     theirsLabel.text = "";
+                    if (baseLabel != null) baseLabel.text = "";
                     onResolved?.Invoke();
                     return;
                 }

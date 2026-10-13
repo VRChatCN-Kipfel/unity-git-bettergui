@@ -92,6 +92,8 @@ namespace KF.GitUI
         public const string MenuBlame = "menu.blame";
         public const string Merge3SideDeletedOurs = "merge3.sideDeletedOurs";
         public const string Merge3SideDeletedTheirs = "merge3.sideDeletedTheirs";
+        public const string Merge3Base = "merge3.base";
+        public const string Merge3BaseEmpty = "merge3.baseEmpty";
         public const string BlameLoading = "blame.loading";
         public const string BlameColLine = "blame.col.line";
         public const string BlameColCommit = "blame.col.commit";
