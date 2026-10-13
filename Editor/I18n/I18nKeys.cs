@@ -143,6 +143,12 @@ namespace KF.GitUI
         public const string RefTypeLocal = "refType.local";
         public const string RefTypeRemote = "refType.remote";
         public const string RefTypeTag = "refType.tag";
+        public const string DetailHash = "detail.hash";
+        public const string DetailAuthor = "detail.author";
+        public const string DetailCommitter = "detail.committer";
+        public const string DetailAuthoredDate = "detail.authoredDate";
+        public const string DetailCommittedDate = "detail.committedDate";
+        public const string DetailParents = "detail.parents";
         public const string CommitAuthor = "commit.author";
         public const string CommitAuthorDate = "commit.authorDate";
         public const string CommitAuthorHint = "commit.authorHint";

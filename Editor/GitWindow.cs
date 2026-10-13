@@ -1154,6 +1154,62 @@ namespace KF.GitUI
                         if (Merge3Window.SortByDirectory(null).Count != 0)
                             throw new System.Exception("SMOKE FAIL: null sort");
 
+                        // 40r) S3-4 详情结构化文本（BuildDetailText 纯函数）：
+                        //      hash/author/committer/dates/parents 顺序呈现；
+                        //      committer 与 author 同名时省略；多父时给条数。
+                        {
+                            var d = new GitLogEntry(
+                                "abcdef0123456789",
+                                "Dev One", "dev1@local",
+                                "Bot Two", "bot2@local",
+                                "Fix the thing", "long description here",
+                                System.DateTimeOffset.UnixEpoch,
+                                System.DateTimeOffset.UnixEpoch.AddYears(1),
+                                new List<GitStatusEntry>(),
+                                string.Empty, string.Empty, new List<string> { "p1", "p2" });
+                            var txt = GitWindow.BuildDetailText(d);
+                            foreach (var need in new[]
+                            {
+                                "abcdef0",          // ShortID
+                                "Dev One <dev1@local>",
+                                "Bot Two",          // committer 与 author 不同 → 应出现
+                                "Fix the thing",
+                                "long description here",
+                            })
+                            {
+                                if (!txt.Contains(need))
+                                    throw new System.Exception($"SMOKE FAIL: detail missing {need}:\n{txt}");
+                            }
+                            // 两个日期字段都应呈现（Authored / Committed 标签各出现一次）
+                            if (!txt.Contains(I18n.L(I18n.Keys.DetailAuthoredDate))
+                                || !txt.Contains(I18n.L(I18n.Keys.DetailCommittedDate)))
+                                throw new System.Exception("SMOKE FAIL: both date rows expected");
+                            // 多父给条数
+                            if (!txt.Contains("2"))
+                                throw new System.Exception("SMOKE FAIL: merge commit should mention parent count");
+                            // Summary 应出现在描述之前（阅读顺序）
+                            if (txt.IndexOf("Fix the thing", System.StringComparison.Ordinal)
+                                > txt.IndexOf("long description here", System.StringComparison.Ordinal))
+                                throw new System.Exception("SMOKE FAIL: summary must precede description");
+                            // committer == author 时省略 committer 行（不重复）
+                            var d2 = new GitLogEntry(
+                                "bbb",
+                                "Same Name", "same@x",
+                                "Same Name", "same@x",
+                                "S", "",
+                                System.DateTimeOffset.UnixEpoch, System.DateTimeOffset.UnixEpoch,
+                                new List<GitStatusEntry>(),
+                                string.Empty, string.Empty, new List<string> { "p" });
+                            var txt2 = GitWindow.BuildDetailText(d2);
+                            var authorOccurrences = txt2.Split(new[] { "Same Name" }, System.StringSplitOptions.None).Length - 1;
+                            if (authorOccurrences != 1)
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: committer line should be omitted when identical to author, got {authorOccurrences} occurrences");
+                            // 空条目（struct default）安全返回空串
+                            if (GitWindow.BuildDetailText(default(GitLogEntry)) != string.Empty)
+                                throw new System.Exception("SMOKE FAIL: default entry detail");
+                        }
+
                     // 40q) S3-1 refs 分组与名称截断（RefGrouping 纯函数）：
                     //      HEAD > tracked > local > remote > tag；同组内字典序；
                     //      tracked = 有 Upstream 的本地分支；截断保留头尾。
@@ -3424,7 +3480,50 @@ namespace KF.GitUI
                 });
             }
 
-            detailText.text = $"{e.ShortID}  {e.Summary}\n\n{e.Description}";
+            detailText.text = BuildDetailText(e);
+        }
+
+        /// <summary>
+        /// 提交详情结构化文本（S3-4 / 矩阵 L20 第一部分；JetBrains
+        /// CommitDetailsPanel.kt:56-115 语义的纯文本版）。此前详情只有
+        /// "ShortID Summary\n\nDescription"，连 author 都不显示。
+        /// 只放不依赖额外 git 调用的字段（hash/author/dates/refs）；
+        /// containing branches 需 git branch --contains，待数据层补齐后再加。
+        /// </summary>
+        public static string BuildDetailText(GitLogEntry e)
+        {
+            // GitLogEntry 是 struct：default 即「空条目」，等价于调用方传 GitLogEntry.Default
+            if (string.IsNullOrEmpty(e.CommitID)) return string.Empty;
+            var sb = new System.Text.StringBuilder();
+            sb.Append(I18n.L(I18n.Keys.DetailHash)).Append(": ").Append(e.ShortID).Append('\n');
+            if (!string.IsNullOrEmpty(e.AuthorName))
+            {
+                sb.Append(I18n.L(I18n.Keys.DetailAuthor)).Append(": ");
+                if (!string.IsNullOrEmpty(e.AuthorEmail))
+                    sb.Append(e.AuthorName).Append(" <").Append(e.AuthorEmail).Append('>');
+                else
+                    sb.Append(e.AuthorName);
+                sb.Append('\n');
+            }
+            // 提交者与作者不同时才显示（避免无意义重复行）
+            if (!string.IsNullOrEmpty(e.CommitName)
+                && !string.Equals(e.CommitName, e.AuthorName, System.StringComparison.Ordinal))
+            {
+                sb.Append(I18n.L(I18n.Keys.DetailCommitter)).Append(": ").Append(e.CommitName).Append('\n');
+            }
+            if (!string.IsNullOrEmpty(e.TimeString))
+                sb.Append(I18n.L(I18n.Keys.DetailAuthoredDate)).Append(": ").Append(e.TimeString).Append('\n');
+            if (!string.IsNullOrEmpty(e.CommitTimeString)
+                && !string.Equals(e.CommitTimeString, e.TimeString, System.StringComparison.Ordinal))
+            {
+                sb.Append(I18n.L(I18n.Keys.DetailCommittedDate)).Append(": ").Append(e.CommitTimeString).Append('\n');
+            }
+            if (e.Parents != null && e.Parents.Count > 1)
+                sb.Append(I18n.L(I18n.Keys.DetailParents)).Append(": ").Append(e.Parents.Count).Append('\n');
+            sb.Append('\n').Append(e.Summary ?? string.Empty);
+            if (!string.IsNullOrEmpty(e.Description))
+                sb.Append("\n\n").Append(e.Description);
+            return sb.ToString();
         }
 
         /// <summary>渲染按需加载的变更（JetBrains 语义：合并视图在前 + 每父一组 "Changes to parent <hash>"）。</summary>
