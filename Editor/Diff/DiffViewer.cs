@@ -130,6 +130,19 @@ namespace KF.GitUI
             titleLabel.style.paddingLeft = 6;
             rootVisualElement.Add(titleLabel);
 
+            // S2-6：视图切换（Unified / Side-by-side）。EditorPrefs 持久化
+            var viewBar = new VisualElement();
+            viewBar.style.flexDirection = FlexDirection.Row;
+            viewBar.style.paddingLeft = 6;
+            viewBar.style.paddingBottom = 2;
+            var unifiedBtn = new Button(() => ViewMode = DiffViewMode.Unified) { text = I18n.L(I18n.Keys.DiffViewUnified) };
+            var sbsBtn = new Button(() => ViewMode = DiffViewMode.SideBySide) { text = I18n.L(I18n.Keys.DiffViewSideBySide) };
+            unifiedBtn.style.marginRight = 4;
+            sbsBtn.style.marginRight = 4;
+            viewBar.Add(unifiedBtn);
+            viewBar.Add(sbsBtn);
+            rootVisualElement.Add(viewBar);
+
             scrollView = new ScrollView(ScrollViewMode.Vertical);
             scrollView.name = "diff-scroll";
             RebuildRows();
@@ -139,6 +152,23 @@ namespace KF.GitUI
             if (rows != null && rows.Exists(IsChangeRow))
                 rootVisualElement.Add(BuildChangeNavBar());
         }
+
+        /// <summary>视图模式（S2-6）：EditorPrefs 持久化，新建窗口沿用上次选择。</summary>
+        private DiffViewMode ViewMode
+        {
+            get
+            {
+                var raw = EditorPrefs.GetString(PrefViewMode, nameof(DiffViewMode.Unified));
+                return System.Enum.TryParse(raw, out DiffViewMode m) ? m : DiffViewMode.Unified;
+            }
+            set
+            {
+                EditorPrefs.SetString(PrefViewMode, value.ToString());
+                RebuildRows();
+            }
+        }
+
+        private const string PrefViewMode = "kf.gitui.diff.viewMode";
 
         /// <summary>S2-4：底部导航条 —— ‹ 变更 / 变更 ›，附当前位置（第 N 处）。</summary>
         private VisualElement BuildChangeNavBar()
@@ -212,6 +242,12 @@ namespace KF.GitUI
 
             // S2-3：行级虚拟化。原实现 foreach 全量建元素，万行 diff = 4 万 VisualElement
             // （矩阵 P1-b）。改用 ListView + fixedItemHeight，常驻元素只与可见行数相关。
+            if (ViewMode == DiffViewMode.SideBySide)
+            {
+                BuildSideBySide();
+                return;
+            }
+
             var list = new ListView(rows, RowHeightPx, MakeRow, BindRow)
             {
                 virtualizationMethod = CollectionVirtualizationMethod.FixedHeight,
@@ -219,6 +255,113 @@ namespace KF.GitUI
             };
             list.style.flexGrow = 1f;
             scrollView.Add(list);
+        }
+
+        /// <summary>
+        /// S2-6：并排视图。左右两个虚拟化 ListView（旧侧/新侧），
+        /// 用 TwoPaneSplitView 分栏；两侧滚动同步（用户看一侧时另一侧跟随）。
+        /// 单边行（纯删/纯增）在缺失侧显示空白占位，保持行对齐。
+        /// </summary>
+        private void BuildSideBySide()
+        {
+            sideBySideRows = SideBySideRows.Build(rows);
+            if (sideBySideRows.Count == 0) return;
+
+            var split = new TwoPaneSplitView(0, 200f, TwoPaneSplitViewOrientation.Horizontal);
+            split.style.flexGrow = 1f;
+
+            var oldList = MakeSideList(sideBySideRows, oldSide: true);
+            var newList = MakeSideList(sideBySideRows, oldSide: false);
+            split.Add(WrapSide(oldList, I18n.L(I18n.Keys.DiffSideOld)));
+            split.Add(WrapSide(newList, I18n.L(I18n.Keys.DiffSideNew)));
+
+            // 同步滚动：一侧滚另一侧跟（互相设值会用守卫防递归）
+            oldList.Q<ScrollView>()?.RegisterCallback<WheelEvent>(_ => SyncScroll(oldList, newList));
+            newList.Q<ScrollView>()?.RegisterCallback<WheelEvent>(_ => SyncScroll(newList, oldList));
+
+            scrollView.Add(split);
+        }
+
+        private List<SideBySideRow> sideBySideRows;
+
+        private VisualElement MakeSideList(List<SideBySideRow> data, bool oldSide)
+        {
+            var list = new ListView(data, RowHeightPx, () => new VisualElement(), (el, i) => BindSideRow(el, i, oldSide))
+            {
+                virtualizationMethod = CollectionVirtualizationMethod.FixedHeight,
+                selectionType = SelectionType.None,
+            };
+            list.style.flexGrow = 1f;
+            // ListView 自带内部 ScrollView；itemsSource 供虚拟化查询行数
+            list.itemsSource = data;
+            return list;
+        }
+
+        private void BindSideRow(VisualElement el, int index, bool oldSide)
+        {
+            if (index < 0 || index >= sideBySideRows.Count) return;
+            var row = sideBySideRows[index];
+            var text = oldSide ? row.OldText : row.NewText;
+            var kind = oldSide ? DiffRowKind.Old : DiffRowKind.New;
+            // 头行只在左栏全文呈现，右栏留空（避免重复占位破坏对齐）
+            if (!oldSide && row.Kind != DiffRowKind.Context && row.Old == null) text = string.Empty;
+
+            el.Clear();
+            el.style.flexDirection = FlexDirection.Row;
+            el.style.height = RowHeightPx;
+            el.style.paddingLeft = 2;
+            var gutter = new Label(oldSide ? GutterOf(row.Old) : GutterOf(row.New));
+            gutter.style.width = 44;
+            gutter.style.fontSize = 11;
+            gutter.style.color = new Color(0.45f, 0.45f, 0.45f, 1f);
+            gutter.style.unityTextAlign = TextAnchor.MiddleRight;
+            gutter.style.paddingRight = 6;
+            el.Add(gutter);
+            var label = new Label(text) { name = "side-text" };
+            label.style.fontSize = 12;
+            label.style.flexGrow = 1f;
+            label.style.flexShrink = 1f;
+            label.style.whiteSpace = WhiteSpace.NoWrap;
+            label.style.textOverflow = TextOverflow.Ellipsis;
+            label.style.unityTextAlign = TextAnchor.MiddleLeft;
+            el.Add(label);
+            // 底色与 unified 一致
+            if (!string.IsNullOrEmpty(text))
+                el.style.backgroundColor = SideBackground(kind, row.Kind, oldSide);
+        }
+
+        private static string GutterOf(DiffLine line) => line != null && line.LineNumber > 0 ? line.LineNumber.ToString() : string.Empty;
+
+        private static Color SideBackground(DiffRowKind side, DiffRowKind kind, bool oldSide)
+        {
+            if (kind == DiffRowKind.FileHeader || kind == DiffRowKind.HunkHeader)
+                return new Color(0.55f, 0.55f, 0.55f, 0.15f);
+            return oldSide ? new Color(0.85f, 0.30f, 0.30f, 0.14f) : new Color(0.30f, 0.80f, 0.35f, 0.12f);
+        }
+
+        private VisualElement WrapSide(VisualElement content, string title)
+        {
+            var pane = new VisualElement();
+            pane.style.flexDirection = FlexDirection.Column;
+            var head = new Label(title);
+            head.style.unityFontStyleAndWeight = FontStyle.Bold;
+            head.style.paddingLeft = 4;
+            pane.Add(head);
+            pane.Add(content);
+            return pane;
+        }
+
+        private bool syncingScroll;
+
+        private void SyncScroll(VisualElement from, VisualElement to)
+        {
+            if (syncingScroll) return;
+            var a = from.Q<ScrollView>();
+            var b = to.Q<ScrollView>();
+            if (a == null || b == null) return;
+            syncingScroll = true;
+            try { b.scrollOffset = a.scrollOffset; }
+            finally { syncingScroll = false; }
         }
 
         /// <summary>

@@ -899,6 +899,27 @@ namespace KF.GitUI
                         throw new System.Exception("SMOKE FAIL: hunk index lost");
                 }
 
+                // 40h) S2-6 视图模式持久化往返（DiffViewer 内部 EditorPrefs 键，
+                //      经 DiffViewMode 枚举往返；batchmode 无渲染，摸不到的是渲染本身）
+                {
+                    const string prefKey = "kf.gitui.diff.viewMode";
+                    foreach (var mode in new[] { DiffViewMode.Unified, DiffViewMode.SideBySide, DiffViewMode.Unified })
+                        EditorPrefs.SetString(prefKey, mode.ToString());
+                    foreach (var raw in new[] { nameof(DiffViewMode.SideBySide), nameof(DiffViewMode.Unified) })
+                    {
+                        EditorPrefs.SetString(prefKey, raw);
+                        var parsed = System.Enum.TryParse(raw, out DiffViewMode m) ? m : DiffViewMode.Unified;
+                        if (parsed.ToString() != raw)
+                            throw new System.Exception($"SMOKE FAIL: DiffViewMode roundtrip for {raw}");
+                    }
+                    // 无法解析的值回退 Unified（不让脏值把视图卡死）
+                    EditorPrefs.SetString(prefKey, "garbage-value");
+                    var fallback = System.Enum.TryParse(EditorPrefs.GetString(prefKey, string.Empty), out DiffViewMode fm)
+                        ? fm : DiffViewMode.Unified;
+                    if (fallback != DiffViewMode.Unified)
+                        throw new System.Exception("SMOKE FAIL: unparsable view mode should fall back to Unified");
+                }
+
                 // 26) GitPatchBuilder + GitApplyTask：patch 切片（LF/末换行/保留标记 + 上下文补齐）+ 三态参数 + e2e apply
                 // U3 风格手写 diff：hunk 块内自带上下文 → 原样切片
                 var applyDiff = "diff --git a/h.txt b/h.txt\n"

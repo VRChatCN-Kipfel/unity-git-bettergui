@@ -109,6 +109,11 @@ namespace KF.GitUI
         public const string DiffPrevChange = "diff.prevChange";
         public const string DiffNextChange = "diff.nextChange";
         public const string DiffChangePosition = "diff.changePosition";
+        public const string DiffViewUnified = "diff.viewUnified";
+        public const string DiffViewSideBySide = "diff.viewSideBySide";
+        public const string DiffViewMode = "diff.viewMode";
+        public const string DiffSideOld = "diff.sideOld";
+        public const string DiffSideNew = "diff.sideNew";
         public const string CommitAuthor = "commit.author";
         public const string CommitAuthorDate = "commit.authorDate";
         public const string CommitAuthorHint = "commit.authorHint";
