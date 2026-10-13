@@ -700,6 +700,23 @@ namespace KF.GitUI
                 var rtNew = WordDiff.BuildRichText(wr2.NewFragments, "beta NEW word", false, "<D>", "</D>", "<A>", "</A>");
                 if (rtOld != "beta <D>OLD</D> word" || rtNew != "beta <A>NEW</A> word")
                     throw new System.Exception($"SMOKE FAIL: worddiff richtext old={rtOld} new={rtNew}");
+                // S1-7：BuildRichText 输出必须转义（与 DiffRichText 行为对齐）。
+                // 原实现直接拼接原始子串，用户内容里的 < > & 会被 rich text 解析器
+                // 当成标签/实体——生产色值串含 # 与 < >，注入后必坏。
+                {
+                    // 注意：frags 的偏移属于算它时用的那行，必须原样传入同一行文本，
+                    // 否则 Substring 越界（首次就栽在这：拿 "beta OLD word" 的片段切另一行）。
+                    var escPair = WordDiff.Compare("a <b> & c", "a <b> & d");
+                    var escOld = WordDiff.BuildRichText(escPair.OldFragments, "a <b> & c", true,
+                        "<D>", "</D>", "<A>", "</A>");
+                    if (escOld.Contains("<b>") || !escOld.Contains("&lt;b&gt;") || !escOld.Contains("&amp;"))
+                        throw new System.Exception($"SMOKE FAIL: BuildRichText must escape user content, got: {escOld}");
+                    var escPlain = WordDiff.BuildRichText(
+                        System.Linq.Enumerable.Empty<DiffFragment>().ToList(), "<script>", true,
+                        "<D>", "</D>", "<A>", "</A>");
+                    if (!string.IsNullOrEmpty(escPlain))
+                        throw new System.Exception("SMOKE FAIL: BuildRichText with no fragments should be empty");
+                }
 
                 // 23) GitDiffTask 真仓通道（现成 9 提交冒烟仓）：HEAD~1 vs HEAD 解析
                 var liveTask = GitDiffTask.TwoRefs(s.Platform, "HEAD~1", "HEAD", 3)

@@ -198,6 +198,8 @@ namespace KF.GitUI
         /// old 侧：frags = result.OldFragments，line = oldLine（使用 OldStart/Deleted 标记）。
         /// new 侧：frags = result.NewFragments，line = newLine（使用 NewStart/Added 标记）。
         /// 标记串由调用方提供（如 "&lt;mark=#..."；经 Unity rich text 渲染）。
+        /// 输出已转义，与 DiffRichText 一致——原先直接拼接原始子串，
+        /// 用户内容里的 &amp; &lt; &gt; 会被 rich text 解析器当成标签/实体。
         /// </summary>
         public static string BuildRichText(List<DiffFragment> frags, string line,
             bool sideIsOld,
@@ -208,11 +210,17 @@ namespace KF.GitUI
             foreach (var f in frags)
             {
                 if (f.Kind == DiffFragmentKind.Deleted && sideIsOld)
-                    sb.Append(deletedMarkOpen).Append(line, f.OldStart, f.OldLength).Append(deletedMarkClose);
+                    sb.Append(deletedMarkOpen)
+                      .Append(DiffRichText.Escape(line.Substring(f.OldStart, f.OldLength)))
+                      .Append(deletedMarkClose);
                 else if (f.Kind == DiffFragmentKind.Added && !sideIsOld)
-                    sb.Append(addedMarkOpen).Append(line, f.NewStart, f.NewLength).Append(addedMarkClose);
+                    sb.Append(addedMarkOpen)
+                      .Append(DiffRichText.Escape(line.Substring(f.NewStart, f.NewLength)))
+                      .Append(addedMarkClose);
                 else if (f.Kind == DiffFragmentKind.Unchanged)
-                    sb.Append(line, sideIsOld ? f.OldStart : f.NewStart, sideIsOld ? f.OldLength : f.NewLength);
+                    sb.Append(DiffRichText.Escape(line.Substring(
+                        sideIsOld ? f.OldStart : f.NewStart,
+                        sideIsOld ? f.OldLength : f.NewLength)));
                 // 对侧片段（old 侧的 Added / new 侧的 Deleted）跳过
             }
             return sb.ToString();
