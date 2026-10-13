@@ -167,8 +167,11 @@ namespace KF.GitUI
 
                 if (refsByCommit != null && refsByCommit.TryGetValue(log[r].CommitID, out var refs))
                 {
-                    foreach (var rf in refs)
-                        rowEl.Add(MakeRefChip(rf));
+                    // S3-1 / 矩阵 L14：按 Head→Tracked→Local→Remote→Tag 分组顺序绘制，
+                    // 不再依赖 for-each-ref 的原始输出序（那会让 HEAD 埋在一堆分支里）
+                    foreach (var g in RefGrouping.GroupForTable(refs))
+                        foreach (var rf in g.Refs)
+                            rowEl.Add(MakeRefChip(rf));
                 }
 
                 var label = new Label($"  {log[r].ShortID}  {log[r].Summary}");
@@ -195,10 +198,17 @@ namespace KF.GitUI
             MarkDirtyRepaint();
         }
 
-        /// <summary>refs 标签 chip（JetBrains VcsLogLabelPainter 语义简化版）：类型着色、圆角、白字。</summary>
+        /// <summary>refs 标签 chip 名称显示上限（S3-1 / L15）。超出即截断，
+        /// 完整名称放 tooltip——长分支名曾把消息文本挤出可视区。</summary>
+        private const int RefChipMaxChars = 20;
+
+        /// <summary>refs 标签 chip（JetBrains VcsLogLabelPainter 语义简化版）：类型着色、圆角、白字。
+        /// S3-1 / L15：名称截断 + tooltip 给全名（截断后用户仍能看到完整分支名）。</summary>
         private static Label MakeRefChip(GitSession.GitRefInfo rf)
         {
-            var chip = new Label(rf.DisplayName);
+            var full = rf.DisplayName ?? string.Empty;
+            var shown = RefGrouping.TruncateName(full, RefChipMaxChars);
+            var chip = new Label(shown);
             chip.style.fontSize = 10;
             chip.style.color = new Color(1f, 1f, 1f);
             chip.style.paddingLeft = 5;
@@ -210,6 +220,8 @@ namespace KF.GitUI
             chip.style.borderTopRightRadius = 3;
             chip.style.borderBottomLeftRadius = 3;
             chip.style.borderBottomRightRadius = 3;
+            chip.style.unityTextAlign = TextAnchor.MiddleLeft;
+            chip.style.flexShrink = 0;
             chip.style.unityFontStyleAndWeight = rf.Type == GitSession.RefType.Head ? FontStyle.Bold : FontStyle.Normal;
             switch (rf.Type)
             {
@@ -218,7 +230,21 @@ namespace KF.GitUI
                 case GitSession.RefType.Remote: chip.style.backgroundColor = new Color(0.42f, 0.42f, 0.45f); break;
                 default: chip.style.backgroundColor = new Color(0.72f, 0.55f, 0.18f); break; // Tag
             }
+            // tooltip：被截断时给全名 + 类型说明（否则用户看不到完整分支名）；
+            // 未截断时 tooltip 留空——避免每个 chip 都挂一个冗余提示
+            chip.tooltip = shown == full ? string.Empty : full + "   [" + RefTypeLabel(rf.Type) + "]";
             return chip;
+        }
+
+        private static string RefTypeLabel(GitSession.RefType t)
+        {
+            switch (t)
+            {
+                case GitSession.RefType.Head: return I18n.L(I18n.Keys.RefTypeHead);
+                case GitSession.RefType.Local: return I18n.L(I18n.Keys.RefTypeLocal);
+                case GitSession.RefType.Remote: return I18n.L(I18n.Keys.RefTypeRemote);
+                default: return I18n.L(I18n.Keys.RefTypeTag);
+            }
         }
 
         public void Select(int row)
