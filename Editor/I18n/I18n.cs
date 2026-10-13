@@ -144,6 +144,7 @@ namespace KF.GitUI
                 [Keys.DiffLoading] = "Loading diff…",
                 [Keys.DiffError] = "Failed to load diff",
                 [Keys.DiffTooLarge] = "File too large to show diff",
+                [Keys.Merge3ConflictsGoneExternally] = "All conflicts were resolved outside this window (e.g. another git client). Close and reopen to see the current state.",
                 [Keys.DiffBinary] = "Binary files differ",
                 [Keys.DiffNoChanges] = "(no changes for this file at this scope)",
                 [Keys.MenuCompareBranch] = "Compare with Branch…",

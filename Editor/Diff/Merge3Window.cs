@@ -52,6 +52,80 @@ namespace KF.GitUI
             w.onResolved = onResolved;
             w.Reload();
             w.Show();
+            // S3-9 / M16：已开窗口再次触发时前置聚焦（JetBrains
+            // MergeConflictResolveUtil.kt:62,127-132：用户点徽标应立即看到冲突窗）
+            w.FocusToFront();
+        }
+
+        /// <summary>
+        /// S3-9 / 矩阵 M16：窗口前置聚焦（再次触发冲突视图时）。
+        /// EditorWindow.Focus() 已是平台能力，此处只包一层便于单测与日志。
+        /// </summary>
+        public void FocusToFront()
+        {
+            Focus();
+        }
+
+        /// <summary>
+        /// S3-9 / 矩阵 M20：冲突路径按目录分组排序（同目录相邻，目录名字典序）。
+        /// JetBrains GitConflictsPanel.kt:231-235 语义——扁平列表在大仓库里难以定位。
+        /// 纯函数，冒烟可断言；不改动调用方拿到的顺序语义（仍是完整路径列表）。
+        /// </summary>
+        public static List<string> SortByDirectory(List<string> paths)
+        {
+            var result = new List<string>(paths ?? new List<string>());
+            result.Sort(CompareByDirectory);
+            return result;
+        }
+
+        private static int CompareByDirectory(string a, string b)
+        {
+            var da = ParentDir(a);
+            var db = ParentDir(b);
+            var byDir = string.CompareOrdinal(da, db);
+            return byDir != 0 ? byDir : string.CompareOrdinal(a, b);
+        }
+
+        private static string ParentDir(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return string.Empty;
+            var norm = path.Replace('\\', '/');
+            var idx = norm.LastIndexOf('/');
+            return idx < 0 ? string.Empty : norm.Substring(0, idx);
+        }
+
+        /// <summary>
+        /// S3-9 / 矩阵 M16：窗口前置聚焦（再次触发冲突视图时）。
+        /// EditorWindow.Focus() 已是平台能力，此处只做防御性判空与日志。
+        /// </summary>
+        // ---- S3-9 / 矩阵 M18：冲突失效检测 ----
+        private double lastStaleCheck;
+        private bool staleNoticeShown;
+        private const double StaleCheckIntervalSec = 3.0;
+
+        /// <summary>
+        /// M18：外部 git（命令行/其他客户端）解决了全部冲突时通知用户，
+        /// 而非让窗口静默显示空列表——用户会以为自己的操作丢了。
+        /// JetBrains GitMergeHandler.java:191-208 语义。
+        /// 仅在仍有已知冲突时检查；检测到即停（只通知一次）。
+        /// </summary>
+        private void CheckConflictStaleness()
+        {
+            if (session == null || conflictPaths == null || conflictPaths.Count == 0) return;
+            if (staleNoticeShown) return;
+            var now = EditorApplication.timeSinceStartup;
+            if (now - lastStaleCheck < StaleCheckIntervalSec) return;
+            lastStaleCheck = now;
+            try
+            {
+                var current = session.LoadConflictPaths();
+                if (current != null && current.Count == 0)
+                {
+                    staleNoticeShown = true;
+                    headerLabel.text = I18n.L(I18n.Keys.Merge3ConflictsGoneExternally);
+                }
+            }
+            catch { /* 探测失败不打扰用户：下次再试 */ }
         }
 
         private void Reload()
@@ -68,6 +142,8 @@ namespace KF.GitUI
                 // 目录级检测：rebase 解决完冲突(0 unmerged)未 continue 时仍判 rebase 中（Continue 按钮不消失）
                 rebaseMode = session.IsRebaseInProgressQuiet();
                 conflictPaths = session.LoadConflictPaths();
+                // S3-9 / M20：按目录分组排序（同目录相邻），大仓库冲突列表才可读
+                conflictPaths = SortByDirectory(conflictPaths);
             }
             catch (Exception ex) { error = ex.Message; }
             BuildUI();
@@ -78,6 +154,13 @@ namespace KF.GitUI
         private void OnEnable()
         {
             BuildUI();
+        }
+
+        /// <summary>每帧探测外部解决（S3-9 / M18）。间隔由 StaleCheckIntervalSec 控制，
+        /// 不做无节流的全帧 git 调用。</summary>
+        private void Update()
+        {
+            CheckConflictStaleness();
         }
 
         private void BuildUI()

@@ -1107,6 +1107,54 @@ namespace KF.GitUI
                     if (gCtxFallback.OldNo != "15" || gCtxFallback.NewNo != "15")
                         throw new System.Exception($"SMOKE FAIL: context fallback {gCtxFallback.OldNo}/{gCtxFallback.NewNo}");
 
+                    // 40p) S3-9 Merge3 冲突路径按目录分组排序（SortByDirectory 纯函数）：
+                    //      同目录相邻、目录名字典序、目录内按完整路径字典序；
+                    //      根级文件（无目录）聚在最前（空目录序最小）。
+                    {
+                        var paths = new List<string>
+                        {
+                            "src/b/z.txt",
+                            "README.md",
+                            "src/a/y.txt",
+                            "src/b/a.txt",
+                            "docs/m.md",
+                            "src/c/deep/w.txt",
+                        };
+                        var sorted = Merge3Window.SortByDirectory(paths);
+                        if (sorted.Count != paths.Count)
+                            throw new System.Exception("SMOKE FAIL: sort must not drop paths");
+                        // 每一条都还在（无丢失/重复）
+                        foreach (var p in paths)
+                            if (!sorted.Contains(p))
+                                throw new System.Exception($"SMOKE FAIL: sort lost {p}");
+                        if (sorted[0] != "README.md")
+                            throw new System.Exception($"SMOKE FAIL: root-level file should come first, got {sorted[0]}");
+                        // 同目录相邻性：任一元素的相邻项若非同目录，则目录边界只出现一次
+                        var dirsInOrder = new List<string>();
+                        foreach (var p in sorted)
+                        {
+                            var d = p.Substring(0, p.LastIndexOf('/') + 1); // 含尾部斜杠，根级为 ""
+                            if (dirsInOrder.Count == 0 || dirsInOrder[dirsInOrder.Count - 1] != d)
+                                dirsInOrder.Add(d);
+                        }
+                        // 同一目录不得被分成两段（否则等于没分组）
+                        if (new HashSet<string>(dirsInOrder).Count != dirsInOrder.Count)
+                            throw new System.Exception($"SMOKE FAIL: directory groups interleaved: {string.Join(",", dirsInOrder)}");
+                        // 目录字典序：docs < src < 根级(空串最小)
+                        var expectedDirs = new List<string>(dirsInOrder);
+                        expectedDirs.Sort(string.CompareOrdinal);
+                        if (!expectedDirs.SequenceEqual(dirsInOrder))
+                            throw new System.Exception($"SMOKE FAIL: dirs not in ordinal order: {string.Join(",", dirsInOrder)}");
+                        // 输入不得被就地改（函数返回新列表）
+                        if (paths[0] != "src/b/z.txt")
+                            throw new System.Exception("SMOKE FAIL: sort must not mutate the input list");
+                        // 空/null 输入不抛
+                        if (Merge3Window.SortByDirectory(new List<string>()).Count != 0)
+                            throw new System.Exception("SMOKE FAIL: empty sort");
+                        if (Merge3Window.SortByDirectory(null).Count != 0)
+                            throw new System.Exception("SMOKE FAIL: null sort");
+                    }
+
                     // 40o) S3-8 卡片态（BuildCardText / IsCardKind）：
                     //      四种材料态有主文案；非卡片型返回 null（不得把普通行误判成卡片）。
                     {

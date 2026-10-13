@@ -138,6 +138,7 @@ namespace KF.GitUI
         public const string DiffLoading = "diff.loading";
         public const string DiffError = "diff.error";
         public const string DiffTooLarge = "diff.tooLarge";
+        public const string Merge3ConflictsGoneExternally = "merge3.conflictsGoneExternally";
         public const string CommitAuthor = "commit.author";
         public const string CommitAuthorDate = "commit.authorDate";
         public const string CommitAuthorHint = "commit.authorHint";
