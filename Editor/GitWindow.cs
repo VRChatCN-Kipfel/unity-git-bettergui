@@ -494,6 +494,32 @@ namespace KF.GitUI
                     throw new System.Exception("SMOKE FAIL: current-branch ctx");
                 if (curTexts.Contains("Delete"))
                     throw new System.Exception("SMOKE FAIL: current-branch ctx leaks Delete");
+                // S1-5：Update with Rebase 仅在有远程时可解析出 remote 才出现。
+                // 当前夹具无 remote → 不应出现（否则点了会失败，属静默坏动作）。
+                if (curTexts.Contains("Update with Rebase"))
+                    throw new System.Exception("SMOKE FAIL: updateRebase should not show without any remote");
+                // 有上游且是当前分支（IsCurrentHead + DisplayName 匹配 currentBranch）→ 应出现。
+                // 注意 isCurrent 判定是 target.Type==Head || target.IsCurrentHead，与传入的
+                // currentBranch 名字参数无关，故必须显式置 IsCurrentHead。
+                var rbRef = new GitSession.GitRefInfo
+                {
+                    Type = GitSession.RefType.Local, DisplayName = "main", CommitId = "x",
+                    IsCurrentHead = true, Upstream = "origin/main",
+                };
+                var rbTexts = BranchesPanel.BuildContextActions(s, rbRef, "main", () => { }, _ => { })
+                    .Where(a => a.Text != null).Select(a => a.Text).ToList();
+                if (!rbTexts.Contains("Update with Rebase"))
+                    throw new System.Exception("SMOKE FAIL: updateRebase missing for current branch with upstream: "
+                        + string.Join(",", rbTexts));
+                // 非当前分支（同样是本地+有上游）→ 不应有 rebase 项（它的 Update 是 Fetch 语义）
+                var rbOtherRef = new GitSession.GitRefInfo
+                {
+                    Type = GitSession.RefType.Local, DisplayName = "ft2", CommitId = "y", Upstream = "origin/ft2",
+                };
+                var rbOther = BranchesPanel.BuildContextActions(s, rbOtherRef, "main", () => { }, _ => { })
+                    .FirstOrDefault(a => a.Id == "ctx.updateRebase");
+                if (rbOther != null)
+                    throw new System.Exception("SMOKE FAIL: updateRebase must not appear for non-current branch");
                 var otherRef = refs.First(r => r.Type == GitSession.RefType.Local);
                 var otherTexts = BranchesPanel.BuildContextActions(s, otherRef, "main", () => { }, _ => { })
                     .Where(a => a.Text != null).Select(a => a.Text).ToList();
@@ -968,6 +994,53 @@ namespace KF.GitUI
                         throw new System.Exception("SMOKE FAIL: merge3 conflict paths not empty after resolve");
                 }
                 DeleteDir(m3Dir);
+
+                // 30b) S1-4 删除侧冲突：一侧改内容、另一侧删文件 → merge 冲突，
+                //      此时被删侧的 stage 不存在（has*=false）。UI 据此呈现「对侧已删除」
+                //      并用正确动作收尾；此前 Merge3Window 用 out _ 把这两个标志丢掉了。
+                {
+                    var delDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-conflict-delete-repo");
+                    DeleteDir(delDir);
+                    System.IO.Directory.CreateDirectory(delDir);
+                    var gd = s.Platform.Environment.GitExecutablePath;
+                    RunCli(gd, "init -b main", delDir, out var dErr, out var _);
+                    RunCli(gd, "config user.name smoke", delDir, out dErr, out var _);
+                    RunCli(gd, "config user.email smoke@local", delDir, out dErr, out var _);
+                    RunCli(gd, "config commit.gpgsign false", delDir, out dErr, out var _);
+                    RunCli(gd, "config core.autocrlf false", delDir, out dErr, out var _);
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(delDir, "d.txt"), "base\n");
+                    RunCli(gd, "add d.txt", delDir, out dErr, out var _);
+                    RunCli(gd, "commit -m base", delDir, out dErr, out var _);
+                    // side 分支：删掉该文件
+                    RunCli(gd, "checkout -q -b side", delDir, out dErr, out var _);
+                    RunCli(gd, "rm -q d.txt", delDir, out dErr, out var _);
+                    RunCli(gd, "commit -q -m delete", delDir, out dErr, out var _);
+                    // main：改内容（制造 modify/delete 冲突）
+                    RunCli(gd, "checkout -q main", delDir, out dErr, out var _);
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(delDir, "d.txt"), "main edit\n");
+                    RunCli(gd, "commit -q -am mainedit", delDir, out dErr, out var _);
+                    RunCli(gd, "merge side", delDir, out dErr, out var _); // 预期冲突
+                    using (var sd = GitSession.Open(delDir))
+                    {
+                        var paths = sd.LoadConflictPaths();
+                        if (paths.Count != 1 || paths[0] != "d.txt")
+                            throw new System.Exception($"SMOKE FAIL: modify/delete conflict paths=[{string.Join(",", paths)}]");
+                        // side 已删除 → theirs stage 不存在；main 有改动 → ours stage 存在
+                        var b = sd.LoadConflictBlobs("d.txt", out var hO, out var hT);
+                        if (hO && hT)
+                            throw new System.Exception("SMOKE FAIL: modify/delete should not have both stages");
+                        if (!hO)
+                            throw new System.Exception("SMOKE FAIL: modify/delete ours stage should exist (main edited it)");
+                        if (b.Ours == null || !b.Ours.Contains("main edit"))
+                            throw new System.Exception("SMOKE FAIL: modify/delete ours content unexpected");
+                        // 用保留侧（ours）解决：git add 后 UU 清零
+                        sd.AcceptConflictSide("d.txt", GitCheckoutSide.Ours);
+                        var st = sd.LoadStatus();
+                        if (st.Entries != null && st.Entries.Any(e => e.Unmerged))
+                            throw new System.Exception("SMOKE FAIL: modify/delete accept-ours should clear UU");
+                    }
+                    DeleteDir(delDir);
+                }
 
                 // 31) P1 Uncommit（JetBrains 语义：reset --soft HEAD^ + 消息回填）+ 菜单启用态
                 var unDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-uncommit-repo");
