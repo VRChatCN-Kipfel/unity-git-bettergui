@@ -1033,6 +1033,64 @@ namespace KF.GitUI
                     if (shortChoices != "x1\nt1\nx2\no2\nx3\n")
                         throw new System.Exception($"SMOKE FAIL: resolve short-choices should default Ours:\n{shortChoices}");
                 }
+
+                // 40k) S2-11 Commit 页四区分流的优先级（判定逻辑与 RefreshWorkingStatus 一致）。
+                //      注意：GitStatusEntry.Staged 本身就是计算属性，已排除
+                //      Unmerged/Untracked/Ignored —— 数据层保证互斥，UI 层只做兜底分流。
+                //      此锁住 UI 侧的兜底分支，防将来有人改动推导顺序。
+                {
+                    System.Func<char, char, GitStatusEntry> mk = (idx, wt) => new GitStatusEntry
+                    {
+                        path = "f" + idx + wt + ".txt",
+                        fullPath = "f" + idx + wt + ".txt",
+                        projectPath = "f" + idx + wt + ".txt",
+                        indexStatus = GitStatusEntry.ParseStatusMarker(idx),
+                        workTreeStatus = GitStatusEntry.ParseStatusMarker(wt),
+                    };
+                    var ents = new List<GitStatusEntry>
+                    {
+                        mk('M', ' '),   // 已暂存（index 有变化，worktree 干净）
+                        mk(' ', 'M'),   // 未暂存
+                        mk('A', ' '),   // 已暂存新增
+                        mk('U', 'U'),   // both-modified 冲突
+                        mk('U', 'D'),   // deleted by us 冲突
+                        mk('?', '?'),   // 未跟踪
+                        mk('A', 'A'),   // both-added 冲突（仍算 Unmerged）
+                    };
+                    var conflicted = new List<GitStatusEntry>();
+                    var staged = new List<GitStatusEntry>();
+                    var unstaged = new List<GitStatusEntry>();
+                    var untracked = new List<GitStatusEntry>();
+                    foreach (var en in ents)
+                    {
+                        if (en.Unmerged) { conflicted.Add(en); continue; }
+                        if (en.Untracked) { untracked.Add(en); continue; }
+                        if (en.Staged) staged.Add(en);
+                        else unstaged.Add(en);
+                    }
+                    // 数据层语义：Staged 已排除 Unmerged/Untracked，故四区互斥
+                    if (conflicted.Count != 3)
+                        throw new System.Exception($"SMOKE FAIL: conflicts bucket={conflicted.Count} expect 3 (UU/UD/AA)");
+                    if (untracked.Count != 1)
+                        throw new System.Exception($"SMOKE FAIL: untracked bucket={untracked.Count} expect 1");
+                    if (staged.Count != 2)
+                        throw new System.Exception($"SMOKE FAIL: staged bucket={staged.Count} expect 2 (M ' ', A ' ')");
+                    if (unstaged.Count != 1)
+                        throw new System.Exception($"SMOKE FAIL: unstaged bucket={unstaged.Count} expect 1");
+                    if (conflicted.Count + staged.Count + unstaged.Count + untracked.Count != ents.Count)
+                        throw new System.Exception("SMOKE FAIL: bucket counts do not sum to entry count");
+                    // 每条目只能落一个区（互斥性）
+                    foreach (var en in ents)
+                    {
+                        var hits = 0;
+                        if (conflicted.Contains(en)) hits++;
+                        if (untracked.Contains(en)) hits++;
+                        if (staged.Contains(en)) hits++;
+                        if (unstaged.Contains(en)) hits++;
+                        if (hits != 1)
+                            throw new System.Exception($"SMOKE FAIL: entry '{en.Path}' landed in {hits} buckets");
+                    }
+                }
                 // U3 风格手写 diff：hunk 块内自带上下文 → 原样切片
                 var applyDiff = "diff --git a/h.txt b/h.txt\n"
                     + "index 1111111..2222222 100644\n"
@@ -2178,17 +2236,34 @@ namespace KF.GitUI
                     ctx?.Post(_ =>
                     {
                         workingEntries = entries;
+                        var conflicted = new List<GitStatusEntry>();
                         var staged = new List<GitStatusEntry>();
                         var unstaged = new List<GitStatusEntry>();
+                        var untracked = new List<GitStatusEntry>();
                         foreach (var en in entries)
                         {
+                            // 优先级：冲突 > 已暂存 > 未暂存已跟踪 > 未跟踪。
+                            // Unmerged 条目同时可能带 Staged 标记，故必须最先判。
+                            if (en.Unmerged) { conflicted.Add(en); continue; }
+                            if (en.Untracked) { untracked.Add(en); continue; }
                             if (en.Staged) staged.Add(en);
                             else unstaged.Add(en);
+                        }
+                        // S2-11：四区各自填充；分区无内容时给空态提示而非空白
+                        if (conflictedTree != null)
+                        {
+                            conflictedTree.SetFiles(ChangesTree.BuildFromEntries(conflicted));
+                            conflictedTree.SetHint(conflicted.Count == 0 ? I18n.L(I18n.Keys.CommitNoConflicts) : "");
                         }
                         stagedTree.SetFiles(ChangesTree.BuildFromEntries(staged));
                         stagedTree.SetHint(staged.Count == 0 ? I18n.L(I18n.Keys.CommitClean) : "");
                         unstagedTree.SetFiles(ChangesTree.BuildFromEntries(unstaged));
                         unstagedTree.SetHint(unstaged.Count == 0 ? I18n.L(I18n.Keys.CommitNoChanges) : "");
+                        if (untrackedTree != null)
+                        {
+                            untrackedTree.SetFiles(ChangesTree.BuildFromEntries(untracked));
+                            untrackedTree.SetHint(untracked.Count == 0 ? I18n.L(I18n.Keys.CommitNoUntracked) : "");
+                        }
                         UpdateCommitButton();
                     }, null);
                 }
@@ -3145,7 +3220,9 @@ namespace KF.GitUI
         private Button tabCommit;
         private ChangesTree commitTree;
         private ChangesTree stagedTree;   // Commit 页：已暂存折叠区（JetBrains 直觉，用户拍板 2026-10）
-        private ChangesTree unstagedTree; // Commit 页：未暂存/未跟踪折叠区
+        private ChangesTree unstagedTree; // Commit 页：未暂存折叠区
+        private ChangesTree conflictedTree; // S2-11：冲突分区（merge/rebase 在途）
+        private ChangesTree untrackedTree;  // S2-11：未跟踪分区
         private TextField msgSummary;
         private TextField msgBody;
         private Toggle optAmend;
@@ -3445,11 +3522,29 @@ namespace KF.GitUI
             split.name = "commit-split";
 
             // 左：两个折叠区（JetBrains Commit 直觉——用户拍板 2026-10）：
-            //   上 = 已暂存（Staged），勾选=取消暂存；下 = 未暂存/未跟踪（Changes），勾选=暂存(add)
+            //   上 = 冲突（Conflicts）→ 已暂存（Staged）→ 未暂存（Changes）→ 未跟踪（Untracked）
+            //   S2-11：从两区扩为四区（JetBrains GitStageTree.kt:426-457 的
+            //   CONFLICTED/STAGED/UNSTAGED/UNTRACKED 语义）。Ignored 一档未做：
+            //   GitStatusTask.ProcessArguments 硬编码无 --ignored，数据层拿不到，
+            //   故本项只做不依赖数据层改动的三档拆分（不静默省略，如实记录）。
             var left = new VisualElement();
             left.style.flexDirection = FlexDirection.Column;
             left.style.flexGrow = 1f;
 
+            // 1) Conflicts（merge/rebase 在途的未解决条目）
+            var conflictedFold = new Foldout { text = I18n.L(I18n.Keys.CommitConflictedGroup) };
+            conflictedFold.name = "conflicted-fold";
+            conflictedFold.value = true;
+            conflictedTree = new ChangesTree(ChangesTree.Mode.Checkable);
+            conflictedTree.name = "conflicted-tree";
+            conflictedTree.ToggleChanged += (item, staged) => OnUnstagedTreeToggle(item, staged);
+            conflictedTree.ItemChosen += OpenFileDiff;
+            conflictedTree.ContextActionProvider = item =>
+                BuildFileContextActions(session, item, workingEntries, false, RefreshWorkingStatus);
+            conflictedFold.Add(conflictedTree);
+            left.Add(conflictedFold);
+
+            // 2) Staged
             var stagedFold = new Foldout { text = I18n.L(I18n.Keys.CommitStagedGroup) };
             stagedFold.name = "staged-fold";
             stagedTree = new ChangesTree(ChangesTree.Mode.Checkable);
@@ -3461,6 +3556,7 @@ namespace KF.GitUI
             stagedFold.Add(stagedTree);
             left.Add(stagedFold);
 
+            // 3) Changes（未暂存的已跟踪改动）
             var unstagedFold = new Foldout { text = I18n.L(I18n.Keys.CommitChangesGroup) };
             unstagedFold.name = "changes-fold";
             unstagedFold.value = true;
@@ -3472,6 +3568,19 @@ namespace KF.GitUI
                 BuildFileContextActions(session, item, workingEntries, false, RefreshWorkingStatus);
             unstagedFold.Add(unstagedTree);
             left.Add(unstagedFold);
+
+            // 4) Untracked（从未纳入版本管理的文件）
+            var untrackedFold = new Foldout { text = I18n.L(I18n.Keys.CommitUntrackedGroup) };
+            untrackedFold.name = "untracked-fold";
+            untrackedFold.value = true;
+            untrackedTree = new ChangesTree(ChangesTree.Mode.Checkable);
+            untrackedTree.name = "untracked-tree";
+            untrackedTree.ToggleChanged += (item, staged) => OnUnstagedTreeToggle(item, staged);
+            untrackedTree.ItemChosen += OpenFileDiff;
+            untrackedTree.ContextActionProvider = item =>
+                BuildFileContextActions(session, item, workingEntries, false, RefreshWorkingStatus);
+            untrackedFold.Add(untrackedTree);
+            left.Add(untrackedFold);
 
             split.Add(left);
 

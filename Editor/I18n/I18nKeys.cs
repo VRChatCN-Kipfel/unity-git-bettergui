@@ -126,6 +126,10 @@ namespace KF.GitUI
         public const string Merge3BlockWriteBack = "merge3.blockWriteBack";
         public const string Merge3BlockPending = "merge3.blockPending";
         public const string Merge3BlockUndecided = "merge3.blockUndecided";
+        public const string CommitConflictedGroup = "commit.conflictedGroup";
+        public const string CommitUntrackedGroup = "commit.untrackedGroup";
+        public const string CommitNoConflicts = "commit.noConflicts";
+        public const string CommitNoUntracked = "commit.noUntracked";
         public const string CommitAuthor = "commit.author";
         public const string CommitAuthorDate = "commit.authorDate";
         public const string CommitAuthorHint = "commit.authorHint";
