@@ -119,6 +119,13 @@ namespace KF.GitUI
         public const string DiffWsTrim = "diff.wsTrim";
         public const string DiffWsIgnore = "diff.wsIgnore";
         public const string DiffWsIgnoreBlankLines = "diff.wsIgnoreBlankLines";
+        public const string Merge3BlockAcceptOurs = "merge3.blockAcceptOurs";
+        public const string Merge3BlockAcceptBase = "merge3.blockAcceptBase";
+        public const string Merge3BlockAcceptTheirs = "merge3.blockAcceptTheirs";
+        public const string Merge3BlockProgress = "merge3.blockProgress";
+        public const string Merge3BlockWriteBack = "merge3.blockWriteBack";
+        public const string Merge3BlockPending = "merge3.blockPending";
+        public const string Merge3BlockUndecided = "merge3.blockUndecided";
         public const string CommitAuthor = "commit.author";
         public const string CommitAuthorDate = "commit.authorDate";
         public const string CommitAuthorHint = "commit.authorHint";

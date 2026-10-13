@@ -29,6 +29,16 @@ namespace KF.GitUI
         private Dictionary<string, GitSession.ConflictBlobs> cache = new Dictionary<string, GitSession.ConflictBlobs>();
         private Action onResolved; // 冲突解决/中止后通知主窗口刷新（workingEntries 等）
 
+        // ---- S2-7 逐块模式状态 ----
+        private const string PrefBlockMode = "kf.gitui.merge3.blockMode";
+        private bool blockMode;
+        /// <summary>当前文件的冲突块解析结果（块模式；null = 未解析/非块模式）。</summary>
+        private List<ConflictParser.Section> blockSections;
+        /// <summary>每个冲突块的抉择（索引与 blockSections 中 Conflict 段一一对应；null = 未决）。</summary>
+        private List<ConflictSide?> blockChoices;
+        /// <summary>逐块抉择按钮容器（块模式才显示）。</summary>
+        private VisualElement blockButtonsPanel;
+
         public static void Open(GitSession session)
         {
             Open(session, null);
@@ -49,6 +59,9 @@ namespace KF.GitUI
             conflictPaths = new List<string>();
             currentPath = null;
             cache.Clear();
+            blockMode = EditorPrefs.GetBool(PrefBlockMode, false); // S2-7：沿用上次偏好
+            blockSections = null;
+            blockChoices = null;
             try
             {
                 var st = session.LoadStatus();
@@ -127,6 +140,14 @@ namespace KF.GitUI
             split.Add(theirsPane);
             rootVisualElement.Add(split);
 
+            // S2-7：逐块抉择按钮面板（块模式才填充内容；始终创建以免切换时重建整个 UI）
+            blockButtonsPanel = new VisualElement();
+            blockButtonsPanel.name = "merge3-block-buttons";
+            blockButtonsPanel.style.display = DisplayStyle.None;
+            blockButtonsPanel.style.paddingLeft = 4;
+            blockButtonsPanel.style.paddingRight = 4;
+            rootVisualElement.Add(blockButtonsPanel);
+
             // 操作条（Accept/导航 + Abort/Continue；空态也保留以便反悔）
             rootVisualElement.Add(BuildOperationBar());
         }
@@ -146,6 +167,13 @@ namespace KF.GitUI
             ops.Add(next);
             ops.Add(acceptOurs);
             ops.Add(acceptTheirs);
+            // S2-7：逐块模式开关（整侧接受是粗粒度，逐块才够细——JetBrains
+            // MergeThreesideViewer.java:301-397 语义）。持久化用户偏好。
+            var blockBtn = new Button(ToggleBlockMode) { text = I18n.L(I18n.Keys.Merge3BlockWriteBack) };
+            blockBtn.name = "btn-block-mode";
+            blockBtn.tooltip = I18n.L(I18n.Keys.Merge3BlockWriteBack);
+            blockBtn.style.marginLeft = 8;
+            ops.Add(blockBtn);
             var spacer = new Label("    ");
             ops.Add(spacer);
             // M3 冲突流程控制：Abort（merge/rebase 通吃）+ rebase 冲突可 Continue
@@ -248,6 +276,21 @@ namespace KF.GitUI
 
             baseLabel.text = BuildBaseText(blobs.Base);
 
+            // S2-7：逐块模式。冲突标记只存在于工作区文本，故此处读文件后解析。
+            if (blockMode)
+            {
+                string worktree = null;
+                try
+                {
+                    var full = System.IO.Path.Combine(session.ProjectPath,
+                        path.Replace('/', System.IO.Path.DirectorySeparatorChar));
+                    if (System.IO.File.Exists(full)) worktree = System.IO.File.ReadAllText(full);
+                }
+                catch { worktree = null; }
+                BuildBlockView(worktree);
+                return;
+            }
+
             // S1-4：删除侧冲突（某侧 stage 不存在）不能只显示空文本，那会被误读为该侧内容为空
             var deletedNotice = new System.Text.StringBuilder();
             if (!hasOurs) deletedNotice.Append(I18n.L(I18n.Keys.Merge3SideDeletedOurs)).Append("  ");
@@ -313,6 +356,194 @@ namespace KF.GitUI
             if (conflictPaths.Count == 0 || currentPath == null) return;
             var idx = conflictPaths.IndexOf(currentPath);
             SelectFile((idx + delta + conflictPaths.Count) % conflictPaths.Count);
+        }
+
+        /// <summary>S2-7：切换逐块模式（持久化偏好；切走后重解析当前文件）。</summary>
+        private void ToggleBlockMode()
+        {
+            blockMode = !blockMode;
+            EditorPrefs.SetBool(PrefBlockMode, blockMode);
+            ReloadCurrentFile();
+        }
+
+        /// <summary>重新加载当前文件（模式切换 / 写回后刷新）。</summary>
+        private void ReloadCurrentFile()
+        {
+            if (string.IsNullOrEmpty(currentPath))
+            {
+                BuildUI();
+                return;
+            }
+            SelectFile(conflictPaths.IndexOf(currentPath));
+        }
+
+        /// <summary>
+        /// S2-7：解析当前文件的冲突块并建 UI。
+        /// 有冲突标记 → 逐块渲染（每块 Ours/Base/Theirs 三按钮 + 已选标记）；
+        /// 无标记（如删除侧冲突，工作区内容无标记）→ 回落整侧文案，不让用户卡在空面板。
+        /// </summary>
+        private void BuildBlockView(string worktreeText)
+        {
+            blockSections = null;
+            blockChoices = null;
+            if (oursLabel == null || theirsLabel == null) return;
+
+            if (string.IsNullOrEmpty(worktreeText) || !ConflictParser.HasConflict(worktreeText))
+            {
+                oursLabel.text = DiffRichText.BuildPlainLine(worktreeText ?? string.Empty);
+                theirsLabel.text = string.Empty;
+                baseLabel.text = string.Empty;
+                headerLabel.text = I18n.L(I18n.Keys.Merge3BlockPending);
+                if (blockButtonsPanel != null) blockButtonsPanel.style.display = DisplayStyle.None;
+                return;
+            }
+
+            blockSections = ConflictParser.Parse(worktreeText);
+            // null = 未决：若预填 Ours，进度条会显示"全部已决"，
+            // 用户根本没看过的块也被当成决过了
+            blockChoices = new List<ConflictSide?>();
+            foreach (var sec in blockSections)
+                blockChoices.Add(sec.Kind == ConflictSectionKind.Conflict ? (ConflictSide?)null : null);
+
+            RenderBlocks();
+            RenderBlockButtons();
+            if (blockButtonsPanel != null) blockButtonsPanel.style.display = DisplayStyle.Flex;
+        }
+
+        /// <summary>S2-7：逐块抉择按钮面板（ChooseBlock 的唯一入口）。</summary>
+        private void RenderBlockButtons()
+        {
+            if (blockSections == null || blockChoices == null || blockButtonsPanel == null) return;
+            blockButtonsPanel.Clear();
+            var blockIdx = 0;
+            foreach (var sec in blockSections)
+            {
+                if (sec.Kind != ConflictSectionKind.Conflict) continue;
+                var idx = blockIdx;
+                blockIdx++;
+
+                var row = new VisualElement();
+                row.style.flexDirection = FlexDirection.Row;
+                row.style.alignItems = Align.Center;
+                row.style.paddingTop = 1;
+                row.style.paddingBottom = 1;
+                var title = new Label("block " + (blockIdx));
+                title.style.width = 60;
+                title.style.unityFontStyleAndWeight = FontStyle.Bold;
+                row.Add(title);
+
+                row.Add(MakeBlockButton(idx, ConflictSide.Ours, "Ours", sec.Ours.Count));
+                if (sec.Base.Count > 0)
+                    row.Add(MakeBlockButton(idx, ConflictSide.Base, "Base", sec.Base.Count));
+                row.Add(MakeBlockButton(idx, ConflictSide.Theirs, "Theirs", sec.Theirs.Count));
+
+                var state = new Label(blockChoices[idx].HasValue
+                    ? "→ " + blockChoices[idx].Value
+                    : I18n.L(I18n.Keys.Merge3BlockPending));
+                state.style.color = new Color(0.6f, 0.6f, 0.65f, 1f);
+                row.Add(state);
+                blockButtonsPanel.Add(row);
+            }
+        }
+
+        private Button MakeBlockButton(int index, ConflictSide side, string caption, int lineCount)
+        {
+            var btn = new Button(() => ChooseBlock(index, side))
+            {
+                text = caption + " (" + lineCount + ")",
+            };
+            btn.style.marginRight = 4;
+            if (blockChoices != null && blockChoices[index].HasValue && blockChoices[index].Value == side)
+                btn.style.unityFontStyleAndWeight = FontStyle.Bold;
+            return btn;
+        }
+
+        private void RenderBlocks()
+        {
+            if (blockSections == null || blockChoices == null || oursLabel == null) return;
+            var sb = new System.Text.StringBuilder();
+            var blockIdx = 0;
+            foreach (var sec in blockSections)
+            {
+                if (sec.Kind != ConflictSectionKind.Conflict)
+                {
+                    foreach (var l in sec.Lines) sb.Append(DiffRichText.BuildPlainLine(l)).Append('\n');
+                    continue;
+                }
+                var chosen = blockChoices[blockIdx];
+                blockIdx++;
+                sb.Append("── block ").Append(blockIdx).Append(" → ")
+                  .Append(chosen.HasValue ? chosen.Value.ToString() : I18n.L(I18n.Keys.Merge3BlockPending))
+                  .Append(" ──\n");
+                foreach (var l in sec.Ours) sb.Append(DiffRichText.BuildPlainLine("  ours   " + l)).Append('\n');
+                foreach (var l in sec.Base) sb.Append(DiffRichText.BuildPlainLine("  base   " + l)).Append('\n');
+                foreach (var l in sec.Theirs) sb.Append(DiffRichText.BuildPlainLine("  theirs " + l)).Append('\n');
+            }
+            oursLabel.text = sb.ToString();
+            theirsLabel.text = string.Empty;
+            baseLabel.text = string.Empty;
+
+            // 进度只数真正决过的块（null = 未决）——若把默认值算作已决，
+            // 进度会永远是满的，用户在写回前看不出还有块没看
+            var decided = blockChoices.Count(c => c.HasValue);
+            headerLabel.text = string.Format(I18n.L(I18n.Keys.Merge3BlockProgress),
+                decided, blockChoices.Count);
+        }
+
+        /// <summary>S2-7：对第 index 个冲突块做抉择并重渲染。</summary>
+        private void ChooseBlock(int index, ConflictSide side)
+        {
+            if (blockChoices == null || index < 0 || index >= blockChoices.Count) return;
+            blockChoices[index] = side;
+            RenderBlocks();
+            RenderBlockButtons();
+        }
+
+        /// <summary>
+        /// S2-7：写回解决结果 = Resolve（按块抉择） → 写工作区 → git add → 移出冲突列表。
+        /// 未决的块按 Ours 处理（与 ConflictParser.Resolve 的缺省一致），
+        /// 但会先弹确认列出未决块数——不让用户漏看任何一块。
+        /// </summary>
+        private void WriteBlockResolution()
+        {
+            if (session == null || string.IsNullOrEmpty(currentPath) || blockSections == null) return;
+            var undecided = blockChoices.Count(c => !c.HasValue);
+            if (undecided > 0 && !EditorUtility.DisplayDialog(I18n.L(I18n.Keys.Merge3BlockWriteBack),
+                    string.Format(I18n.L(I18n.Keys.Merge3BlockUndecided), undecided),
+                    I18n.L(I18n.Keys.DialogOk), I18n.L(I18n.Keys.DialogCancel)))
+                return;
+            try
+            {
+                var full = System.IO.Path.Combine(session.ProjectPath,
+                    currentPath.Replace('/', System.IO.Path.DirectorySeparatorChar));
+                // Resolve 需要非空列表：未决块按 Ours 填入（与对话框告知一致）
+                var filled = new List<ConflictSide>();
+                foreach (var c in blockChoices) filled.Add(c ?? ConflictSide.Ours);
+                var resolved = ConflictParser.Resolve(blockSections, filled);
+                System.IO.File.WriteAllText(full, resolved);
+                session.Stage(new[] { currentPath });
+                conflictPaths.Remove(currentPath);
+                cache.Remove(currentPath);
+                currentPath = null;
+                blockSections = null;
+                blockChoices = null;
+                if (conflictPaths.Count == 0)
+                {
+                    headerLabel.text = rebaseMode
+                        ? I18n.L(I18n.Keys.Merge3AllResolvedRebase)
+                        : I18n.L(I18n.Keys.Merge3AllResolvedMerge);
+                    oursLabel.text = "";
+                    theirsLabel.text = "";
+                    onResolved?.Invoke();
+                    BuildUI();
+                    return;
+                }
+                SelectFile(0);
+            }
+            catch (Exception ex)
+            {
+                headerLabel.text = ex.Message;
+            }
         }
 
         private void Accept(GitCheckoutSide side)
