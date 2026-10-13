@@ -153,29 +153,54 @@ namespace KF.GitUI
                 return;
             }
 
-            foreach (var row in rows)
+            // S2-3：行级虚拟化。原实现 foreach 全量建元素，万行 diff = 4 万 VisualElement
+            // （矩阵 P1-b）。改用 ListView + fixedItemHeight，常驻元素只与可见行数相关。
+            var list = new ListView(rows, RowHeightPx, MakeRow, BindRow)
             {
-                var el = BuildRowElement(row);
-                // M3 hunk 操作：仅工作区视图 + 变更行（Old/New）可挂
-                if (worktreeMode && session != null
-                    && (row.Kind == DiffRowKind.Old || row.Kind == DiffRowKind.New))
-                {
-                    var fileIndex = row.FileIndex;
-                    var hunkIndex = row.HunkIndex;
-                    var sessionCopy = session;
-                    var diffCopy = HunkDiff;
-                    GitContextMenu.Attach(el, () =>
-                        BuildHunkActions(sessionCopy, diffCopy, fileIndex, hunkIndex,
-                            () => { RefreshData(); onWorktreeMutated?.Invoke(); }, ShowError,
-                            stagedView, currentFilePath));
-                }
-                // S1-6：Fold 行可点击展开（此前只设斜体灰样式却没挂事件，而文案写着 click to expand）
-                if (row.Kind == DiffRowKind.Fold)
-                {
-                    var foldFileIndex = row.FileIndex;
-                    el.RegisterCallback<ClickEvent>(_ => ExpandFold(foldFileIndex));
-                }
-                scrollView.Add(el);
+                virtualizationMethod = CollectionVirtualizationMethod.FixedHeight,
+                selectionType = SelectionType.None,
+            };
+            list.style.flexGrow = 1f;
+            scrollView.Add(list);
+        }
+
+        /// <summary>ListView.makeItem：建行结构（只调一次/每批可见行）。</summary>
+        private VisualElement MakeRow()
+        {
+            // 占位空行：BindRow 会用真实 DiffRow 重建内容
+            return BuildRowElement(new DiffRow { Kind = DiffRowKind.Context, RichText = string.Empty });
+        }
+
+        /// <summary>ListView.bindItem：填数据 + 挂事件（每次复用该行时）。</summary>
+        private void BindRow(VisualElement element, int index)
+        {
+            if (index < 0 || index >= rows.Count) return;
+            var row = rows[index];
+
+            // 重建内容：BuildRowElement 是静态纯函数（样式+三 Label），
+            // 这里清空旧子节点再填，保证复用时不残留上一行的数据。
+            element.Clear();
+            var built = BuildRowElement(row);
+            for (var i = 0; i < built.childCount; i++)
+                element.Add(built[i]);
+
+            if (worktreeMode && session != null
+                && (row.Kind == DiffRowKind.Old || row.Kind == DiffRowKind.New))
+            {
+                var fileIndex = row.FileIndex;
+                var hunkIndex = row.HunkIndex;
+                var sessionCopy = session;
+                var diffCopy = HunkDiff;
+                GitContextMenu.Attach(element, () =>
+                    BuildHunkActions(sessionCopy, diffCopy, fileIndex, hunkIndex,
+                        () => { RefreshData(); onWorktreeMutated?.Invoke(); }, ShowError,
+                        stagedView, currentFilePath));
+            }
+            // S1-6：Fold 行可点击展开
+            if (row.Kind == DiffRowKind.Fold)
+            {
+                var foldFileIndex = row.FileIndex;
+                element.RegisterCallback<ClickEvent>(_ => ExpandFold(foldFileIndex));
             }
         }
 
@@ -283,11 +308,18 @@ namespace KF.GitUI
             }
         }
 
-        /// <summary>单行元素：gutter 行号 + 文本 Label。静态以便冒烟可构造断言（不依赖窗口实例）。</summary>
+        /// <summary>diff 行高（S2-3：固定行高是 ListView 虚拟化的前提，与 JetBrains diff 一致）。</summary>
+        public const float RowHeightPx = 18f;
+
+        /// <summary>单行元素：gutter 行号 + 文本 Label。静态以便冒烟可构造断言（不依赖窗口实例）。
+        /// 行高固定 + 文本不折行（WhiteSpace.NoWrap）：折行会让行高不定，
+        /// 而 ListView.fixedItemHeight 虚拟化要求一致行高（S2-3）。超长行需横向滚动，
+        /// 这与 JetBrains diff 视图的默认行为一致。</summary>
         public static VisualElement BuildRowElement(DiffRow row)
         {
             var line = new VisualElement();
             line.style.flexDirection = FlexDirection.Row;
+            line.style.height = RowHeightPx;
             line.style.paddingLeft = 2;
             line.style.paddingRight = 2;
 
@@ -303,7 +335,10 @@ namespace KF.GitUI
             text.name = "diff-text";
             text.style.fontSize = 12;
             text.style.flexGrow = 1f;
-            text.style.whiteSpace = WhiteSpace.Normal;
+            text.style.flexShrink = 1f;
+            text.style.whiteSpace = WhiteSpace.NoWrap;
+            text.style.textOverflow = TextOverflow.Ellipsis;
+            text.style.unityTextAlign = TextAnchor.MiddleLeft;
 
             var sign = new Label(BuildSign(row));
             sign.style.fontSize = 12;

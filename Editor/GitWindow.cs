@@ -799,6 +799,16 @@ namespace KF.GitUI
                 var rowLabel = rowEl.Q<Label>("diff-text");
                 if (rowLabel == null || rowLabel.text != rdRows[3].RichText)
                     throw new System.Exception("SMOKE FAIL: diffviewer row label text");
+                // S2-3：固定行高 + 禁止折行是 ListView 虚拟化的前提（fixedItemHeight 要求行高一致）。
+                // 若哪天被改回 WhiteSpace.Normal，虚拟化会静默失效（行高不定 → 内容裁切/错位）。
+                // 用 style（声明值）而非 resolvedStyle：detached 元素未布局，resolved 为 NaN。
+                if (DiffViewer.RowHeightPx <= 0f)
+                    throw new System.Exception("SMOKE FAIL: diffviewer RowHeightPx must be positive");
+                if (rowEl.style.height.value != DiffViewer.RowHeightPx)
+                    throw new System.Exception(
+                        $"SMOKE FAIL: diffviewer row height {rowEl.style.height.value} != {DiffViewer.RowHeightPx}");
+                if (rowLabel.style.whiteSpace != WhiteSpace.NoWrap)
+                    throw new System.Exception("SMOKE FAIL: diffviewer row text must be NoWrap for virtualization");
 
                 // 26) GitPatchBuilder + GitApplyTask：patch 切片（LF/末换行/保留标记 + 上下文补齐）+ 三态参数 + e2e apply
                 // U3 风格手写 diff：hunk 块内自带上下文 → 原样切片
