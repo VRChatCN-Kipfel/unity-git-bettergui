@@ -13,7 +13,10 @@ namespace KF.GitUI
         Old,        // 删除行（行级红底 + 词级删除高亮）
         New,        // 新增行（行级绿底 + 词级新增高亮）
         Binary,     // Binary files ... differ
-        Fold        // 折叠占位（大文件：N 行被折叠，点击展开）
+        Fold,       // 折叠占位（大文件：N 行被折叠，点击展开）
+        Loading,    // 卡片态：异步采集中（S3-8 / D16）
+        Error,      // 卡片态：采集失败（附详情文本）
+        TooLarge    // 卡片态：超过大小上限，不渲染内容（附文件大小）
     }
 
     /// <summary>DiffViewer 单显示行（纯数据，UI 层按 Kind/RichText 绑定样式）。</summary>

@@ -637,6 +637,11 @@ namespace KF.GitUI
         /// 这与 JetBrains diff 视图的默认行为一致。</summary>
         public static VisualElement BuildRowElement(DiffRow row)
         {
+            // S3-8 / D16：卡片态（Binary/Loading/Error/TooLarge）不走普通行布局——
+            // 无 gutter、无 sign，整块底板 + 居中文字，JetBrains UnifiedDiffPanel 同形态
+            if (IsCardKind(row.Kind))
+                return BuildCardElement(row);
+
             var line = new VisualElement();
             line.style.flexDirection = FlexDirection.Row;
             line.style.height = RowHeightPx;
@@ -754,6 +759,67 @@ namespace KF.GitUI
                 default:
                     return (string.Empty, string.Empty);
             }
+        }
+
+        /// <summary>是否卡片态行型（S3-8 / D16）。Binary 入列——它此前只是斜体行，
+        /// 与其他三种新材料态并列才统一。</summary>
+        public static bool IsCardKind(DiffRowKind kind)
+        {
+            return kind == DiffRowKind.Binary
+                || kind == DiffRowKind.Loading
+                || kind == DiffRowKind.Error
+                || kind == DiffRowKind.TooLarge;
+        }
+
+        /// <summary>卡片态元素：无 gutter/sign，整块底板 + 居中文字。高度与行高一致以维持虚拟化。</summary>
+        private static VisualElement BuildCardElement(DiffRow row)
+        {
+            var card = new VisualElement();
+            card.name = "diff-card";
+            card.style.height = RowHeightPx;
+            card.style.flexDirection = FlexDirection.Row;
+            card.style.alignItems = Align.Center;
+            card.style.justifyContent = Justify.Center;
+            card.style.paddingLeft = 8;
+            card.style.paddingRight = 8;
+            card.style.backgroundColor = new Color(0.45f, 0.45f, 0.5f, 0.18f);
+            card.style.borderTopWidth = 1;
+            card.style.borderBottomWidth = 1;
+            card.style.borderTopColor = new Color(0.4f, 0.4f, 0.45f, 0.5f);
+            card.style.borderBottomColor = new Color(0.4f, 0.4f, 0.45f, 0.5f);
+
+            // RichText 已存全文（DiffRows 对 Binary 即如此）时直接用，避免主文案重复拼接
+            var cardText = string.IsNullOrEmpty(row.RichText)
+                ? BuildCardText(row.Kind, null)
+                : row.RichText;
+            var text = new Label(cardText) { name = "diff-card-text" };
+            text.style.fontSize = 12;
+            text.style.whiteSpace = WhiteSpace.NoWrap;
+            text.style.textOverflow = TextOverflow.Ellipsis;
+            text.style.color = row.Kind == DiffRowKind.Error
+                ? new Color(0.88f, 0.42f, 0.42f, 1f)
+                : new Color(0.72f, 0.72f, 0.76f, 1f);
+            card.Add(text);
+            return card;
+        }
+
+        /// <summary>
+        /// 卡片态文案（S3-8 / 矩阵 D16：JetBrains UnifiedDiffPanel.java:21-70）。
+        /// RichText 非空时直接用（DiffRows 对 Binary 已存全文，不能重复拼）；
+        /// 为空时按 kind 给默认主文案，detail 参数作为补充信息行。
+        /// </summary>
+        public static string BuildCardText(DiffRowKind kind, string detail)
+        {
+            string main;
+            switch (kind)
+            {
+                case DiffRowKind.Binary: main = I18n.L(I18n.Keys.DiffBinary); break;
+                case DiffRowKind.Error: main = I18n.L(I18n.Keys.DiffError); break;
+                case DiffRowKind.Loading: main = I18n.L(I18n.Keys.DiffLoading); break;
+                case DiffRowKind.TooLarge: main = I18n.L(I18n.Keys.DiffTooLarge); break;
+                default: return null; // 非卡片型
+            }
+            return string.IsNullOrEmpty(detail) ? main : main + "\n" + detail;
         }
 
         private static string BuildGutter(DiffRow row)

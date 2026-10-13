@@ -1106,6 +1106,44 @@ namespace KF.GitUI
                     var gCtxFallback = DiffViewer.BuildGutterPair(mk(DiffRowKind.Context, -1, 15));
                     if (gCtxFallback.OldNo != "15" || gCtxFallback.NewNo != "15")
                         throw new System.Exception($"SMOKE FAIL: context fallback {gCtxFallback.OldNo}/{gCtxFallback.NewNo}");
+
+                    // 40o) S3-8 卡片态（BuildCardText / IsCardKind）：
+                    //      四种材料态有主文案；非卡片型返回 null（不得把普通行误判成卡片）。
+                    {
+                        if (!DiffViewer.IsCardKind(DiffRowKind.Binary)
+                            || !DiffViewer.IsCardKind(DiffRowKind.Loading)
+                            || !DiffViewer.IsCardKind(DiffRowKind.Error)
+                            || !DiffViewer.IsCardKind(DiffRowKind.TooLarge))
+                            throw new System.Exception("SMOKE FAIL: card kinds must cover Binary/Loading/Error/TooLarge");
+                        foreach (var notCard in new[]
+                        {
+                            DiffRowKind.Context, DiffRowKind.Old, DiffRowKind.New,
+                            DiffRowKind.FileHeader, DiffRowKind.HunkHeader, DiffRowKind.Fold,
+                        })
+                        {
+                            if (DiffViewer.IsCardKind(notCard))
+                                throw new System.Exception($"SMOKE FAIL: {notCard} must not be a card kind");
+                        }
+                        if (DiffViewer.BuildCardText(DiffRowKind.Context, "x") != null)
+                            throw new System.Exception("SMOKE FAIL: non-card BuildCardText must return null");
+                        foreach (var card in new[]
+                        {
+                            DiffRowKind.Binary, DiffRowKind.Loading, DiffRowKind.Error, DiffRowKind.TooLarge,
+                        })
+                        {
+                            var t = DiffViewer.BuildCardText(card, null);
+                            if (string.IsNullOrEmpty(t))
+                                throw new System.Exception($"SMOKE FAIL: card {card} needs main text");
+                            var withDetail = DiffViewer.BuildCardText(card, "detail-x");
+                            if (withDetail == t || !withDetail.Contains("detail-x"))
+                                throw new System.Exception($"SMOKE FAIL: card {card} must append detail line");
+                        }
+                        // 卡片元素：无 gutter/sign，只有居中文本一个子节点
+                        var cardRow = DiffViewer.BuildRowElement(
+                            new DiffRow { Kind = DiffRowKind.Error, RichText = null });
+                        if (cardRow == null || cardRow.childCount != 1 || cardRow.name != "diff-card")
+                            throw new System.Exception($"SMOKE FAIL: card element shape (name={cardRow?.name} children={cardRow?.childCount})");
+                    }
                 }
                 //      注意：GitStatusEntry.Staged 是计算属性，已排除
                 //      Unmerged/Untracked/Ignored —— 四区互斥由数据层保证，UI 层只做兜底分流。
