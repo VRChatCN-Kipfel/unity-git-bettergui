@@ -1042,6 +1042,22 @@ namespace KF.GitUI
                     DeleteDir(delDir);
                 }
 
+                // 30c) S1-3 Base 栏文本决策（Merge3Window.BuildBaseText，static）。
+                //      batchmode 无 UITK 渲染，ShowBlobs 不可达，故断言其纯文本决策：
+                //      有 base → 原样；无 base → 占位提示（而非空白被误读为「base 内容为空」）。
+                {
+                    var withBase = Merge3Window.BuildBaseText("shared\nline2");
+                    if (!withBase.Contains("shared") || !withBase.Contains("line2"))
+                        throw new System.Exception("SMOKE FAIL: merge3 base text should pass content through");
+                    var noBase = Merge3Window.BuildBaseText(null);
+                    if (string.IsNullOrEmpty(noBase) || noBase.Contains("shared"))
+                        throw new System.Exception("SMOKE FAIL: merge3 base empty should show placeholder");
+                    // 空串是「有空内容的 base」（git 对空文件给空内容而非 null）→ 走原文分支，仍是空
+                    var emptyBase = Merge3Window.BuildBaseText(string.Empty);
+                    if (!string.IsNullOrEmpty(emptyBase))
+                        throw new System.Exception("SMOKE FAIL: merge3 base empty-string should stay empty (went placeholder?)");
+                }
+
                 // 31) P1 Uncommit（JetBrains 语义：reset --soft HEAD^ + 消息回填）+ 菜单启用态
                 var unDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-uncommit-repo");
                 DeleteDir(unDir);

@@ -246,9 +246,7 @@ namespace KF.GitUI
             oursLabel.text = BuildSideText(blobs.Ours ?? string.Empty, blobs.Theirs ?? string.Empty, sideIsOurs: true);
             theirsLabel.text = BuildSideText(blobs.Ours ?? string.Empty, blobs.Theirs ?? string.Empty, sideIsOurs: false);
 
-            baseLabel.text = blobs.Base != null
-                ? DiffRichText.BuildPlainLine(blobs.Base)
-                : I18n.L(I18n.Keys.Merge3BaseEmpty);
+            baseLabel.text = BuildBaseText(blobs.Base);
 
             // S1-4：删除侧冲突（某侧 stage 不存在）不能只显示空文本，那会被误读为该侧内容为空
             var deletedNotice = new System.Text.StringBuilder();
@@ -256,6 +254,14 @@ namespace KF.GitUI
             if (!hasTheirs) deletedNotice.Append(I18n.L(I18n.Keys.Merge3SideDeletedTheirs));
             if (deletedNotice.Length > 0)
                 headerLabel.text = deletedNotice.ToString();
+        }
+
+        /// <summary>Base 栏文本：有共同祖先则原文呈现，无则占位提示（空白会被误读为「base 内容为空」）。</summary>
+        public static string BuildBaseText(string baseContent)
+        {
+            return baseContent != null
+                ? DiffRichText.BuildPlainLine(baseContent)
+                : I18n.L(I18n.Keys.Merge3BaseEmpty);
         }
 
         /// <summary>把一侧文本按"与对侧的词级差异"染成 rich text：ours 侧染删除、theirs 侧染新增。</summary>
