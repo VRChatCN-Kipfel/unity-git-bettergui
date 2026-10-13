@@ -643,13 +643,28 @@ namespace KF.GitUI
             line.style.paddingLeft = 2;
             line.style.paddingRight = 2;
 
-            var gutter = new Label(BuildGutter(row));
-            gutter.style.unityFontStyleAndWeight = FontStyle.Bold;
-            gutter.style.fontSize = 11;
-            gutter.style.color = new Color(0.45f, 0.45f, 0.45f, 1f);
-            gutter.style.paddingRight = 8;
-            gutter.style.unityTextAlign = TextAnchor.MiddleLeft;
+            // gutter 双列（S3-8）：旧行号 | 新行号。新增行左空、删除行右空，
+            // 用户据此判断该行属于哪一侧——原单列会把两侧行号混在同一位置。
+            var (oldNo, newNo) = BuildGutterPair(row);
+            var gutter = new VisualElement();
+            gutter.style.flexDirection = FlexDirection.Row;
             gutter.style.flexShrink = 0;
+            gutter.style.paddingRight = 8;
+            var oldLabel = new Label(oldNo);
+            oldLabel.style.width = 34;
+            oldLabel.style.fontSize = 11;
+            oldLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
+            oldLabel.style.color = new Color(0.45f, 0.45f, 0.45f, 1f);
+            oldLabel.style.unityTextAlign = TextAnchor.MiddleRight;
+            gutter.Add(oldLabel);
+            var newLabel = new Label(newNo);
+            newLabel.style.width = 34;
+            newLabel.style.fontSize = 11;
+            newLabel.style.unityFontStyleAndWeight = FontStyle.Bold;
+            newLabel.style.color = new Color(0.45f, 0.45f, 0.45f, 1f);
+            newLabel.style.unityTextAlign = TextAnchor.MiddleRight;
+            gutter.Add(newLabel);
+            line.Add(gutter); // 必须挂进行元素，否则 gutter 是孤儿节点（不渲染也不计入 childCount）
 
             var text = new Label(row.RichText);
             text.name = "diff-text";
@@ -713,6 +728,31 @@ namespace KF.GitUI
                 case DiffRowKind.Old: return new Color(0.82f, 0.25f, 0.25f);
                 case DiffRowKind.New: return new Color(0.20f, 0.62f, 0.28f);
                 default: return new Color(0.45f, 0.45f, 0.45f);
+            }
+        }
+
+        /// <summary>
+        /// gutter 双列行号（S3-8；JetBrains diff gutter 语义）。
+        /// 返回 (旧行号, 新行号) 文本：无行号的一侧填空，而不是把单侧行号挪位——
+        /// 否则用户看不出「这一行是新增还是删除」。
+        /// </summary>
+        public static (string OldNo, string NewNo) BuildGutterPair(DiffRow row)
+        {
+            switch (row.Kind)
+            {
+                case DiffRowKind.Context:
+                    // 上下文两侧同源，任取其一；一侧缺失时用另一侧补齐，
+                    // 不能左空右有——那会让上下文行看起来像单侧行。
+                    var ctxOld = row.OldLineNo >= 0 ? row.OldLineNo.ToString()
+                        : (row.NewLineNo >= 0 ? row.NewLineNo.ToString() : string.Empty);
+                    var ctxNew = row.NewLineNo >= 0 ? row.NewLineNo.ToString() : ctxOld;
+                    return (ctxOld, ctxNew);
+                case DiffRowKind.Old:
+                    return (row.OldLineNo >= 0 ? row.OldLineNo.ToString() : string.Empty, string.Empty);
+                case DiffRowKind.New:
+                    return (string.Empty, row.NewLineNo >= 0 ? row.NewLineNo.ToString() : string.Empty);
+                default:
+                    return (string.Empty, string.Empty);
             }
         }
 

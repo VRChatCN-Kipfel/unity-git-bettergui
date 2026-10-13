@@ -792,10 +792,25 @@ namespace KF.GitUI
                     || rdFold[2].Kind != DiffRowKind.Fold
                     || !rdFold[2].RichText.Contains("folded"))
                     throw new System.Exception($"SMOKE FAIL: diffrows fold count={rdFold.Count}");
-                // DiffViewer 行元素构造（零窗口实例，静态 Builder 断言；gutter + sign + text = 3 子元素）
+                // DiffViewer 行元素构造（零窗口实例，静态 Builder 断言）。
+                // S3-8 起 gutter 由「单 Label」改为「双列行号容器」：
+                // 行元素子节点数不变（gutter容器/sign/text = 3），
+                // 但 gutter 容器内部变成 2 个 Label（旧行号 | 新行号）。
                 var rowEl = DiffViewer.BuildRowElement(rdRows[3]);
                 if (rowEl == null || rowEl.childCount != 3)
-                    throw new System.Exception("SMOKE FAIL: diffviewer row element structure");
+                    throw new System.Exception($"SMOKE FAIL: diffviewer row element structure (childCount={rowEl?.childCount})");
+                // 双列 gutter 契约：容器内恰 2 个 Label，且第一个是旧侧、第二个是新侧
+                var gutterBox = rowEl.ElementAt(0);
+                if (gutterBox.childCount != 2)
+                    throw new System.Exception($"SMOKE FAIL: gutter must hold 2 columns, got {gutterBox.childCount}");
+                var oldCol = gutterBox.ElementAt(0) as Label;
+                var newCol = gutterBox.ElementAt(1) as Label;
+                if (oldCol == null || newCol == null)
+                    throw new System.Exception("SMOKE FAIL: gutter columns must be Labels");
+                var expectPair = DiffViewer.BuildGutterPair(rdRows[3]);
+                if (oldCol.text != expectPair.OldNo || newCol.text != expectPair.NewNo)
+                    throw new System.Exception(
+                        $"SMOKE FAIL: gutter columns {oldCol.text}/{newCol.text} != pair {expectPair.OldNo}/{expectPair.NewNo}");
                 var rowLabel = rowEl.Q<Label>("diff-text");
                 if (rowLabel == null || rowLabel.text != rdRows[3].RichText)
                     throw new System.Exception("SMOKE FAIL: diffviewer row label text");
@@ -1064,6 +1079,34 @@ namespace KF.GitUI
                 }
 
                 // 40k) S2-11 Commit 页四区分流（判定逻辑与 RefreshWorkingStatus 一致）。
+                //      注意：GitStatusEntry.Staged 是计算属性，已排除
+                //      Unmerged/Untracked/Ignored —— 四区互斥由数据层保证，UI 层只做兜底分流。
+                //      此锁住 UI 侧兜底分支，防将来有人改动推导顺序。
+
+                // 40n) S3-8 gutter 双列行号（BuildGutterPair 纯函数）：
+                //      删除行只填左列、新增行只填右列、上下文两侧同源。
+                //      单列 gutter 的时代会把两侧行号混在一起，用户分不清增删。
+                {
+                    System.Func<DiffRowKind, int, int, DiffRow> mk = (k, o, n) =>
+                        new DiffRow { Kind = k, OldLineNo = o, NewLineNo = n, RichText = "x" };
+                    var gCtx = DiffViewer.BuildGutterPair(mk(DiffRowKind.Context, 12, 12));
+                    if (gCtx.OldNo != "12" || gCtx.NewNo != "12")
+                        throw new System.Exception($"SMOKE FAIL: context gutter {gCtx.OldNo}/{gCtx.NewNo}");
+                    var gOld = DiffViewer.BuildGutterPair(mk(DiffRowKind.Old, 7, -1));
+                    if (gOld.OldNo != "7" || gOld.NewNo != "")
+                        throw new System.Exception($"SMOKE FAIL: old-row gutter must fill left only: {gOld.OldNo}/{gOld.NewNo}");
+                    var gNew = DiffViewer.BuildGutterPair(mk(DiffRowKind.New, -1, 9));
+                    if (gNew.OldNo != "" || gNew.NewNo != "9")
+                        throw new System.Exception($"SMOKE FAIL: new-row gutter must fill right only: {gNew.OldNo}/{gNew.NewNo}");
+                    // 头行两侧皆空（不是把行号塞进去）
+                    var gHead = DiffViewer.BuildGutterPair(mk(DiffRowKind.HunkHeader, -1, -1));
+                    if (gHead.OldNo != "" || gHead.NewNo != "")
+                        throw new System.Exception("SMOKE FAIL: header gutter must be empty");
+                    // 上下文缺失 OldLineNo 时应退到 NewLineNo，不能左空右有
+                    var gCtxFallback = DiffViewer.BuildGutterPair(mk(DiffRowKind.Context, -1, 15));
+                    if (gCtxFallback.OldNo != "15" || gCtxFallback.NewNo != "15")
+                        throw new System.Exception($"SMOKE FAIL: context fallback {gCtxFallback.OldNo}/{gCtxFallback.NewNo}");
+                }
                 //      注意：GitStatusEntry.Staged 是计算属性，已排除
                 //      Unmerged/Untracked/Ignored —— 四区互斥由数据层保证，UI 层只做兜底分流。
                 //      此锁住 UI 侧兜底分支，防将来有人改动推导顺序。
