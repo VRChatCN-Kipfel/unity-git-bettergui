@@ -1620,6 +1620,28 @@ namespace KF.GitUI
                     stagedView: true, filePath: "n.txt").ToList();
                 if (hkStagedNoCtx.Any(a => a.Enabled))
                     throw new System.Exception("SMOKE FAIL: staged hunk actions should be disabled without context");
+
+                // 40c) S1-6 Fold 展开数据通路：阈值 0 = 不折叠（DiffViewer.ExpandFold 用它重建行）。
+                //      原实现 Fold 行带 "click to expand" 文案却没挂事件，且折叠行为零断言覆盖。
+                var foldDiff = "diff --git a/big.txt b/big.txt\n--- a/big.txt\n+++ b/big.txt\n"
+                    + "@@ -1,3 +1,3 @@\n ctx1\n-old\n+new\n ctx3\n";
+                for (var fi = 4; fi <= 40; fi++)
+                    foldDiff += "@@ -" + fi + ",3 +" + fi + ",3 @@\n c" + fi + "a\n-o" + fi + "\n+n" + fi + "\n c" + fi + "b\n";
+                var foldFiles = UnifiedDiffParser.Parse(foldDiff);
+                if (foldFiles.Count != 1) throw new System.Exception("SMOKE FAIL: fold fixture file count");
+                var foldedRows = new List<DiffRow>();
+                DiffRows.BuildFile(foldFiles[0], foldedRows, 2, 0);
+                if (!foldedRows.Any(r => r.Kind == DiffRowKind.Fold))
+                    throw new System.Exception("SMOKE FAIL: expected Fold rows with low threshold");
+                var expandedRows = new List<DiffRow>();
+                DiffRows.BuildFile(foldFiles[0], expandedRows, 0, 0);
+                if (expandedRows.Any(r => r.Kind == DiffRowKind.Fold))
+                    throw new System.Exception("SMOKE FAIL: threshold 0 must not produce Fold rows");
+                if (expandedRows.Count <= foldedRows.Count)
+                    throw new System.Exception(
+                        $"SMOKE FAIL: expansion should yield more rows (folded={foldedRows.Count} expanded={expandedRows.Count})");
+                if (expandedRows.Any(r => r.FileIndex != 0))
+                    throw new System.Exception("SMOKE FAIL: expanded rows lose FileIndex");
             }
 
             // 恢复进入冒烟前的语言（EditorApplication.Exit 会终止进程，但保持对称、

@@ -131,8 +131,42 @@ namespace KF.GitUI
                             () => { RefreshData(); onWorktreeMutated?.Invoke(); }, ShowError,
                             stagedView, currentFilePath));
                 }
+                // S1-6：Fold 行可点击展开（此前只设斜体灰样式却没挂事件，而文案写着 click to expand）
+                if (row.Kind == DiffRowKind.Fold)
+                {
+                    var foldFileIndex = row.FileIndex;
+                    el.RegisterCallback<ClickEvent>(_ => ExpandFold(foldFileIndex));
+                }
                 scrollView.Add(el);
             }
+        }
+
+        /// <summary>
+        /// 展开被折叠的文件：以「不折叠」阈值重建该文件的行并替换当前显示（S1-6）。
+        /// 数据来源是窗口已持有的 diffOutput，无需改动 Open 签名或调用方。
+        /// </summary>
+        private void ExpandFold(int fileIndex)
+        {
+            if (string.IsNullOrEmpty(diffOutput) || fileIndex < 0) return;
+            List<DiffFile> files;
+            try { files = UnifiedDiffParser.Parse(diffOutput); }
+            catch (Exception ex) { ShowError(ex.Message); return; }
+            if (files == null || fileIndex >= files.Count) return;
+
+            var rebuilt = new List<DiffRow>();
+            DiffRows.BuildFile(files[fileIndex], rebuilt, 0, fileIndex); // 0 = 不折叠
+            if (rebuilt.Count == 0) return;
+
+            // 用重建行替换 rows 中该文件的行区间（FileHeader 到下一个 FileHeader 之前）
+            var start = rows.FindIndex(r => r.FileIndex == fileIndex && r.Kind == DiffRowKind.FileHeader);
+            if (start < 0) start = rows.FindIndex(r => r.FileIndex == fileIndex);
+            if (start < 0) return;
+            var end = start + 1;
+            while (end < rows.Count && rows[end].FileIndex == fileIndex) end++;
+            // 另一文件的 FileHeader 会带新的 FileIndex，故区间正确；但同文件 Fold 行也是该 FileIndex
+            rows.RemoveRange(start, end - start);
+            rows.InsertRange(start, rebuilt);
+            RebuildRows();
         }
 
         private void RefreshData()
