@@ -185,7 +185,7 @@
 | P0-a | GraphTable 无虚拟化 | `Editor/GraphTable.cs:114,119-153,247-310`；`Editor/GraphEngine/RowPrinter.cs:91-143` | n=200 ⇒ ~202 VisualElement + 200 Label + R refs chip，4400px 内容高；每次重绘 ~400-800 个 Painter2D 图元；`Select(row)` = O(200) 样式写入 + 全表重绘 | **P0** |
 | P0-b | BlameWindow IMGUI 无虚拟化 | `Editor/BlameWindow.cs:47-65` | 千行文件 = 每帧 4000 个 `GUILayout` 控件；无 loading 态（首帧空白） | **P0** |
 | P0-c | `arrowHits` 只在 `SetData` 清空 | `Editor/GraphTable.cs:109` vs `:261` | 重绘累积无上限 ⇒ 内存单调增长 + 命中判定退化 | **P0（新发现 bug）** |
-| P1-a | `GetFingerprint()` 在主线程 | `Editor/GitWindow.cs:2311`（t3 P2） | 递归 `Directory.GetFiles` + 逐文件 `FileInfo`；1000+ refs 时主线程 STW | P1 |
+| P1-a | ~~`GetFingerprint()` 在主线程~~ **已基本解决（2026-10-12 复核修正）** | 高频路径已在后台：`Editor/GitWindow.cs:2621`（`Task.Run`）→ `:2626`；`fix(poll)` 改造时已搬走，注释明写"绝不阻塞主线程"。仅剩 `Editor/GitWindow.cs:2513` 一次性初始化在主线程 | 该次为打开窗口时一次（收 refs 元数据），阻塞量级为毫秒；且它必须先完成以建立 `lastFingerprint` 基准，提前延后反而破坏首轮刷新 | 已解决 |
 | P1-b | DiffViewer 全量建行无虚拟化 | `Editor/Diff/DiffViewer.cs:96-112` | 万行 diff ⇒ 4 万 VisualElement | P1 |
 | P1-c | BranchesPanel `Rebuild()` 全量 Clear+重建 | `Editor/BranchesPanel.cs:114` | 选中一行即重建全部行（含回调重挂） | P1 |
 | P1-d | `IsRendered()` 语义不完整 | `Editor/GitWindow.cs:2238-2246`（注释自认） | 遮挡/最小化仍每 1.5s 跑 git | P1 |
@@ -370,7 +370,7 @@
 | S2-6 并排 / 统一切换 + 同步滚动 | D2/D10 | 中 | M（3-4） | S2-3；2022.3 `TwoPaneSplitView` 可拼 |
 | S2-7 Merge3 逐冲突块 Accept + 可编辑结果 + Apply Changes | M4/M5/M12/M13 | 中 | L（6-8） | S1-3（Base 列）；需解析 conflict marker 段 |
 | S2-8 BranchesPanel 异步化 + 增量重建 | F1/P1-c | 高 | S-M（1-2） | 无 |
-| S2-9 `GetFingerprint` 移出主线程 | P1-a | 高 | S（1） | 无 |
+| S2-9 `GetFingerprint` 移出主线程 | P1-a | — | **已完成（2026-10-12 复核修正）** | — 高频轮询路径已在 `Task.Run` 内（GitWindow.cs:2621/2626），`fix(poll)` 改造时已搬走；剩余一次性初始化阻塞毫秒级且承担首轮基准职责，不宜延后 |
 | S2-10 Commit 页 Author / Author-Date 覆盖 | C7/C8 | 高 | S（1） | `GitCommitTaskEx` 加参数 |
 | S2-11 Commit 页五分区（+Conflicts/Untracked/Ignored） | C2/C3 | 中 | M（3-4） | `git status --ignored`（`GitStatusTask.cs:19`） |
 | S2-12 Blame 点击跳提交 + 对指定 revision blame | B5/B8 | 中 | S-M（1-2） | 需 GraphTable "选中指定 commit" API（S0-1 后自然具备） |

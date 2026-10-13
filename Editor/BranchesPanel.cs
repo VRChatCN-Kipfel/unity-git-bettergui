@@ -112,6 +112,7 @@ namespace KF.GitUI
         private void Rebuild()
         {
             scroll.Clear();
+            selectedRowElement = null; // 行元素已全部销毁，悬空引用会被后续 SetSelected 误用
             if (session == null) return;
 
             var filtered = ApplyFilter(allRefs, filterField.value);
@@ -183,13 +184,43 @@ namespace KF.GitUI
         private static readonly Color HoverBg = new Color(0.35f, 0.55f, 0.85f, 0.30f);
 
         private string selectedName = string.Empty;
+        private VisualElement selectedRowElement; // 增量选中：当前选中行元素（S2-8，P1-c）
 
         /// <summary>单击选中（深蓝）；取消选中传 null。</summary>
         private void SetSelected(string name)
         {
             if (selectedName == name) return;
+            var previous = selectedName;
             selectedName = name ?? string.Empty;
-            Rebuild();
+            // 增量刷新（S2-8，P1-c）：原实现直接 Rebuild() 全量 Clear+重建，
+            // 点一行就重建全部分支行（含 MouseEnter/Leave 回调重挂）。
+            // 行样式本就由 ApplyRowStyle(row, ref, hover) 单行计算，故只需改旧/新两行。
+            if (selectedRowElement != null)
+            {
+                var prevRef = FindRefByName(previous);
+                if (prevRef != null) ApplyRowStyle(selectedRowElement, prevRef, false);
+            }
+            if (!string.IsNullOrEmpty(selectedName))
+            {
+                var newRow = FindRowByName(selectedName);
+                var newRef = FindRefByName(selectedName);
+                if (newRow != null && newRef != null) ApplyRowStyle(newRow, newRef, false);
+                selectedRowElement = newRow;
+            }
+            else selectedRowElement = null;
+        }
+
+        private GitSession.GitRefInfo FindRefByName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return null;
+            return allRefs.FirstOrDefault(r => r.DisplayName == name);
+        }
+
+        private VisualElement FindRowByName(string name)
+        {
+            if (string.IsNullOrEmpty(name)) return null;
+            return scroll.Query<VisualElement>().ToList()
+                .FirstOrDefault(el => el.userData is GitSession.GitRefInfo rf && rf.DisplayName == name);
         }
 
         private VisualElement RenderRow(GitSession.GitRefInfo r)
@@ -208,6 +239,8 @@ namespace KF.GitUI
             label.style.textOverflow = TextOverflow.Ellipsis;
             label.tooltip = r.Upstream ?? r.DisplayName;
             row.Add(label);
+            // 供 SetSelected 增量定位（S2-8）：行元素 -> ref 的映射
+            row.userData = r;
 
             // 单击 = 选中（深蓝）；双击 = 签出（JetBrains 交互惯例）
             row.RegisterCallback<ClickEvent>(ev =>
@@ -403,14 +436,27 @@ namespace KF.GitUI
             return null;
         }
 
+        /// <summary>
+        /// 执行分支操作（S2-8）：后台线程跑 op，完成/失败都回主线程再触发回调。
+        /// 原实现直接 op() 同步执行，Push/Fetch/Merge/Rebase 等网络操作会冻结编辑器 UI
+        /// （慢远程下可达数秒）。做法与 GitWindow 的后台轮询一致
+        /// （Task.Run + SynchronizationContext.Post），不引入新范式。
+        /// </summary>
         private static void RunOp(GitSession session, Action op, Action onChanged, Action<string> onError)
         {
-            try
+            var ctx = System.Threading.SynchronizationContext.Current;
+            System.Threading.Tasks.Task.Run(() =>
             {
-                op();
-                onChanged?.Invoke();
-            }
-            catch (Exception ex) { onError?.Invoke(ex.Message); }
+                try
+                {
+                    op();
+                    ctx?.Post(_ => onChanged?.Invoke(), null);
+                }
+                catch (Exception ex)
+                {
+                    ctx?.Post(_ => onError?.Invoke(ex.Message), null);
+                }
+            });
         }
 
         private static void DoCheckout(GitSession session, GitSession.GitRefInfo target, Action onChanged, Action<string> onError)
