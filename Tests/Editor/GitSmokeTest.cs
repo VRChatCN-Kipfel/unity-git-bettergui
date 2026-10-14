@@ -2647,26 +2647,16 @@ namespace KF.GitUI.Tests
             //      （其作用域与生命周期都不同，借用来写夹具会让两者互相牵动）。
             {
                 using (var caRoot = GitSession.Open(Environment.CurrentDirectory))
+                using (var caf = RepoFixture.Create(
+                    System.IO.Path.Combine(
+                        System.IO.Path.GetDirectoryName(caRoot.ProjectPath), "e2e-commit-all-repo"),
+                    caRoot.Platform.Environment.GitExecutablePath))
                 {
-                    var caDir = System.IO.Path.Combine(
-                        System.IO.Path.GetDirectoryName(caRoot.ProjectPath), "e2e-commit-all-repo");
-                    DeleteDir(caDir);
-                    System.IO.Directory.CreateDirectory(caDir);
-                    var caExe = caRoot.Platform.Environment.GitExecutablePath;
-                    RunCli(caExe, "init -b main", caDir, out var caErr, out var _);
-                    RunCli(caExe, "config user.name smoke", caDir, out caErr, out var _);
-                    RunCli(caExe, "config user.email smoke@local", caDir, out caErr, out var _);
-                    RunCli(caExe, "config commit.gpgsign false", caDir, out caErr, out var _);
-                    System.IO.File.WriteAllText(System.IO.Path.Combine(caDir, "tracked.txt"), "v1\n");
-                    using (var ca = GitSession.Open(caDir))
-                    {
-                        ca.Stage(new[] { "tracked.txt" });
-                        ca.Commit("seed", null, false, false, false);
-                    }
+                    caf.WriteAndCommit("tracked.txt", "v1\n", "seed");
                     // 改一个已跟踪文件 + 新增一个未跟踪文件
-                    System.IO.File.WriteAllText(System.IO.Path.Combine(caDir, "tracked.txt"), "v2\n");
-                    System.IO.File.WriteAllText(System.IO.Path.Combine(caDir, "newfile.txt"), "untracked\n");
-                    using (var ca = GitSession.Open(caDir))
+                    caf.WriteFile("tracked.txt", "v2\n");
+                    caf.WriteFile("newfile.txt", "untracked\n");
+                    using (var ca = GitSession.Open(caf.Dir))
                     {
                         ca.StageTracked();   // ← C10 的动作
                         var st = ca.LoadStatus();
@@ -2690,7 +2680,7 @@ namespace KF.GitUI.Tests
                         if (hist.Count == 0 || hist[0].Summary != "commit all")
                             throw new System.Exception("SMOKE FAIL: commit all did not land");
                     }
-                    DeleteDir(caDir);
+                    // 清理由 RepoFixture 的 Dispose 负责（using 作用域结束即删仓）
                 }
             }
 

@@ -17,8 +17,8 @@ namespace KF.GitUI.Tests
         /// <summary>git 可执行路径（宿主工程环境）。</summary>
         protected string GitExe { get; private set; }
 
-        /// <summary>建仓（幂等：已存在则先清）。</summary>
-        protected void Create(string dir, string gitExe)
+        /// <summary>初始化仓路径与 git 可执行路径（幂等：由子类 Create 调）。</summary>
+        protected void Init(string dir, string gitExe)
         {
             Dir = dir;
             GitExe = gitExe;

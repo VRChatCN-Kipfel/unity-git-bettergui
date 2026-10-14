@@ -15,7 +15,7 @@ namespace KF.GitUI.Tests
         public static PagingFixture Create(string dir, string gitExe, int count)
         {
             var f = new PagingFixture();
-            f.Create(dir, gitExe);
+            f.Init(dir, gitExe);
             f.InitMain();
             for (var i = 1; i <= count; i++)
             {
