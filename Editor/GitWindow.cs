@@ -347,6 +347,75 @@ namespace KF.GitUI
                 if (secFile.data.OpsPath != "featY.txt" || secFile.data.Path != "Changes to parent 810e7c4/featY.txt")
                     throw new System.Exception("SMOKE FAIL: section OpsPath");
 
+                // 40w) P2-e 目录分组（BuildSectioned 深路径）：原 Emit 每层全表扫
+                //      dirSet 找子目录（O(n²)），已改为预建索引。此处锁「结构不变」——
+                //      深路径树必须完整、层级正确、目录 IsStaged 聚合正确。
+                {
+                    var deep = new List<ChangeItem>
+                    {
+                        new ChangeItem { Path = "Assets/Scripts/A/one.cs", IsStaged = false },
+                        new ChangeItem { Path = "Assets/Scripts/A/two.cs", IsStaged = true },
+                        new ChangeItem { Path = "Assets/Scripts/B/three.cs", IsStaged = false },
+                        new ChangeItem { Path = "Assets/Readme.md", IsStaged = true },
+                        new ChangeItem { Path = "ProjectSettings/x.asset", IsStaged = true },
+                    };
+                    var roots = ChangesTree.BuildSectioned(
+                        new List<(string, List<ChangeItem>)> { ("hdr", deep) });
+                    if (roots.Count != 1)
+                        throw new System.Exception($"SMOKE FAIL: deep group roots={roots.Count}");
+                    var top = roots[0].children;
+                    // 顶层两个目录：Assets 与 ProjectSettings（字典序）
+                    if (top.Count() != 2
+                        || top.ElementAt(0).data.Path != "hdr/Assets"
+                        || top.ElementAt(1).data.Path != "hdr/ProjectSettings")
+                        throw new System.Exception($"SMOKE FAIL: top dirs: {string.Join(",", top.Select(c => c.data.Path))}");
+                    if (!top.ElementAt(0).data.IsDirectory || !top.ElementAt(1).data.IsDirectory)
+                        throw new System.Exception("SMOKE FAIL: top nodes must be directories");
+                    // Assets 的 IsStaged = 任一子项未暂存即为 false（含深层）
+                    if (top.ElementAt(0).data.IsStaged)
+                        throw new System.Exception("SMOKE FAIL: Assets dir should be unstaged (has unstaged child)");
+                    if (!top.ElementAt(1).data.IsStaged)
+                        throw new System.Exception("SMOKE FAIL: ProjectSettings dir should be staged");
+                    // Assets 下的两个子目录（目录优先于文件，见 Emit 的顺序）
+                    var assetsKids = top.ElementAt(0).children;
+                    if (assetsKids.Count() != 2
+                        || assetsKids.ElementAt(0).data.Path != "hdr/Assets/Scripts"
+                        || assetsKids.ElementAt(1).data.Path != "hdr/Assets/Readme.md")
+                        throw new System.Exception(
+                            $"SMOKE FAIL: Assets children: {string.Join(",", assetsKids.Select(c => c.data.Path))}");
+                    // 三层深：Scripts/A 与 Scripts/B
+                    var scriptsKids = assetsKids.ElementAt(0).children;
+                    if (scriptsKids.Count() != 2
+                        || scriptsKids.ElementAt(0).data.Path != "hdr/Assets/Scripts/A"
+                        || scriptsKids.ElementAt(1).data.Path != "hdr/Assets/Scripts/B")
+                        throw new System.Exception(
+                            $"SMOKE FAIL: Scripts children: {string.Join(",", scriptsKids.Select(c => c.data.Path))}");
+                    // 叶子文件挂在 A 下（2 个）
+                    var aKids = scriptsKids.ElementAt(0).children;
+                    if (aKids.Count() != 2)
+                        throw new System.Exception($"SMOKE FAIL: A children={aKids.Count()} expect 2");
+                    if (aKids.Any(c => c.data.IsDirectory))
+                        throw new System.Exception("SMOKE FAIL: A children must all be files");
+                    // 枚举全树路径并与期望集合比对（比"猜总数"强：既防丢节点也防多节点）
+                    var expectedPaths = new[]
+                    {
+                        "hdr", "hdr/Assets", "hdr/ProjectSettings",
+                        "hdr/Assets/Scripts", "hdr/Assets/Readme.md",
+                        "hdr/Assets/Scripts/A", "hdr/Assets/Scripts/B",
+                        "hdr/Assets/Scripts/A/one.cs", "hdr/Assets/Scripts/A/two.cs",
+                        "hdr/Assets/Scripts/B/three.cs",
+                        "hdr/ProjectSettings/x.asset",
+                    };
+                    var actualPaths = new List<string>();
+                    CollectPaths(roots, actualPaths);
+                    if (!expectedPaths.OrderBy(x => x, StringComparer.Ordinal)
+                            .SequenceEqual(actualPaths.OrderBy(x => x, StringComparer.Ordinal)))
+                        throw new System.Exception(
+                            "SMOKE FAIL: deep tree paths mismatch\n  expect: "
+                            + string.Join(", ", expectedPaths.OrderBy(x => x, StringComparer.Ordinal))
+                            + "\n  actual: " + string.Join(", ", actualPaths.OrderBy(x => x, StringComparer.Ordinal)));
+                }
+
                 // 11) 右键动作过滤（JetBrains 动作动态过滤语义：Hidden 剔除、Disabled 保留、分隔线识别）
                 var menuActions = new List<IGitContextAction>
                 {
@@ -2526,6 +2595,19 @@ namespace KF.GitUI
             var index = new Dictionary<string, int>();
             for (var i = 0; i < log.Count; i++) index[log[i].CommitID] = i;
             return index;
+        }
+
+        /// <summary>冒烟辅助：递归收集树节点路径（40w 用；含根）。</summary>
+        private static void CollectPaths(
+            System.Collections.Generic.IEnumerable<UnityEngine.UIElements.TreeViewItemData<ChangeItem>> nodes,
+            List<string> into)
+        {
+            if (nodes == null) return;
+            foreach (var n in nodes)
+            {
+                into.Add(n.data.Path);
+                CollectPaths(n.children, into);
+            }
         }
 
         private void OnEnable()

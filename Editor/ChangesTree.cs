@@ -228,14 +228,29 @@ namespace KF.GitUI
             }
 
             var stagedCache = new Dictionary<string, bool>(StringComparer.Ordinal);
+            // 子目录索引（P2-e）：原实现每层递归都 dirSet.Where(ParentDir==dir) 全表扫，
+            // 深路径（Unity 工程常见）下是 O(n²)。这里一次 O(n) 归组，之后 O(1) 取子目录。
+            // 跳过空串目录：与原实现的 !string.IsNullOrEmpty(d) 过滤保持同一语义
+            // （空串是 virtualRoot 自身，不是它的子目录）。
+            var childrenByDir = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            foreach (var d in dirSet)
+            {
+                if (string.IsNullOrEmpty(d)) continue;
+                var parent = ParentDir(d);
+                if (!childrenByDir.TryGetValue(parent, out var list))
+                    childrenByDir[parent] = list = new List<string>();
+                list.Add(d);
+            }
+
             bool DirStaged(string dir)
             {
                 if (stagedCache.TryGetValue(dir, out var v)) return v;
                 if (filesByDir.TryGetValue(dir, out var direct))
                     foreach (var f in direct)
                         if (!f.IsStaged) { stagedCache[dir] = false; return false; }
-                foreach (var sub in dirSet.Where(d => !string.IsNullOrEmpty(d) && ParentDir(d) == dir))
-                    if (!DirStaged(sub)) { stagedCache[dir] = false; return false; }
+                if (childrenByDir.TryGetValue(dir, out var subs))
+                    foreach (var sub in subs)
+                        if (!DirStaged(sub)) { stagedCache[dir] = false; return false; }
                 stagedCache[dir] = true;
                 return true;
             }
@@ -243,17 +258,17 @@ namespace KF.GitUI
             List<TreeViewItemData<ChangeItem>> Emit(string dir)
             {
                 var children = new List<TreeViewItemData<ChangeItem>>();
-                foreach (var sub in dirSet.Where(d => !string.IsNullOrEmpty(d) && ParentDir(d) == dir)
-                             .OrderBy(d => d, StringComparer.Ordinal))
-                {
-                    var dirItem = new ChangeItem
+                if (childrenByDir.TryGetValue(dir, out var subdirs))
+                    foreach (var sub in subdirs.OrderBy(d => d, StringComparer.Ordinal))
                     {
-                        Path = sub,
-                        IsDirectory = true,
-                        IsStaged = DirStaged(sub),
-                    };
-                    children.Add(new TreeViewItemData<ChangeItem>(id.Value++, dirItem, Emit(sub)));
-                }
+                        var dirItem = new ChangeItem
+                        {
+                            Path = sub,
+                            IsDirectory = true,
+                            IsStaged = DirStaged(sub),
+                        };
+                        children.Add(new TreeViewItemData<ChangeItem>(id.Value++, dirItem, Emit(sub)));
+                    }
                 if (filesByDir.TryGetValue(dir, out var directFiles))
                     foreach (var f in directFiles.OrderBy(f => f.Path, StringComparer.Ordinal))
                         children.Add(new TreeViewItemData<ChangeItem>(id.Value++, f, null));
