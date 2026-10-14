@@ -98,82 +98,61 @@ namespace KF.GitUI.Tests
                     }
                     DeleteDir(pgDir);
 
-                    // 40z) S3-4 containing branches（git branch --contains 端到端）：
                     //      只有含该提交的分支才列出；不包含的不得出现（假阳性会让用户
                     //      误以为某分支有这个改动）。
                     {
                         var cbDir = System.IO.Path.Combine(
                             System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-containing-repo");
-                        DeleteDir(cbDir);
-                        System.IO.Directory.CreateDirectory(cbDir);
-                        var cbExe = s.Platform.Environment.GitExecutablePath;
-                        RunCli(cbExe, "init -q -b main", cbDir, out var cbErr, out var _);
-                        RunCli(cbExe, "config user.name smoke", cbDir, out cbErr, out var _);
-                        RunCli(cbExe, "config user.email smoke@local", cbDir, out cbErr, out var _);
-                        RunCli(cbExe, "config commit.gpgsign false", cbDir, out cbErr, out var _);
-                        System.IO.File.WriteAllText(System.IO.Path.Combine(cbDir, "a.txt"), "v1\n");
-                        RunCli(cbExe, "add -A", cbDir, out cbErr, out var _);
-                        RunCli(cbExe, "commit -q -m base", cbDir, out cbErr, out var _);
-                        // 从 base 拉出 side 分支并提交 → 该提交只在 side 上，main 不含
-                        RunCli(cbExe, "checkout -q -b side", cbDir, out cbErr, out var _);
-                        System.IO.File.WriteAllText(System.IO.Path.Combine(cbDir, "b.txt"), "only-side\n");
-                        RunCli(cbExe, "add -A", cbDir, out cbErr, out var _);
-                        RunCli(cbExe, "commit -q -m side-only", cbDir, out cbErr, out var _);
-                        var sideSha = (RunCliOut(cbExe, "rev-parse HEAD", cbDir) ?? string.Empty).Trim();
-                        if (string.IsNullOrEmpty(sideSha))
-                            throw new System.Exception("SMOKE FAIL: containing fixture sha empty");
-                        RunCli(cbExe, "checkout -q main", cbDir, out cbErr, out var _);
-                        System.IO.File.WriteAllText(System.IO.Path.Combine(cbDir, "c.txt"), "only-main\n");
-                        RunCli(cbExe, "add -A", cbDir, out cbErr, out var _);
-                        RunCli(cbExe, "commit -q -m main-only", cbDir, out cbErr, out var _);
-
-                        using (var cb = GitSession.Open(cbDir))
+                        using (var cf = BranchTopologyFixture.Create(
+                            cbDir, s.Platform.Environment.GitExecutablePath))
                         {
-                            var withSide = cb.BranchesContaining(sideSha);
-                            if (!withSide.Contains("side"))
-                                throw new System.Exception(
-                                    $"SMOKE FAIL: side branch must contain its own commit, got [{string.Join(",", withSide)}]");
-                            if (withSide.Contains("main"))
-                                throw new System.Exception(
-                                    $"SMOKE FAIL: main must NOT contain side-only commit, got [{string.Join(",", withSide)}]");
-                            // main 的最新提交：side 不应包含它
-                            var mainSha = (RunCliOut(cbExe, "rev-parse main", cbDir) ?? string.Empty).Trim();
-                            var withMain = cb.BranchesContaining(mainSha);
-                            if (!withMain.Contains("main"))
-                                throw new System.Exception("SMOKE FAIL: main must contain its own head");
-                            if (withMain.Contains("side"))
-                                throw new System.Exception(
-                                    $"SMOKE FAIL: side must not contain main-only commit, got [{string.Join(",", withMain)}]");
-                            // base 提交：两个分支都包含
-                            var baseSha = (RunCliOut(cbExe, "rev-parse main~1", cbDir) ?? string.Empty).Trim();
-                            var withBase = cb.BranchesContaining(baseSha);
-                            if (!withBase.Contains("main") || !withBase.Contains("side"))
-                                throw new System.Exception(
-                                    $"SMOKE FAIL: base commit should be on both branches, got [{string.Join(",", withBase)}]");
-                            // B6 数据层：git show <sha>:<path> 取该提交下的文件内容
-                            var contentAtSide = cb.ShowFileAtCommit(sideSha, "b.txt");
-                            if (contentAtSide == null || !contentAtSide.Contains("only-side"))
-                                throw new System.Exception(
-                                    $"SMOKE FAIL: ShowFileAtCommit(side, b.txt) = {contentAtSide}");
-                            // side 是从 base 拉的 → a.txt 在 side 也存在（内容仍是 v1）
-                            var aAtSide = cb.ShowFileAtCommit(sideSha, "a.txt");
-                            if (aAtSide == null || !aAtSide.Contains("v1"))
-                                throw new System.Exception(
-                                    $"SMOKE FAIL: a.txt should still be v1 on side, got {aAtSide}");
-                            // 真正不存在的路径必须抛（调用方据此提示"此提交无此文件"）
-                            var threwMissing = false;
-                            try { cb.ShowFileAtCommit(sideSha, "no-such-file.txt"); }
-                            catch (InvalidOperationException) { threwMissing = true; }
-                            if (!threwMissing)
-                                throw new System.Exception(
-                                    "SMOKE FAIL: ShowFileAtCommit for a nonexistent path must throw");
-                            // a.txt 在 base 提交同样存在
-                            var contentAtBase = cb.ShowFileAtCommit(baseSha, "a.txt");
-                            if (contentAtBase == null || !contentAtBase.Contains("v1"))
-                                throw new System.Exception("SMOKE FAIL: ShowFileAtCommit(base, a.txt) should be v1");
+                            var sideSha = cf.SideSha;
+                            using (var cb = GitSession.Open(cf.Dir))
+                            {
+                                var withSide = cb.BranchesContaining(sideSha);
+                                if (!withSide.Contains("side"))
+                                    throw new System.Exception(
+                                        $"SMOKE FAIL: side branch must contain its own commit, got [{string.Join(",", withSide)}]");
+                                if (withSide.Contains("main"))
+                                    throw new System.Exception(
+                                        $"SMOKE FAIL: main must NOT contain side-only commit, got [{string.Join(",", withSide)}]");
+                                // main 的最新提交：side 不应包含它
+                                var withMain = cb.BranchesContaining(cf.MainSha);
+                                if (!withMain.Contains("main"))
+                                    throw new System.Exception("SMOKE FAIL: main must contain its own head");
+                                if (withMain.Contains("side"))
+                                    throw new System.Exception(
+                                        $"SMOKE FAIL: side must not contain main-only commit, got [{string.Join(",", withMain)}]");
+                                // base 提交：两个分支都包含
+                                var withBase = cb.BranchesContaining(cf.BaseSha);
+                                if (!withBase.Contains("main") || !withBase.Contains("side"))
+                                    throw new System.Exception(
+                                        $"SMOKE FAIL: base commit should be on both branches, got [{string.Join(",", withBase)}]");
+                                // B6 数据层：git show <sha>:<path> 取该提交下的文件内容
+                                var contentAtSide = cb.ShowFileAtCommit(sideSha, "b.txt");
+                                if (contentAtSide == null || !contentAtSide.Contains("only-side"))
+                                    throw new System.Exception(
+                                        $"SMOKE FAIL: ShowFileAtCommit(side, b.txt) = {contentAtSide}");
+                                // side 是从 base 拉的 → a.txt 在 side 也存在（内容仍是 v1）
+                                var aAtSide = cb.ShowFileAtCommit(sideSha, "a.txt");
+                                if (aAtSide == null || !aAtSide.Contains("v1"))
+                                    throw new System.Exception(
+                                        $"SMOKE FAIL: a.txt should still be v1 on side, got {aAtSide}");
+                                // 真正不存在的路径必须抛（调用方据此提示"此提交无此文件"）
+                                var threwMissing = false;
+                                try { cb.ShowFileAtCommit(sideSha, "no-such-file.txt"); }
+                                catch (InvalidOperationException) { threwMissing = true; }
+                                if (!threwMissing)
+                                    throw new System.Exception(
+                                        "SMOKE FAIL: ShowFileAtCommit for a nonexistent path must throw");
+                                // a.txt 在 base 提交同样存在
+                                var contentAtBase = cb.ShowFileAtCommit(cf.BaseSha, "a.txt");
+                                if (contentAtBase == null || !contentAtBase.Contains("v1"))
+                                    throw new System.Exception("SMOKE FAIL: ShowFileAtCommit(base, a.txt) should be v1");
+                            }
                         }
-                        DeleteDir(cbDir);
                     }
+
 
                     // 40v) P2-a 零分配邻接查询：ParentCount/ParentAt/ChildCount 必须与
                     //      GetParentNodes/GetChildNodes 逐一对齐（否则图结构会被悄悄改错）。
@@ -2481,50 +2460,46 @@ namespace KF.GitUI.Tests
                 //      同一处改动：U3 因上下文相接会并成 1 个 hunk；U0 无上下文 → 2 个独立 hunk，
                 //      于是相邻的两处改动可分别暂存/撤销。此前 RunDiffUnified0Public 零调用方。
                 var dualDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-dual-diff-repo");
-                DeleteDir(dualDir);
-                System.IO.Directory.CreateDirectory(dualDir);
-                var gdu = s.Platform.Environment.GitExecutablePath;
-                RunCli(gdu, "init -b main", dualDir, out var duErr, out var _);
-                RunCli(gdu, "config user.name smoke", dualDir, out duErr, out var _);
-                RunCli(gdu, "config user.email smoke@local", dualDir, out duErr, out var _);
-                RunCli(gdu, "config commit.gpgsign false", dualDir, out duErr, out var _);
-                RunCli(gdu, "config core.autocrlf false", dualDir, out duErr, out var _);
-                // seed：20 行；改第 4 行与第 7 行（相隔 2 行 < U3 上下文半径 3×2，
-                // 故 U3 的上下文相交会并成 1 个 hunk；U0 无上下文仍各自独立 → 2 个 hunk。
-                // 这正是双路的价值：相邻小改动可分别暂存/撤销）
-                var seed = new System.Collections.Generic.List<string>();
-                for (var i = 1; i <= 20; i++) seed.Add("line " + i);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(dualDir, "f.txt"), string.Join("\n", seed) + "\n");
-                RunCli(gdu, "add f.txt", dualDir, out duErr, out var _);
-                RunCli(gdu, "commit -q -m seed", dualDir, out duErr, out var _);
-                seed[3] = "line 4 EDITED";
-                seed[6] = "line 7 EDITED";
-                System.IO.File.WriteAllText(System.IO.Path.Combine(dualDir, "f.txt"), string.Join("\n", seed) + "\n");
-                using (var sdu = GitSession.Open(dualDir))
+                using (var duf = RepoFixture.Create(dualDir, s.Platform.Environment.GitExecutablePath))
                 {
-                    // U3（显示路）用 task 直接取，U0（操作路）用本次新增的 session API
-                    var u3Task = GitDiffTask.Raw(sdu.Platform,
-                        "HEAD -- " + GitDiffTask.JoinPaths(new[] { "f.txt" })).Configure(sdu.Platform.ProcessManager);
-                    var u3 = u3Task.RunSynchronously();
-                    var u0 = sdu.RunWorktreeDiffForPathUnified0("f.txt");
-                    if (string.IsNullOrEmpty(u3) || string.IsNullOrEmpty(u0))
-                        throw new System.Exception("SMOKE FAIL: dual diff empty");
-                    var hunksU3 = UnifiedDiffParser.Parse(u3)[0].Hunks.Count;
-                    var hunksU0 = UnifiedDiffParser.Parse(u0)[0].Hunks.Count;
-                    if (hunksU3 != 1)
-                        throw new System.Exception($"SMOKE FAIL: U3 should merge into 1 hunk, got {hunksU3}");
-                    if (hunksU0 != 2)
-                        throw new System.Exception($"SMOKE FAIL: U0 should split into 2 hunks, got {hunksU0}");
-                    // U3 的 hunk 可命中上下文（' ' 前缀行存在）；U0 的没有
-                    if (!GitPatchBuilder.HunkHasContext(u3, 0, 0))
-                        throw new System.Exception("SMOKE FAIL: U3 hunk should have context");
-                    if (GitPatchBuilder.HunkHasContext(u0, 0, 0))
-                        throw new System.Exception("SMOKE FAIL: U0 hunk should not have context");
-                    // U0 的每个 hunk 都必须真的可定位（含行内容）——否则切片会失败
-                    foreach (var h in UnifiedDiffParser.Parse(u0)[0].Hunks)
-                        if (h.Lines == null || h.Lines.Count == 0)
-                            throw new System.Exception("SMOKE FAIL: U0 hunk empty");
+                    duf.Require("config core.autocrlf false");
+                    // seed：20 行；改第 4 行与第 7 行（相隔 2 行 < U3 上下文半径 3×2，
+                    // 故 U3 的上下文相交会并成 1 个 hunk；U0 无上下文仍各自独立 → 2 个 hunk。
+                    // 这正是双路的价值：相邻小改动可分别暂存/撤销）
+                    var seed = new System.Collections.Generic.List<string>();
+                    for (var i = 1; i <= 20; i++) seed.Add("line " + i);
+                    duf.WriteAndCommit("f.txt", string.Join("\n", seed) + "\n", "seed");
+                    seed[3] = "line 4 EDITED";
+                    seed[6] = "line 7 EDITED";
+                    duf.WriteFile("f.txt", string.Join("\n", seed) + "\n");
+                    using (var sdu = GitSession.Open(duf.Dir))
+                    {
+                        // U3（显示路）用 task 直接取，U0（操作路）用本次新增的 session API
+                        var u3Task = GitDiffTask.Raw(sdu.Platform,
+                            "HEAD -- " + GitDiffTask.JoinPaths(new[] { "f.txt" })).Configure(sdu.Platform.ProcessManager);
+                        var u3 = u3Task.RunSynchronously();
+                        var u0 = sdu.RunWorktreeDiffForPathUnified0("f.txt");
+                        if (string.IsNullOrEmpty(u3) || string.IsNullOrEmpty(u0))
+                            throw new System.Exception("SMOKE FAIL: dual diff empty");
+                        var hunksU3 = UnifiedDiffParser.Parse(u3)[0].Hunks.Count;
+                        var hunksU0 = UnifiedDiffParser.Parse(u0)[0].Hunks.Count;
+                        if (hunksU3 != 1)
+                            throw new System.Exception($"SMOKE FAIL: U3 should merge into 1 hunk, got {hunksU3}");
+                        if (hunksU0 != 2)
+                            throw new System.Exception($"SMOKE FAIL: U0 should split into 2 hunks, got {hunksU0}");
+                        // U3 的 hunk 可命中上下文（' ' 前缀行存在）；U0 的没有
+                        if (!GitPatchBuilder.HunkHasContext(u3, 0, 0))
+                            throw new System.Exception("SMOKE FAIL: U3 hunk should have context");
+                        if (GitPatchBuilder.HunkHasContext(u0, 0, 0))
+                            throw new System.Exception("SMOKE FAIL: U0 hunk should not have context");
+                        // U0 的每个 hunk 都必须真的可定位（含行内容）——否则切片会失败
+                        foreach (var h in UnifiedDiffParser.Parse(u0)[0].Hunks)
+                            if (h.Lines == null || h.Lines.Count == 0)
+                                throw new System.Exception("SMOKE FAIL: U0 hunk empty");
+                    }
                 }
+                // 仓由 RepoFixture 的 Dispose 清理
+
                 // 40e) S2-10 Author 覆盖端到端：带 author 提交后，git log 的作者应等于所填值，
                 //      且不传 author 时回落到 git config（JetBrains GitCommitOptions.kt:91 语义）。
                 var authDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-author-repo");
