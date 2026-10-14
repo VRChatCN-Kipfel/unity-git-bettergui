@@ -1,6 +1,6 @@
 # S0-1 实施契约 · GraphTable → MultiColumnListView 虚拟化
 
-> 状态：**待仓库作者拍板**（2026-10-12）
+> 状态：**方案已由仓库作者拍板（2026-10-14），可开工**（本文档为协同会话的权威依据）
 > 依据：docs/M5-UI-GAP-ANALYSIS.md §2.1、docs/M5-S0-1-IMPLEMENTATION-CONSTRAINTS.md
 > 前置：S0-3（arrowHits 泄漏）已完成并提交；Unity 2022.3.22f1 的 MultiColumnListView API 已实测
 
@@ -18,33 +18,39 @@
 > 探针源码：`Editor/UIMultiColumnProbe.cs`（一次性，用完删除）。它纠正了本轮初版
 > `new MultiColumnListView(null)` 的错误写法（该签名不存在）。
 
-## 2. 方案选型（已在交叉校验中定案）
+## 2. 方案选型（仓库作者 2026-10-14 拍板：**固定宽度图谱列**）
 
-**采用「单列方案」**：图谱 + 消息合并为同一个 cell，Column 只作行容器。
+> 交叉校验阶段 captain 曾建议「单列合并 cell」（理由见下），但 2026-10-14 仓库作者
+> 经四选项拍板**选定 (a) 固定宽度图谱列**——作者裁定权优先，本契约按 (a) 执行。
 
-理由（M5-S0-1 §由此产生的实施约束）：
+**采用 (a)：图谱列固定宽度（= 全表 maxWidth）+ 消息列，两个 Column。**
 
-- JetBrains 用 `appendTextPadding(graphWidth)`（`GraphCommitCellRenderer.kt:238/242/345`）
-  实现**每行不同缩进**；而 `MultiColumnListView` 的 `Column` 是**整列统一宽度**，
-  做不到 per-row 缩进。
-- 若拆成「图谱列 + 消息列」两列，图谱列只能取全表 `maxWidth`，牺牲 per-cell 压缩
-  （所有行文本被最宽行推右）。
-- 合并为单 cell 后，cell 内部自带 `Row` = 图谱 `VisualElement` + `Label`，
-  天然保留 per-row 缩进能力，且 `fixedItemHeight` 统一行高天然对齐。
-- 与 JetBrains「同格」理念一致（`GraphTable.cs:9-11` 类注释）。
+- 图谱列 cell 内仍按**行内相对坐标**绘制该行的节点 + 在途边（每行只占自己的宽度，
+  不强行铺满列宽）；消息文本统一从图谱列右缘开始。
+- 已知代价（作者知情接受）：所有行消息被最宽行推右，牺牲 per-cell 压缩。
+- 收益：保留独立图谱列头（利于 S4-4 列模型的正统落地），结构比单列合并更直白。
+
+曾被推荐的 (b)（记录备查）：图谱与消息合并为同一 cell（cell 内嵌 `Row` =
+图谱 `VisualElement` + `Label`），`Column` 只作行容器。理由：JetBrains 用
+`appendTextPadding(graphWidth)`（`GraphCommitCellRenderer.kt:238/242/345`）
+实现**每行不同缩进**，而 `MultiColumnListView` 的 `Column` 是**整列统一宽度**，
+(b) 可保留 per-row 缩进并与 JetBrains「同格」理念一致。作者权衡后仍选 (a)。
 
 ## 3. 改造边界
 
 | 文件 | 改动 |
 |---|---|
 | `Editor/GraphTable.cs` | 保留为**数据/几何提供者**：`SetData(commits, printer, refs)` 原样保留；
-  新增 `BuildCell(int index)` 返回一个 cell `VisualElement`（图谱列 + 消息 Label）；
-  新增 `Select(int row)` 的 cell 级实现（只改旧/新两行，S0-3 已具备该能力）；
-  移除 `graphColumn`/`messageColumn`/`rowElements`/`messageLabels` 全量字段 |
-| `Editor/GitWindow.cs` | `BuildLogPage()` 改为创建 `MultiColumnListView`：
-  `makeItem` → 新建空 cell；`bindItem` → `graphTable.BuildCell(index)` 填入内容并绑定行号；
+  新增 `BuildGraphCell(int index)`（图谱列 cell：行内相对坐标绘制该行节点+在途边）与
+  `BuildMessageCell(int index)`（消息 cell）；
+  `Select(int row)` 的 cell 级实现（只改旧/新两行，S0-3 已具备该能力）；
+  **彻底移除**旧手写渲染路径：`graphColumn`/`messageColumn`/`rowElements`/`messageLabels`
+  全量字段与 `PaintGraph` 全表绘制（仓库作者 2026-10-14 拍板：不留回退开关，
+  出问题用 git revert 回退） |
+| `Editor/GitWindow.cs` | `BuildLogPage()` 改为创建 `MultiColumnListView`（两 Column：graph 固定宽 / message 弹性）：
+  `makeItem` → 新建空 cell；`bindItem` → `graphTable.BuildGraphCell/BuildMessageCell(index)` 填入；
   `selectedIndicesChanged` → `graphTable.Select(index)` + `ShowCommitDetail(row)`；
-  右键菜单挂到 cell 上（JetBrains 语义：弹出时先选中该行） |
+  右键菜单挂到行上（JetBrains 语义：弹出时先选中该行） |
 
 **不动**：`GraphEngine/`（PermanentLinearGraph / GraphLayout / EdgesInRow / RowPrinter）
 四个纯数据/算法文件零改动——这是 M5-S0-1 的核心结论（改造边界 = GraphTable + GitWindow）。
@@ -62,13 +68,15 @@
 3. **键盘导航**：`MultiColumnListView.selectedIndicesChanged` 天然支持 ↑↓，
    比原 `GraphTable` 全鼠标（`GraphTable.cs:77-89`）是净增益（对应矩阵 L21）。
 
-## 5. 验收标准（M5 矩阵 S0-1）
+## 5. 验收标准（M5 矩阵 S0-1 + 作者 2026-10-14 补充）
 
 1. `LoadHistory(2000)` 下常驻 VisualElement 与行数无关（≤ ~60）
 2. 选中/滚动不触发全表重绘（S0-3 已具备「只改旧/新两行」）
 3. `RowPrinter` 与引擎零改动
 4. `arrowHits` 按可见区间生成
 5. 冒烟测试 exit 0，且既有断言全部保持通过
+6. **视觉交互式验收**（作者 2026-10-14 拍板）：落库 + 冒烟全绿后，由仓库作者在
+   编辑器里人肉过一遍（M3 惯例）；batchmode 覆盖不到视觉渲染，发现问题即时修复
 
 ## 6. 我担心的风险（如实呈报）
 
@@ -82,11 +90,21 @@
 ## 7. 工作量与其他
 
 - 估计：L（8-13 人日），与矩阵一致
-- 提交：一个独立提交（`refactor(graph): GraphTable 迁移至 MultiColumnListView 行级虚拟化`）
-- 开关总则不适用：本项是性能地基改造，不涉及「先不显示/先简化」
+- 提交：按本项目既定惯例**分批普通提交**（如：改造主体 + 冒烟断言 + 旧路径删除各自成批），
+  不做一次性大提交；禁止 amend/改写历史
+- 探针文件 `UIMultiColumnProbe.cs` 已于 2026-10-12 用完删除，不涉及
+- 开关总则不适用于渲染路径本身（作者拍板不留回退开关，见 §3）；
+  S0-1 若带出任何「先不显示/先简化」的子项，仍按总则落开关 + 空态引导
 
-## 8. 待你拍板的点
+## 8. 拍板记录（2026-10-14，仓库作者经四选项拍板；取代 2026-10-12 旧版待办）
 
-1. **是否现在开工 S0-1**？还是先把 S0-2（BlameWindow 迁 UITK，M 级 3-4 人日、风险更低）做掉？
-2. **探针文件 `Editor/UIMultiColumnProbe.cs`** 是否随本次提交，还是删掉只留结论？
-3. **S0-3 提交正在等 GPG 弹窗**（`GpgWindowsHello` 已弹出），需要你按一下。
+| 决策点 | 结论 | 备注 |
+|---|---|---|
+| 图谱排布 | **(a) 固定宽度图谱列 + 消息列** | 否决了交叉校验建议的单列合并 cell；作者知情接受"消息被最宽行推右"的代价 |
+| 旧渲染路径 | **彻底删除**，不留 EditorPrefs 回退开关 | 出问题 git revert；与 S3-12 死代码清理精神一致 |
+| 开工时机 | **现在开工** | 剩余小项（S3-11、S3-4 containing branches、S2-11 Ignored 档）可随时插队 |
+| 视觉验收 | **落库 + 冒烟全绿后，作者人肉过一遍** | M3 惯例；发现问题即时修 |
+
+> 旧版 §8 的三项待办（S0-2 先后、探针去留、S0-3 等 GPG）均已成为既成事实，作废。
+> 技术细节（API 形状、bindItem 结构、cell 内部布局、冒烟断言设计）属实施者职责，
+> 无需再次拍板。

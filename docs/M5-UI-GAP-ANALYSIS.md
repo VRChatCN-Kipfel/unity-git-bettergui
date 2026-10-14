@@ -273,8 +273,11 @@
   两条路：(a) 图谱列固定宽度 = 全表 `maxWidth`（`GraphTable.cs:103` 已有全局宽度概念），
   牺牲 per-cell 压缩；(b) **图谱与消息合并为同一 cell**（cell 内嵌 `Row` =
   图谱 `VisualElement` + `Label`），`Column` 只作行容器。
-  **建议 (b)**：与 JetBrains"同格"理念一致（`GraphTable.cs:9-11` 类注释），
+  建议 (b)：与 JetBrains"同格"理念一致（`GraphTable.cs:9-11` 类注释），
   且 `fixedItemHeight` 统一行高天然满足对齐，还顺带保留 per-row 缩进能力。
+  **→ 2026-10-14 仓库作者拍板：采用 (a) 固定宽度图谱列**（否决建议 (b)，
+  知情接受"消息被最宽行推右"的代价；保留独立列头利于 S4-4）。
+ 详见 [M5-S0-1-CONTRACT.md](M5-S0-1-CONTRACT.md) §2/§8。
 
 - **数据层窗口化是并行的第二个 P0**：`WindowedVcsCommitsDataModel.kt:19-57` 是 JetBrains 对
   "只加载可见窗口数据"的又一实现（`requestData(commits)` 按 CommitId 窗口请求、
