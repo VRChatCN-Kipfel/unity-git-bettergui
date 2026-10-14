@@ -39,6 +39,26 @@ namespace KF.GitUI
             return result;
         }
 
+        /// <summary>父点数量（零分配；热点路径用，避免每次 new List）。</summary>
+        public int ParentCount(int nodeIndex)
+        {
+            var count = nodeToEdgeIndex[nodeIndex + 1] - nodeToEdgeIndex[nodeIndex];
+            if (simpleNodes[nodeIndex]) count++;
+            return count;
+        }
+
+        /// <summary>按序号取父点（零分配）。顺序与 <see cref="GetParentNodes"/> 一致：
+        /// 先长边、最后隐式父 i+1。</summary>
+        public int ParentAt(int nodeIndex, int ordinal)
+        {
+            var edgeCount = nodeToEdgeIndex[nodeIndex + 1] - nodeToEdgeIndex[nodeIndex];
+            if (ordinal < 0 || ordinal >= edgeCount + (simpleNodes[nodeIndex] ? 1 : 0))
+                throw new System.ArgumentOutOfRangeException(nameof(ordinal));
+            return ordinal < edgeCount
+                ? longEdges[nodeToEdgeIndex[nodeIndex] + ordinal]
+                : nodeIndex + 1;
+        }
+
         /// <summary>直接子节点（更新提交，index 更小；含隐式链子节点）。</summary>
         public List<int> GetChildNodes(int nodeIndex)
         {
@@ -48,12 +68,20 @@ namespace KF.GitUI
             return result;
         }
 
-        /// <summary>无子节点的提交 = 各分支线尖（head）。</summary>
+        /// <summary>子节点数量（零分配）。</summary>
+        public int ChildCount(int nodeIndex)
+        {
+            return nodeToChildIndex[nodeIndex + 1] - nodeToChildIndex[nodeIndex];
+        }
+
+        /// <summary>无子节点的提交 = 各分支线尖（head）。
+        /// 用 ChildCount 而非 GetChildNodes().Count：后者每节点白分配一个 List
+        /// （P2-a：200 节点时就是 200 次无谓分配）。</summary>
         public List<int> GetHeads()
         {
             var heads = new List<int>();
             for (var i = 0; i < NodesCount; i++)
-                if (GetChildNodes(i).Count == 0) heads.Add(i);
+                if (ChildCount(i) == 0) heads.Add(i);
             return heads;
         }
 

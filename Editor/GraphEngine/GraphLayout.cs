@@ -59,11 +59,16 @@ namespace KF.GitUI
                     var firstVisit = layoutIndex[node] == -1;
                     if (firstVisit) layoutIndex[node] = currentLane;
 
-                    // 第一个未分配泳道的父；无则死路（首访死路才 ++）
-                    var parents = graph.GetParentNodes(node);
+                    // 第一个未分配泳道的父；无则死路（首访死路才 ++）。
+                    // 用零分配的 ParentCount + 逐索引取父，避免每次循环 new List
+                    // （P2-a：DFS 每步都走这里，200 节点即数百次小 List 分配）。
                     var next = -1;
-                    foreach (var p in parents)
+                    var pcount = graph.ParentCount(node);
+                    for (var pi = 0; pi < pcount; pi++)
+                    {
+                        var p = graph.ParentAt(node, pi);
                         if (layoutIndex[p] == -1) { next = p; break; }
+                    }
 
                     if (next != -1)
                     {

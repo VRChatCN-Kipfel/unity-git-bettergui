@@ -159,6 +159,39 @@ namespace KF.GitUI
                             throw new System.Exception($"SMOKE FAIL: paged union={seen.Count} expect 260 (duplicates or gaps)");
                     }
                     DeleteDir(pgDir);
+
+                    // 40v) P2-a 零分配邻接查询：ParentCount/ParentAt/ChildCount 必须与
+                    //      GetParentNodes/GetChildNodes 逐一对齐（否则图结构会被悄悄改错）。
+                    {
+                        var g = PermanentLinearGraph.Build(log, BuildCommitIndexForProbe(log));
+                        for (var i = 0; i < g.NodesCount; i++)
+                        {
+                            var parents = g.GetParentNodes(i);
+                            if (g.ParentCount(i) != parents.Count)
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: ParentCount({i})={g.ParentCount(i)} != list count {parents.Count}");
+                            for (var k = 0; k < parents.Count; k++)
+                                if (g.ParentAt(i, k) != parents[k])
+                                    throw new System.Exception(
+                                        $"SMOKE FAIL: ParentAt({i},{k})={g.ParentAt(i, k)} != {parents[k]}");
+                            if (g.ChildCount(i) != g.GetChildNodes(i).Count)
+                                throw new System.Exception($"SMOKE FAIL: ChildCount({i}) mismatch");
+                        }
+                        // GetHeads 用 ChildCount 重写后，结果必须与旧实现等价
+                        // （旧实现逐节点 GetChildNodes().Count==0 判定）
+                        var headsNew = g.GetHeads();
+                        var headsOld = new List<int>();
+                        for (var i = 0; i < g.NodesCount; i++)
+                            if (g.GetChildNodes(i).Count == 0) headsOld.Add(i);
+                        if (!headsNew.SequenceEqual(headsOld))
+                            throw new System.Exception("SMOKE FAIL: GetHeads changed semantics");
+                        // 越界必须抛，而不是静默返回错误值
+                        var threw = false;
+                        try { g.ParentAt(0, g.ParentCount(0)); }
+                        catch (System.ArgumentOutOfRangeException) { threw = true; }
+                        if (!threw)
+                            throw new System.Exception("SMOKE FAIL: ParentAt out-of-range must throw");
+                    }
                 }
 
                 var commitIndex = new Dictionary<string, int>();
@@ -2485,6 +2518,14 @@ namespace KF.GitUI
             // 且若将来有人把 Exit 改成 return 也不泄漏状态）
             I18n.ApplyLanguage(smokeLangBefore);
             EditorApplication.Exit(0);
+        }
+
+        /// <summary>冒烟辅助：commitId → 行号索引（40v 用；与 BuildGraphPipeline 内建法一致）。</summary>
+        private static Dictionary<string, int> BuildCommitIndexForProbe(List<GitLogEntry> log)
+        {
+            var index = new Dictionary<string, int>();
+            for (var i = 0; i < log.Count; i++) index[log[i].CommitID] = i;
+            return index;
         }
 
         private void OnEnable()
