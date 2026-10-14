@@ -1721,62 +1721,47 @@ namespace KF.GitUI.Tests
                 // OpenPair 立即返回后开后台 diff 线程——批处理下无窗口可开，但入口不应同步抛异常
                 // （Verify：分支面板接线处 OpenPair 调用编译通过即接线正确，此处入口反射已保证签名）
 
-                // 29) rebase 非交互式 e2e：冲突 rebase → status 首行 "## HEAD (no branch)" + UU → abort 恢复
                 var rbDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-rebase-repo");
-                DeleteDir(rbDir);
-                System.IO.Directory.CreateDirectory(rbDir);
-                var gitExe3 = s.Platform.Environment.GitExecutablePath;
-                RunCli(gitExe3, "init -b main", rbDir, out var rErr, out var _);
-                RunCli(gitExe3, "config user.name smoke", rbDir, out rErr, out var _);
-                RunCli(gitExe3, "config user.email smoke@local", rbDir, out rErr, out var _);
-                RunCli(gitExe3, "config commit.gpgsign false", rbDir, out rErr, out var _);
-                RunCli(gitExe3, "config core.autocrlf false", rbDir, out rErr, out var _);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(rbDir, "f.txt"), "a\nb\nc\n");
-                RunCli(gitExe3, "add f.txt", rbDir, out rErr, out var _);
-                RunCli(gitExe3, "commit -m base", rbDir, out rErr, out var _);
-                // 从 main 分出 topic，两边改同一行 → rebase 冲突
-                RunCli(gitExe3, "checkout -b topic", rbDir, out rErr, out var _);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(rbDir, "f.txt"), "a\nTOPIC\nc\n");
-                RunCli(gitExe3, "commit -am topic-change", rbDir, out rErr, out var _);
-                RunCli(gitExe3, "checkout main", rbDir, out rErr, out var _);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(rbDir, "f.txt"), "a\nMAIN\nc\n");
-                RunCli(gitExe3, "commit -am main-change", rbDir, out rErr, out var _);
-                using (var sr = GitSession.Open(rbDir))
+                using (var rbf = RebaseConflictFixture.Create(rbDir, s.Platform.Environment.GitExecutablePath))
                 {
-                    // 当前 main（干净）→ checkout topic → rebase main → 冲突
-                    sr.Checkout("topic");
-                    sr.Rebase("main");
-                    var rbStatus = sr.LoadStatus();
-                    if (rbStatus.Entries == null || !rbStatus.Entries.Any(e => e.Unmerged))
-                        throw new System.Exception("SMOKE FAIL: rebase conflict UU entries missing");
-                    if (!GitSession.AnalyzeRebaseState(rbStatus, out var inRebase, out var uuCount))
-                        throw new System.Exception("SMOKE FAIL: rebase state analysis (inRebase=false)");
-                    if (uuCount < 1)
-                        throw new System.Exception("SMOKE FAIL: rebase uu count");
-                    // abort 恢复原分支
-                    sr.RebaseAbort();
-                    var rbAfter = sr.LoadStatus();
-                    if (rbAfter.LocalBranch != "topic" || rbAfter.Entries.Count != 0)
-                        throw new System.Exception("SMOKE FAIL: rebase abort restore: lb=" + rbAfter.LocalBranch);
-                    // continue 路径（防编辑器死锁：GIT_EDITOR=true 由 Prepare 注入；冲突解决+add → continue 须无编辑器完成）
-                    sr.Rebase("main");
-                    var rbConflict2 = sr.LoadStatus();
-                    if (rbConflict2.Entries == null || !rbConflict2.Entries.Any(e => e.Unmerged))
-                        throw new System.Exception("SMOKE FAIL: rebase conflict2 missing");
-                    System.IO.File.WriteAllText(System.IO.Path.Combine(rbDir, "f.txt"), "a\nRESOLVED\nc\n");
-                    sr.Stage(new[] { "f.txt" });
-                    sr.RebaseContinue();
-                    if (sr.IsRebaseInProgressQuiet())
-                        throw new System.Exception("SMOKE FAIL: rebase continue should finish");
-                    var rbDone = sr.LoadStatus();
-                    if (rbDone.LocalBranch != "topic" || rbDone.Entries.Count != 0)
-                        throw new System.Exception("SMOKE FAIL: rebase continue done state: lb=" + rbDone.LocalBranch);
-                    var rbHead = sr.LoadHistory(1);
-                    if (rbHead.Count != 1 || rbHead[0].Summary != "topic-change")
-                        throw new System.Exception("SMOKE FAIL: rebase continue head summary="
-                            + string.Join(",", rbHead.Select(e => e.Summary)));
+                    using (var sr = GitSession.Open(rbf.Dir))
+                    {
+                        // 当前 main（干净）→ checkout topic → rebase main → 冲突
+                        sr.Checkout("topic");
+                        sr.Rebase("main");
+                        var rbStatus = sr.LoadStatus();
+                        if (rbStatus.Entries == null || !rbStatus.Entries.Any(e => e.Unmerged))
+                            throw new System.Exception("SMOKE FAIL: rebase conflict UU entries missing");
+                        if (!GitSession.AnalyzeRebaseState(rbStatus, out var inRebase, out var uuCount))
+                            throw new System.Exception("SMOKE FAIL: rebase state analysis (inRebase=false)");
+                        if (uuCount < 1)
+                            throw new System.Exception("SMOKE FAIL: rebase uu count");
+                        // abort 恢复原分支
+                        sr.RebaseAbort();
+                        var rbAfter = sr.LoadStatus();
+                        if (rbAfter.LocalBranch != "topic" || rbAfter.Entries.Count != 0)
+                            throw new System.Exception("SMOKE FAIL: rebase abort restore: lb=" + rbAfter.LocalBranch);
+                        // continue 路径（防编辑器死锁：GIT_EDITOR=true 由 Prepare 注入；冲突解决+add → continue 须无编辑器完成）
+                        sr.Rebase("main");
+                        var rbConflict2 = sr.LoadStatus();
+                        if (rbConflict2.Entries == null || !rbConflict2.Entries.Any(e => e.Unmerged))
+                            throw new System.Exception("SMOKE FAIL: rebase conflict2 missing");
+                        System.IO.File.WriteAllText(System.IO.Path.Combine(rbf.Dir, "f.txt"), "a\nRESOLVED\nc\n");
+                        sr.Stage(new[] { "f.txt" });
+                        sr.RebaseContinue();
+                        if (sr.IsRebaseInProgressQuiet())
+                            throw new System.Exception("SMOKE FAIL: rebase continue should finish");
+                        var rbDone = sr.LoadStatus();
+                        if (rbDone.LocalBranch != "topic" || rbDone.Entries.Count != 0)
+                            throw new System.Exception("SMOKE FAIL: rebase continue done state: lb=" + rbDone.LocalBranch);
+                        var rbHead = sr.LoadHistory(1);
+                        if (rbHead.Count != 1 || rbHead[0].Summary != "topic-change")
+                            throw new System.Exception("SMOKE FAIL: rebase continue head summary="
+                                + string.Join(",", rbHead.Select(e => e.Summary)));
+                    }
                 }
-                DeleteDir(rbDir);
+                // 仓由 RebaseConflictFixture 的 Dispose 清理
+
 
                 // 30) 3-way 冲突数据层（M3-SOLUTION §1.1/§3.4）：merge 冲突 → 三 stage + 整侧接受 + 解决
                 var m3Dir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-merge3-repo");
@@ -2181,63 +2166,54 @@ namespace KF.GitUI.Tests
 
 
                 // 37) P2 Cherry-Pick：无冲突完成 + 冲突走 UU（3-way 入口）+ 菜单项
+                // 场景一：干净 cherry-pick（feat 与 main 改不同文件/行 → 无冲突）
                 var cpDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-cherrypick-repo");
-                DeleteDir(cpDir);
-                System.IO.Directory.CreateDirectory(cpDir);
-                var gitExeB = s.Platform.Environment.GitExecutablePath;
-                RunCli(gitExeB, "init -b main", cpDir, out var cpErr, out var _);
-                RunCli(gitExeB, "config user.name smoke", cpDir, out cpErr, out var _);
-                RunCli(gitExeB, "config user.email smoke@local", cpDir, out cpErr, out var _);
-                RunCli(gitExeB, "config commit.gpgsign false", cpDir, out cpErr, out var _);
-                RunCli(gitExeB, "config core.autocrlf false", cpDir, out cpErr, out var _);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(cpDir, "f.txt"), "base\n");
-                RunCli(gitExeB, "add f.txt", cpDir, out cpErr, out var _);
-                RunCli(gitExeB, "commit -m base", cpDir, out cpErr, out var _);
-                RunCli(gitExeB, "checkout -b feat", cpDir, out cpErr, out var _);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(cpDir, "f.txt"), "base\nfeat line\n");
-                RunCli(gitExeB, "commit -am feat-change", cpDir, out cpErr, out var _);
-                RunCli(gitExeB, "checkout main", cpDir, out cpErr, out var _);
-                using (var scp = GitSession.Open(cpDir))
+                using (var cpf = RepoFixture.Create(cpDir, s.Platform.Environment.GitExecutablePath))
                 {
-                    var featId = scp.LoadRefs().First(r => r.DisplayName == "feat").CommitId;
-                    // 无冲突 cherry-pick → 成功 + 新提交（--all 下 feat 分支原始提交也入窗口 → count>=2，head 必为副本）
-                    scp.CherryPick(featId);
-                    var cpLog = scp.LoadHistory(5);
-                    if (cpLog.Count < 2 || cpLog[0].Summary != "feat-change")
-                        throw new System.Exception("SMOKE FAIL: cherry-pick clean apply: "
-                            + string.Join(",", cpLog.Select(e => e.Summary)));
-                    // 菜单含 Cherry-Pick（fake log 行）
-                    var cpActs = GitWindow.BuildCommitContextActions(scp, cpLog, 0, () => { }).ToList();
-                    if (!cpActs.Any(a => a.Id == "cherrypick"))
-                        throw new System.Exception("SMOKE FAIL: cherry-pick menu missing");
+                    cpf.Require("config core.autocrlf false");
+                    cpf.WriteAndCommit("f.txt", "base\n", "base");
+                    cpf.NewBranch("feat");
+                    cpf.WriteAndCommit("f.txt", "base\nfeat line\n", "feat-change");
+                    cpf.Checkout("main");
+                    using (var scp = GitSession.Open(cpf.Dir))
+                    {
+                        var featId = scp.LoadRefs().First(r => r.DisplayName == "feat").CommitId;
+                        // 无冲突 cherry-pick → 成功 + 新提交（--all 下 feat 分支原始提交也入窗口 → count>=2，head 必为副本）
+                        scp.CherryPick(featId);
+                        var cpLog = scp.LoadHistory(5);
+                        if (cpLog.Count < 2 || cpLog[0].Summary != "feat-change")
+                            throw new System.Exception("SMOKE FAIL: cherry-pick clean apply: "
+                                + string.Join(",", cpLog.Select(e => e.Summary)));
+                        // 菜单含 Cherry-Pick（fake log 行）
+                        var cpActs = GitWindow.BuildCommitContextActions(scp, cpLog, 0, () => { }).ToList();
+                        if (!cpActs.Any(a => a.Id == "cherrypick"))
+                            throw new System.Exception("SMOKE FAIL: cherry-pick menu missing");
+                    }
                 }
-                // 冲突场景：独立仓（main 改 line2 + feat 改 line2 → cherry-pick 冲突）
-                DeleteDir(cpDir);
-                System.IO.Directory.CreateDirectory(cpDir);
-                RunCli(gitExeB, "init -b main", cpDir, out cpErr, out var _);
-                RunCli(gitExeB, "config user.name smoke", cpDir, out cpErr, out var _);
-                RunCli(gitExeB, "config user.email smoke@local", cpDir, out cpErr, out var _);
-                RunCli(gitExeB, "config commit.gpgsign false", cpDir, out cpErr, out var _);
-                RunCli(gitExeB, "config core.autocrlf false", cpDir, out cpErr, out var _);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(cpDir, "f.txt"), "base\n");
-                RunCli(gitExeB, "add f.txt", cpDir, out cpErr, out var _);
-                RunCli(gitExeB, "commit -m base", cpDir, out cpErr, out var _);
-                RunCli(gitExeB, "checkout -b feat", cpDir, out cpErr, out var _);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(cpDir, "f.txt"), "base\nFEAT\n");
-                RunCli(gitExeB, "commit -am feat-change", cpDir, out cpErr, out var _);
-                RunCli(gitExeB, "checkout main", cpDir, out cpErr, out var _);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(cpDir, "f.txt"), "base\nMAIN\n");
-                RunCli(gitExeB, "commit -am main-change", cpDir, out cpErr, out var _);
-                using (var scp2 = GitSession.Open(cpDir))
+                // 仓由 RepoFixture 的 Dispose 清理
+
+                // 场景二：冲突 cherry-pick（main 与 feat 改同一行 → UU）
+                var cpDir2 = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-cherrypick-repo");
+                using (var cpf2 = RepoFixture.Create(cpDir2, s.Platform.Environment.GitExecutablePath))
                 {
-                    // feat 分支提交在 main 历史外 → 经 LoadRefs 取 feat 的 CommitId
-                    var featRef = scp2.LoadRefs().First(r => r.DisplayName == "feat");
-                    scp2.CherryPick(featRef.CommitId); // 与 MAIN 冲突
-                    var cpSt = scp2.LoadStatus();
-                    if (cpSt.Entries == null || !cpSt.Entries.Any(e => e.Unmerged))
-                        throw new System.Exception("SMOKE FAIL: cherry-pick conflict UU missing");
+                    cpf2.Require("config core.autocrlf false");
+                    cpf2.WriteAndCommit("f.txt", "base\n", "base");
+                    cpf2.NewBranch("feat");
+                    cpf2.WriteAndCommit("f.txt", "base\nFEAT\n", "feat-change");
+                    cpf2.Checkout("main");
+                    cpf2.WriteAndCommit("f.txt", "base\nMAIN\n", "main-change");
+                    using (var scp2 = GitSession.Open(cpf2.Dir))
+                    {
+                        // feat 分支提交在 main 历史外 → 经 LoadRefs 取 feat 的 CommitId
+                        var featRef = scp2.LoadRefs().First(r => r.DisplayName == "feat");
+                        scp2.CherryPick(featRef.CommitId); // 与 MAIN 冲突
+                        var cpSt = scp2.LoadStatus();
+                        if (cpSt.Entries == null || !cpSt.Entries.Any(e => e.Unmerged))
+                            throw new System.Exception("SMOKE FAIL: cherry-pick conflict UU missing");
+                    }
                 }
-                DeleteDir(cpDir);
+                // 仓由 RepoFixture 的 Dispose 清理
+
 
                 // 38) P2 blame（--porcelain 解析：归属提交/作者/内容 + 未提交行 0000 标记）
                 var blDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-blame-repo");
