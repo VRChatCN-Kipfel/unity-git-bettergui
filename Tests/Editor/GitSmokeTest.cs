@@ -1762,6 +1762,70 @@ namespace KF.GitUI.Tests
                 }
                 // 仓由 RebaseConflictFixture 的 Dispose 清理
 
+                    // 41) S4-7 Go to hash/ref：FindCommitRow 纯函数 + ResolveRevision 端到端
+                    {
+                        // 纯函数：完整 hash / 短 hash / 大小写 / 找不到
+                        var qEntries = new List<GitLogEntry>
+                        {
+                            new GitLogEntry("aaa1111bbbb2222", string.Empty, string.Empty,
+                                string.Empty, string.Empty, "first", string.Empty,
+                                System.DateTimeOffset.UnixEpoch, System.DateTimeOffset.UnixEpoch,
+                                new List<GitStatusEntry>(), null, null, new List<string>()),
+                            new GitLogEntry("ccc3333dddd4444", string.Empty, string.Empty,
+                                string.Empty, string.Empty, "second", string.Empty,
+                                System.DateTimeOffset.UnixEpoch, System.DateTimeOffset.UnixEpoch,
+                                new List<GitStatusEntry>(), null, null, new List<string>()),
+                        };
+                        if (GitWindow.FindCommitRow(qEntries, "aaa1111bbbb2222") != 0)
+                            throw new System.Exception("SMOKE FAIL: goto full hash");
+                        if (GitWindow.FindCommitRow(qEntries, "aaa1111") != 0)
+                            throw new System.Exception("SMOKE FAIL: goto short hash");
+                        if (GitWindow.FindCommitRow(qEntries, "AAA1111") != 0)
+                            throw new System.Exception("SMOKE FAIL: goto hash should be case-insensitive");
+                        if (GitWindow.FindCommitRow(qEntries, "ccc3333") != 1)
+                            throw new System.Exception("SMOKE FAIL: goto second entry");
+                        if (GitWindow.FindCommitRow(qEntries, "zzz") != -1)
+                            throw new System.Exception("SMOKE FAIL: goto unknown should be -1");
+                        if (GitWindow.FindCommitRow(qEntries, "") != -1)
+                            throw new System.Exception("SMOKE FAIL: goto empty should be -1");
+                        if (GitWindow.FindCommitRow(qEntries, "   ") != -1)
+                            throw new System.Exception("SMOKE FAIL: goto whitespace should be -1");
+                        if (GitWindow.FindCommitRow(new List<GitLogEntry>(), "aaa") != -1)
+                            throw new System.Exception("SMOKE FAIL: goto on empty list should be -1");
+
+                        // 端到端：hash / 分支名 / HEAD~1 / 无效 revision
+                        var gtDir = System.IO.Path.Combine(
+                            System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-goto-repo");
+                        using (var gf = RepoFixture.Create(gtDir, s.Platform.Environment.GitExecutablePath))
+                        {
+                            gf.WriteAndCommit("a.txt", "v1\n", "first");
+                            gf.WriteAndCommit("b.txt", "v2\n", "second");
+                            gf.NewBranch("topic");
+                            using (var sg = GitSession.Open(gf.Dir))
+                            {
+                                var head = sg.LoadHistory(1)[0].CommitID;
+                                var prev = sg.LoadHistory(2)[1].CommitID;
+                                if (sg.ResolveRevision(head) != head)
+                                    throw new System.Exception("SMOKE FAIL: rev-parse full hash");
+                                var shortRes = sg.ResolveRevision(head.Substring(0, 7));
+                                if (shortRes != head)
+                                    throw new System.Exception("SMOKE FAIL: rev-parse short hash");
+                                if (sg.ResolveRevision("topic") != head)
+                                    throw new System.Exception("SMOKE FAIL: rev-parse branch name");
+                                // main 也停在 second（NewBranch 只建不切）→ 与 head 同点
+                                if (sg.ResolveRevision("main") != head)
+                                    throw new System.Exception("SMOKE FAIL: rev-parse main should equal head");
+                                if (sg.ResolveRevision("HEAD~1") != prev)
+                                    throw new System.Exception("SMOKE FAIL: rev-parse HEAD~1");
+                                if (sg.ResolveRevision("no-such-ref-xyz") != null)
+                                    throw new System.Exception("SMOKE FAIL: rev-parse invalid should be null");
+                                // 解析出的 hash 必须能被 FindCommitRow 定位
+                                if (GitWindow.FindCommitRow(sg.LoadHistory(5), sg.ResolveRevision("topic")) < 0)
+                                    throw new System.Exception("SMOKE FAIL: resolved hash not locatable");
+                            }
+                        }
+                    }
+
 
                 // 30) 3-way 冲突数据层（M3-SOLUTION §1.1/§3.4）：merge 冲突 → 三 stage + 整侧接受 + 解决
                 var m3Dir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-merge3-repo");

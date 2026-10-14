@@ -1206,6 +1206,65 @@ namespace KF.GitUI
                 : I18n.L(I18n.Keys.GraphEmpty);
         }
 
+        /// <summary>
+        /// 在已加载历史里定位 hash / 短 hash（S4-7，纯函数可断言）。
+        /// 返回行号；找不到返回 -1。ref 名（分支/tag）请调用方先经
+        /// <see cref="FindRevisionCommitId"/> 解析成 hash 再进来——refs 数据不在
+        /// entries 里，且解析需要 git 上下文。
+        /// </summary>
+        public static int FindCommitRow(List<GitLogEntry> entries, string query)
+        {
+            if (entries == null || entries.Count == 0 || string.IsNullOrWhiteSpace(query)) return -1;
+            var q = query.Trim();
+
+            // 完整 hash 优先，其次短 hash 前缀（大小写不敏感：git hash 十六进制）
+            for (var i = 0; i < entries.Count; i++)
+            {
+                var id = entries[i].CommitID;
+                if (string.IsNullOrEmpty(id)) continue;
+                if (string.Equals(id, q, StringComparison.OrdinalIgnoreCase)
+                    || id.StartsWith(q, StringComparison.OrdinalIgnoreCase))
+                    return i;
+            }
+            return -1;
+        }
+
+        /// <summary>
+        /// S4-7：Go to hash/ref 弹窗。输入可为完整/短 hash 或 ref 名（分支/tag）。
+        /// ref 名先经 git 解析成 hash，再走 FindCommitRow 定位；加载历史里没有则提示。
+        /// </summary>
+        private void ShowGoToHashOrRef()
+        {
+            if (session == null || logEntries.Count == 0) return;
+            var query = PromptDialog.Show(I18n.L(I18n.Keys.GoToHashOrRef),
+                I18n.L(I18n.Keys.GoToHashPrompt), string.Empty);
+            if (string.IsNullOrWhiteSpace(query)) return;
+            query = query.Trim();
+
+            var hash = query;
+            // ref 名（非十六进制或本地查不到）→ 用 git rev-parse 解析（支持 HEAD~2 等）
+            var looksLikeHash = System.Linq.Enumerable.All(query, c =>
+                (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'));
+            if (!looksLikeHash || FindCommitRow(logEntries, query) < 0)
+            {
+                var resolved = session.ResolveRevision(query);
+                if (resolved != null) hash = resolved;
+            }
+
+            var row = FindCommitRow(logEntries, hash);
+            if (row < 0)
+            {
+                // 不在已加载历史里（可能在更早分页 / 根本不是本仓 ref）
+                EditorUtility.DisplayDialog(I18n.L(I18n.Keys.GoToHashOrRef),
+                    string.Format(I18n.L(I18n.Keys.GoToHashNotFound), query),
+                    I18n.L(I18n.Keys.DialogOk));
+                return;
+            }
+            graphTable.Select(row);
+            graphList?.SetSelectionWithoutNotify(new[] { row });
+            ShowCommitDetail(row);
+        }
+
         private void ShowCommitDetail(int row)
         {
             if (row < 0 || row >= logEntries.Count) return;
@@ -1501,6 +1560,15 @@ namespace KF.GitUI
             longEdgesBtn.name = "btn-long-edges";
             longEdgesBtn.tooltip = I18n.L(I18n.Keys.GraphShowLongEdges);
             toolbar.Add(longEdgesBtn);
+
+            // S4-7：Go to hash/ref（JetBrains VcsLogUiUtil.java:115-123）
+            var goToBtn = new Button(ShowGoToHashOrRef)
+            {
+                text = I18n.L(I18n.Keys.GoToHashOrRef),
+            };
+            goToBtn.name = "btn-goto";
+            goToBtn.tooltip = I18n.L(I18n.Keys.GoToHashOrRef);
+            toolbar.Add(goToBtn);
 
             // M3：冲突徽标（merge/rebase 冲突时出现，点击开 3-way 视图）
             conflictBadge = new Button(OpenMerge3) { text = "" };
