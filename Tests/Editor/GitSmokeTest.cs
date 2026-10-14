@@ -1689,52 +1689,46 @@ namespace KF.GitUI.Tests
                     || patchU0Text.Contains("@@ -9") || patchU0Text.Contains("-x\n+y"))
                     throw new System.Exception("SMOKE FAIL: patch u0 slice:\n" + patchU0Text);
 
-                // e2e：一次性仓 init→seed→改→apply --cached→断言 index 变化→apply -R 整块撤销→清理
                 var applyDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-apply-repo");
-                DeleteDir(applyDir);
-                System.IO.Directory.CreateDirectory(applyDir);
-                var gitExe2 = s.Platform.Environment.GitExecutablePath;
-                RunCli(gitExe2, "init -b master", applyDir, out var aErr, out var _);
-                RunCli(gitExe2, "config user.name smoke", applyDir, out aErr, out var _);
-                RunCli(gitExe2, "config user.email smoke@local", applyDir, out aErr, out var _);
-                RunCli(gitExe2, "config commit.gpgsign false", applyDir, out aErr, out var _);
-                RunCli(gitExe2, "config core.autocrlf false", applyDir, out aErr, out var _);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(applyDir, "h.txt"),
-                    "line1\nold\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10\nx\nline12\n");
-                RunCli(gitExe2, "add h.txt", applyDir, out aErr, out var _);
-                RunCli(gitExe2, "commit -m seed", applyDir, out aErr, out var _);
-                // 工作区改两处（line2 与 line11，间隔 9 行 > 2*3+1=7 → U3 下两个独立 hunk）
-                System.IO.File.WriteAllText(System.IO.Path.Combine(applyDir, "h.txt"),
-                    "line1\nNEW1\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10\nNEW2\nline12\n");
-                using (var sa = GitSession.Open(applyDir))
+                using (var apf = RepoFixture.Create(applyDir, s.Platform.Environment.GitExecutablePath, "master"))
                 {
-                    // U3 采集（自带上下文 → PatchBuilder 原样切片 → apply 可定位）
-                    var diffText = sa.RunDiffPublic();
-                    if (string.IsNullOrEmpty(diffText) || !diffText.Contains("@@ -1,5 +1,5 @@")
-                        || !diffText.Contains("@@ -8,5 +8,5 @@"))
-                        throw new System.Exception("SMOKE FAIL: e2e apply diff capture:\n" + diffText);
-                    // 暂存第一个 hunk
-                    sa.ApplyHunk(diffText, 0, 0, GitApplyMode.Stage);
-                    var stA = sa.LoadStatus();
-                    if (stA.Entries.Count != 1 || !stA.Entries[0].Staged)
-                        throw new System.Exception("SMOKE FAIL: e2e apply stage hunk");
-                    // 取消暂存第一个 hunk（--cached diff → -R）
-                    var cachedDiff = sa.RunCachedDiffPublic();
-                    if (!cachedDiff.Contains("@@ -1,5 +1,5 @@"))
-                        throw new System.Exception("SMOKE FAIL: e2e apply cached diff capture");
-                    sa.ApplyHunk(cachedDiff, 0, 0, GitApplyMode.Unstage);
-                    var stB = sa.LoadStatus();
-                    if (stB.Entries.Count != 1 || stB.Entries[0].Staged)
-                        throw new System.Exception("SMOKE FAIL: e2e apply unstage hunk");
-                    // 撤销工作区第一个 hunk（apply -R）
-                    sa.ApplyHunk(diffText, 0, 0, GitApplyMode.Revert);
-                    // 撤销后 line2 回 old，line11 仍 NEW2 → 工作区还有 1 个 hunk 的改动
-                    var diffAfter = sa.RunDiffPublic();
-                    if (string.IsNullOrEmpty(diffAfter) || diffAfter.Contains("@@ -1,5 +1,5 @@")
-                        || !diffAfter.Contains("@@ -8,5 +8,5 @@"))
-                        throw new System.Exception("SMOKE FAIL: e2e apply revert hunk:\n" + diffAfter);
+                    apf.Require("config core.autocrlf false");
+                    apf.WriteAndCommit("h.txt",
+                        "line1\nold\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10\nx\nline12\n", "seed");
+                    // 工作区改两处（line2 与 line11，间隔 9 行 > 2*3+1=7 → U3 下两个独立 hunk）
+                    apf.WriteFile("h.txt",
+                        "line1\nNEW1\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10\nNEW2\nline12\n");
+                    using (var sa = GitSession.Open(apf.Dir))
+                    {
+                        // U3 采集（自带上下文 → PatchBuilder 原样切片 → apply 可定位）
+                        var diffText = sa.RunDiffPublic();
+                        if (string.IsNullOrEmpty(diffText) || !diffText.Contains("@@ -1,5 +1,5 @@")
+                            || !diffText.Contains("@@ -8,5 +8,5 @@"))
+                            throw new System.Exception("SMOKE FAIL: e2e apply diff capture:\n" + diffText);
+                        // 暂存第一个 hunk
+                        sa.ApplyHunk(diffText, 0, 0, GitApplyMode.Stage);
+                        var stA = sa.LoadStatus();
+                        if (stA.Entries.Count != 1 || !stA.Entries[0].Staged)
+                            throw new System.Exception("SMOKE FAIL: e2e apply stage hunk");
+                        // 取消暂存第一个 hunk（--cached diff → -R）
+                        var cachedDiff = sa.RunCachedDiffPublic();
+                        if (!cachedDiff.Contains("@@ -1,5 +1,5 @@"))
+                            throw new System.Exception("SMOKE FAIL: e2e apply cached diff capture");
+                        sa.ApplyHunk(cachedDiff, 0, 0, GitApplyMode.Unstage);
+                        var stB = sa.LoadStatus();
+                        if (stB.Entries.Count != 1 || stB.Entries[0].Staged)
+                            throw new System.Exception("SMOKE FAIL: e2e apply unstage hunk");
+                        // 撤销工作区第一个 hunk（apply -R）
+                        sa.ApplyHunk(diffText, 0, 0, GitApplyMode.Revert);
+                        // 撤销后 line2 回 old，line11 仍 NEW2 → 工作区还有 1 个 hunk 的改动
+                        var diffAfter = sa.RunDiffPublic();
+                        if (string.IsNullOrEmpty(diffAfter) || diffAfter.Contains("@@ -1,5 +1,5 @@")
+                            || !diffAfter.Contains("@@ -8,5 +8,5 @@"))
+                            throw new System.Exception("SMOKE FAIL: e2e apply revert hunk:\n" + diffAfter);
+                    }
                 }
-                DeleteDir(applyDir);
+                // 仓由 RepoFixture 的 Dispose 清理
+
 
                 // 27) CompareWindow 内容级入口（M3：选分支 → DiffViewer）：静态方法可调（批处理下窗口不可显示，仅验证入口签名）
                 var compareOpen = typeof(CompareWindow).GetMethod("Open",
@@ -2034,43 +2028,40 @@ namespace KF.GitUI.Tests
 
                 // 32) P1 remote 管理（api 四任务：add/set-url/list/remove）+ 空白右键入口
                 var rmDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-remote-repo");
-                DeleteDir(rmDir);
-                System.IO.Directory.CreateDirectory(rmDir);
-                var gitExe6 = s.Platform.Environment.GitExecutablePath;
-                RunCli(gitExe6, "init -b main", rmDir, out var rpErr, out var _);
-                RunCli(gitExe6, "config user.name smoke", rmDir, out rpErr, out var _);
-                RunCli(gitExe6, "config user.email smoke@local", rmDir, out rpErr, out var _);
-                RunCli(gitExe6, "config commit.gpgsign false", rmDir, out rpErr, out var _);
-                using (var sp = GitSession.Open(rmDir))
+                using (var rmf = RepoFixture.Create(rmDir, s.Platform.Environment.GitExecutablePath))
                 {
-                    // 初始无 remote
-                    var remotes0 = sp.LoadRemotes();
-                    if (remotes0.Count != 0)
-                        throw new System.Exception("SMOKE FAIL: remote list initial not empty");
-                    // add
-                    sp.RemoteAdd("origin", "https://example.com/repo.git");
-                    var remotes1 = sp.LoadRemotes();
-                    if (remotes1.Count != 1 || remotes1[0].Name != "origin"
-                        || !remotes1[0].Url.Contains("example.com"))
-                        throw new System.Exception("SMOKE FAIL: remote add");
-                    // set-url
-                    sp.RemoteSetUrl("origin", "https://example.com/renamed.git");
-                    var remotes2 = sp.LoadRemotes();
-                    if (remotes2.Count != 1 || !remotes2[0].Url.Contains("renamed"))
-                        throw new System.Exception("SMOKE FAIL: remote set-url");
-                    // remove
-                    sp.RemoteRemove("origin");
-                    var remotes3 = sp.LoadRemotes();
-                    if (remotes3.Count != 0)
-                        throw new System.Exception("SMOKE FAIL: remote remove");
-                    // 窗口入口（静态反射：Open 存在）
-                    var rmOpen = typeof(RemoteManagerWindow).GetMethod("Open",
-                        System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static,
-                        null, new[] { typeof(GitSession) }, null);
-                    if (rmOpen == null)
-                        throw new System.Exception("SMOKE FAIL: remote manager entry missing");
+                    using (var sp = GitSession.Open(rmf.Dir))
+                    {
+                        // 初始无 remote
+                        var remotes0 = sp.LoadRemotes();
+                        if (remotes0.Count != 0)
+                            throw new System.Exception("SMOKE FAIL: remote list initial not empty");
+                        // add
+                        sp.RemoteAdd("origin", "https://example.com/repo.git");
+                        var remotes1 = sp.LoadRemotes();
+                        if (remotes1.Count != 1 || remotes1[0].Name != "origin"
+                            || !remotes1[0].Url.Contains("example.com"))
+                            throw new System.Exception("SMOKE FAIL: remote add");
+                        // set-url
+                        sp.RemoteSetUrl("origin", "https://example.com/renamed.git");
+                        var remotes2 = sp.LoadRemotes();
+                        if (remotes2.Count != 1 || !remotes2[0].Url.Contains("renamed"))
+                            throw new System.Exception("SMOKE FAIL: remote set-url");
+                        // remove
+                        sp.RemoteRemove("origin");
+                        var remotes3 = sp.LoadRemotes();
+                        if (remotes3.Count != 0)
+                            throw new System.Exception("SMOKE FAIL: remote remove");
+                        // 窗口入口（静态反射：Open 存在）
+                        var rmOpen = typeof(RemoteManagerWindow).GetMethod("Open",
+                            System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static,
+                            null, new[] { typeof(GitSession) }, null);
+                        if (rmOpen == null)
+                            throw new System.Exception("SMOKE FAIL: remote manager entry missing");
+                    }
                 }
-                DeleteDir(rmDir);
+                // 仓由 RepoFixture 的 Dispose 清理
+
 
                 var tgDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-tagpush-repo");
                 using (var rf = RemoteFixture.Create(tgDir, s.Platform.Environment.GitExecutablePath, "main"))
@@ -2187,33 +2178,28 @@ namespace KF.GitUI.Tests
 
                 // 36) P2 reflog 最近分支（多次 checkout → RecentBranches 去重/排除当前）
                 var rfDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-reflog-repo");
-                DeleteDir(rfDir);
-                System.IO.Directory.CreateDirectory(rfDir);
-                var gitExeA = s.Platform.Environment.GitExecutablePath;
-                RunCli(gitExeA, "init -b main", rfDir, out var rfErr, out var _);
-                RunCli(gitExeA, "config user.name smoke", rfDir, out rfErr, out var _);
-                RunCli(gitExeA, "config user.email smoke@local", rfDir, out rfErr, out var _);
-                RunCli(gitExeA, "config commit.gpgsign false", rfDir, out rfErr, out var _);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(rfDir, "r.txt"), "r\n");
-                RunCli(gitExeA, "add r.txt", rfDir, out rfErr, out var _);
-                RunCli(gitExeA, "commit -m base", rfDir, out rfErr, out var _);
-                RunCli(gitExeA, "checkout -b feature", rfDir, out rfErr, out var _);
-                RunCli(gitExeA, "checkout -b hotfix", rfDir, out rfErr, out var _);
-                RunCli(gitExeA, "checkout main", rfDir, out rfErr, out var _);
-                using (var srf = GitSession.Open(rfDir))
+                using (var rff = RepoFixture.Create(rfDir, s.Platform.Environment.GitExecutablePath))
                 {
-                    // reflog 原始序列：main,hotfix,feature（含当前 main——UI 层 Rebuild 已跳过 currentBranch）
-                    var recents = srf.RecentBranches(5);
-                    if (recents.Count == 0)
-                        throw new System.Exception("SMOKE FAIL: reflog recent empty");
-                    if (!recents.Contains("hotfix") || !recents.Contains("feature"))
-                        throw new System.Exception("SMOKE FAIL: reflog missing branches: " + string.Join(",", recents));
-                    // 去重：重复 checkout 同一分支只出现一次
-                    if (recents.Count != recents.Distinct().Count())
-                        throw new System.Exception("SMOKE FAIL: reflog duplicates");
-                    // UI 排除当前分支由 Rebuild 的 `b == currentBranch` 过滤承担（此处验证数据源含 main 属正常）
+                    rff.WriteAndCommit("r.txt", "r\n", "base");
+                    rff.NewBranch("feature");
+                    rff.NewBranch("hotfix");
+                    rff.Checkout("main");
+                    using (var srf = GitSession.Open(rff.Dir))
+                    {
+                        // reflog 原始序列：main,hotfix,feature（含当前 main——UI 层 Rebuild 已跳过 currentBranch）
+                        var recents = srf.RecentBranches(5);
+                        if (recents.Count == 0)
+                            throw new System.Exception("SMOKE FAIL: reflog recent empty");
+                        if (!recents.Contains("hotfix") || !recents.Contains("feature"))
+                            throw new System.Exception("SMOKE FAIL: reflog missing branches: " + string.Join(",", recents));
+                        // 去重：重复 checkout 同一分支只出现一次
+                        if (recents.Count != recents.Distinct().Count())
+                            throw new System.Exception("SMOKE FAIL: reflog duplicates");
+                        // UI 排除当前分支由 Rebuild 的 `b == currentBranch` 过滤承担（此处验证数据源含 main 属正常）
+                    }
                 }
-                DeleteDir(rfDir);
+                // 仓由 RepoFixture 的 Dispose 清理
+
 
                 // 37) P2 Cherry-Pick：无冲突完成 + 冲突走 UU（3-way 入口）+ 菜单项
                 var cpDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-cherrypick-repo");
