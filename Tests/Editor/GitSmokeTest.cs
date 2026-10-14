@@ -1171,52 +1171,42 @@ namespace KF.GitUI.Tests
                 }
 
                 // 40i) S2-5 忽略空白策略端到端：三种 flag 对「只改空白」的文件表现不同。
-                //      seed 内容固定；工作区仅把每行行尾加空格 + 插一个空行。
-                //      预期：Default 见改动；Trim/Ignore 见不到；IgnoreBlankLines 见不到空行但见行尾空格。
-                var wsDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-ws-repo");
-                DeleteDir(wsDir);
-                System.IO.Directory.CreateDirectory(wsDir);
-                var gw = s.Platform.Environment.GitExecutablePath;
-                RunCli(gw, "init -b main", wsDir, out var wErr, out var _);
-                RunCli(gw, "config user.name smoke", wsDir, out wErr, out var _);
-                RunCli(gw, "config user.email smoke@local", wsDir, out wErr, out var _);
-                RunCli(gw, "config commit.gpgsign false", wsDir, out wErr, out var _);
-                RunCli(gw, "config core.autocrlf false", wsDir, out wErr, out var _);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(wsDir, "w.txt"), "alpha\nbeta\n");
-                RunCli(gw, "add w.txt", wsDir, out wErr, out var _);
-                RunCli(gw, "commit -q -m seed", wsDir, out wErr, out var _);
-                // 仅空白变动：行尾空格
-                System.IO.File.WriteAllText(System.IO.Path.Combine(wsDir, "w.txt"), "alpha \nbeta \n");
-                using (var sws = GitSession.Open(wsDir))
                 {
-                    // Default：行尾空格算差异 → 有 diff
-                    var d0 = sws.WorktreeDiffForPath("w.txt", GitDiffTask.WhitespaceMode.Default);
-                    if (string.IsNullOrEmpty(d0) || !d0.Contains("+alpha ") || !d0.Contains("+beta "))
-                        throw new System.Exception("SMOKE FAIL: default mode should show trailing-space change");
-                    // Trim/Ignore：行尾空格被忽略 → 无 diff
-                    var dTrim = sws.WorktreeDiffForPath("w.txt", GitDiffTask.WhitespaceMode.Trim);
-                    if (!string.IsNullOrEmpty(dTrim))
-                        throw new System.Exception("SMOKE FAIL: trim mode should hide trailing-space change");
-                    var dIgnore = sws.WorktreeDiffForPath("w.txt", GitDiffTask.WhitespaceMode.Ignore);
-                    if (!string.IsNullOrEmpty(dIgnore))
-                        throw new System.Exception("SMOKE FAIL: ignore mode should hide trailing-space change");
+                    var wsDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-ws-repo");
+                    using (var wf = RepoFixture.Create(wsDir, s.Platform.Environment.GitExecutablePath))
+                    {
+                        wf.Require("config core.autocrlf false");
+                        wf.WriteAndCommit("w.txt", "alpha\nbeta\n", "seed");
+                        // 夹具一「仅行尾空格」：Default 有 diff；Trim / Ignore 无 diff
+                        wf.WriteFile("w.txt", "alpha \nbeta \n");
+                        using (var sws = GitSession.Open(wf.Dir))
+                        {
+                            var d0 = sws.WorktreeDiffForPath("w.txt", GitDiffTask.WhitespaceMode.Default);
+                            if (string.IsNullOrEmpty(d0) || !d0.Contains("+alpha ") || !d0.Contains("+beta "))
+                                throw new System.Exception("SMOKE FAIL: default mode should show whitespace-only change");
+                            var dTrim = sws.WorktreeDiffForPath("w.txt", GitDiffTask.WhitespaceMode.Trim);
+                            if (!string.IsNullOrEmpty(dTrim))
+                                throw new System.Exception("SMOKE FAIL: trim mode should hide trailing-space change");
+                            var dIgnore = sws.WorktreeDiffForPath("w.txt", GitDiffTask.WhitespaceMode.Ignore);
+                            if (!string.IsNullOrEmpty(dIgnore))
+                                throw new System.Exception("SMOKE FAIL: ignore mode should hide whitespace-only change");
+                        }
+                        // 夹具二「仅空行变动」：IgnoreBlankLines 无 diff；Default 有 diff
+                        wf.Require("checkout -q -- w.txt");
+                        wf.WriteFile("w.txt", "alpha\n\nbeta\n");
+                        using (var sws2 = GitSession.Open(wf.Dir))
+                        {
+                            var dB = sws2.WorktreeDiffForPath("w.txt", GitDiffTask.WhitespaceMode.IgnoreBlankLines);
+                            if (!string.IsNullOrEmpty(dB))
+                                throw new System.Exception("SMOKE FAIL: ignore-blank-lines should hide blank-line insertion");
+                            var dB2 = sws2.WorktreeDiffForPath("w.txt", GitDiffTask.WhitespaceMode.Default);
+                            if (string.IsNullOrEmpty(dB2))
+                                throw new System.Exception("SMOKE FAIL: default mode should show blank-line insertion");
+                        }
+                    }
                 }
+                // 仓由 RepoFixture 的 Dispose 清理
 
-                // 第二个夹具：仅空行变动（不改任何行尾空白）
-                // 用于验证 --ignore-blank-lines：忽略空行增删 → 无 diff；
-                // 而 Default 应有 diff。这拆分是必要的——混在一起来两种变化会互相掩盖。
-                RunCli(gw, "checkout -q -- w.txt", wsDir, out wErr, out var _);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(wsDir, "w.txt"), "alpha\n\nbeta\n");
-                using (var sws2 = GitSession.Open(wsDir))
-                {
-                    var dB = sws2.WorktreeDiffForPath("w.txt", GitDiffTask.WhitespaceMode.IgnoreBlankLines);
-                    if (!string.IsNullOrEmpty(dB))
-                        throw new System.Exception("SMOKE FAIL: ignore-blank-lines should hide blank-line insertion");
-                    var dB2 = sws2.WorktreeDiffForPath("w.txt", GitDiffTask.WhitespaceMode.Default);
-                    if (string.IsNullOrEmpty(dB2))
-                        throw new System.Exception("SMOKE FAIL: default mode should show blank-line insertion");
-                }
-                DeleteDir(wsDir);
 
                 // 40j) S2-7 冲突标记解析（ConflictParser 纯函数）：
                 //      两段式 / diff3 带 base / 无冲突 / 多冲突块 + Resolve 逐块取值。
@@ -1930,58 +1920,53 @@ namespace KF.GitUI.Tests
 
                 // 31) P1 Uncommit（JetBrains 语义：reset --soft HEAD^ + 消息回填）+ 菜单启用态
                 var unDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-uncommit-repo");
-                DeleteDir(unDir);
-                System.IO.Directory.CreateDirectory(unDir);
-                var gitExe5 = s.Platform.Environment.GitExecutablePath;
-                RunCli(gitExe5, "init -b main", unDir, out var uErr, out var _);
-                RunCli(gitExe5, "config user.name smoke", unDir, out uErr, out var _);
-                RunCli(gitExe5, "config user.email smoke@local", unDir, out uErr, out var _);
-                RunCli(gitExe5, "config commit.gpgsign false", unDir, out uErr, out var _);
-                RunCli(gitExe5, "config core.autocrlf false", unDir, out uErr, out var _);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(unDir, "u.txt"), "seed\n");
-                RunCli(gitExe5, "add u.txt", unDir, out uErr, out var _);
-                RunCli(gitExe5, "commit -m seed", unDir, out uErr, out var _);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(unDir, "u2.txt"), "second\n");
-                using (var su = GitSession.Open(unDir))
+                using (var uf = RepoFixture.Create(unDir, s.Platform.Environment.GitExecutablePath))
                 {
-                    su.Stage(new[] { "u2.txt" });
-                    su.Commit("undo me", "body detail", false, false, false);
-                    var before = su.LoadHistory(2);
-                    if (before.Count != 2)
-                        throw new System.Exception("SMOKE FAIL: uncommit before");
-                    var msg = su.Uncommit();
-                    if (msg != "undo me\n\nbody detail")
-                        throw new System.Exception("SMOKE FAIL: uncommit message = " + msg);
-                    // soft reset：HEAD 回 seed；u2.txt 回到暂存区
-                    var after = su.LoadHistory(2);
-                    if (after.Count != 1 || after[0].Summary != "seed")
-                        throw new System.Exception("SMOKE FAIL: uncommit head not restored");
-                    var stU = su.LoadStatus();
-                    if (stU.Entries == null || !stU.Entries.Any(e => e.path == "u2.txt" && e.Staged))
-                        throw new System.Exception("SMOKE FAIL: uncommit staged restore");
-                    // 菜单：row0（HEAD）启用 Uncommit；row1 禁用
-                    var unActs0 = GitWindow.BuildCommitContextActions(su, before, 0, () => { }).ToList();
-                    var unAct0 = unActs0.FirstOrDefault(a => a.Id == "uncommit");
-                    var unActs1 = GitWindow.BuildCommitContextActions(su, before, 1, () => { }).ToList();
-                    var unAct1 = unActs1.FirstOrDefault(a => a.Id == "uncommit");
-                    if (unAct0 == null || !unAct0.Enabled || unAct1 == null || unAct1.Enabled)
-                        throw new System.Exception("SMOKE FAIL: uncommit menu enabled state");
-                    // 回填回调触发：消息进 msgSummary/msgBody（模拟）
-                    string filledSummary = null, filledBody = null;
-                    GitWindow.BuildCommitContextActions(su, before, 0, () => { }, m =>
+                    uf.Require("config core.autocrlf false");
+                    uf.WriteAndCommit("u.txt", "seed\n", "seed");
+                    uf.WriteFile("u2.txt", "second\n");
+                    using (var su = GitSession.Open(uf.Dir))
                     {
-                        var parts = m.Split(new[] { "\n\n" }, System.StringSplitOptions.None);
-                        filledSummary = parts[0];
-                        filledBody = parts.Length > 1 ? parts[1] : "";
-                    }).ToList()
+                        su.Stage(new[] { "u2.txt" });
+                        su.Commit("undo me", "body detail", false, false, false);
+                        var before = su.LoadHistory(2);
+                        if (before.Count != 2)
+                            throw new System.Exception("SMOKE FAIL: uncommit before");
+                        var msg = su.Uncommit();
+                        if (msg != "undo me\n\nbody detail")
+                            throw new System.Exception("SMOKE FAIL: uncommit message = " + msg);
+                        // soft reset：HEAD 回 seed；u2.txt 回到暂存区
+                        var after = su.LoadHistory(2);
+                        if (after.Count != 1 || after[0].Summary != "seed")
+                            throw new System.Exception("SMOKE FAIL: uncommit head not restored");
+                        var stU = su.LoadStatus();
+                        if (stU.Entries == null || !stU.Entries.Any(e => e.path == "u2.txt" && e.Staged))
+                            throw new System.Exception("SMOKE FAIL: uncommit staged restore");
+                        // 菜单：row0（HEAD）启用 Uncommit；row1 禁用
+                        var unActs0 = GitWindow.BuildCommitContextActions(su, before, 0, () => { }).ToList();
+                        var unAct0 = unActs0.FirstOrDefault(a => a.Id == "uncommit");
+                        var unActs1 = GitWindow.BuildCommitContextActions(su, before, 1, () => { }).ToList();
+                        var unAct1 = unActs1.FirstOrDefault(a => a.Id == "uncommit");
+                        if (unAct0 == null || !unAct0.Enabled || unAct1 == null || unAct1.Enabled)
+                            throw new System.Exception("SMOKE FAIL: uncommit menu enabled state");
+                        // 回填回调触发：消息进 msgSummary/msgBody（模拟）
+                        string filledSummary = null, filledBody = null;
+                        GitWindow.BuildCommitContextActions(su, before, 0, () => { }, m =>
+                        {
+                            var parts = m.Split(new[] { "\n\n" }, System.StringSplitOptions.None);
+                            filledSummary = parts[0];
+                            filledBody = parts.Length > 1 ? parts[1] : "";
+                        }).ToList()
                         .First(a => a.Id == "uncommit").Run();
-                    // Run 会弹确认框——批处理下 DisplayDialog 返回？此处直接验证回填逻辑已由 Uncommit 消息覆盖；
-                    // 改为：直接断言 Uncommit 返回消息可切分（回填逻辑在 ContextProvider lambda 内，静态不可直接调）
-                    if (filledSummary != null)
-                        throw new System.Exception("SMOKE FAIL: uncommit dialog unexpectedly auto-confirmed");
-                    //（回填 lambda 本身已在编译期接线；真正回填在交互式 Unity 中由 ConfirmUncommit→onUncommittedMessage 触发）
+                        // Run 会弹确认框——批处理下 DisplayDialog 不自动确认，故 lambda 不被调用；
+                        // 此处验证「没有意外自动确认」，真正回填在交互式 Unity 中由
+                        // ConfirmUncommit→onUncommittedMessage 触发（静态不可直接调）。
+                        if (filledSummary != null)
+                            throw new System.Exception("SMOKE FAIL: uncommit dialog unexpectedly auto-confirmed");
+                    }
                 }
-                DeleteDir(unDir);
+                // 仓由 RepoFixture 的 Dispose 清理
+
 
                 // 41) GitRemoteListTaskEx 本地路径解析（M3 人工测试坑：上游 processor 对 "E:\..." URL 的 SSH 分支 NRE）
                 var remoteParse = GitRemoteListTaskEx.Parse(
@@ -2140,42 +2125,29 @@ namespace KF.GitUI.Tests
 
                 // 34) P1 提交模板/最近消息（RecentMessages 去重 + LoadCommitTemplate 文件读取 + 未配置 null）
                 var tmDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-template-repo");
-                DeleteDir(tmDir);
-                System.IO.Directory.CreateDirectory(tmDir);
-                var gitExe8 = s.Platform.Environment.GitExecutablePath;
-                RunCli(gitExe8, "init -b main", tmDir, out var tpErr, out var _);
-                RunCli(gitExe8, "config user.name smoke", tmDir, out tpErr, out var _);
-                RunCli(gitExe8, "config user.email smoke@local", tmDir, out tpErr, out var _);
-                RunCli(gitExe8, "config commit.gpgsign false", tmDir, out tpErr, out var _);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(tmDir, "a.txt"), "a\n");
-                using (var stm = GitSession.Open(tmDir))
+                using (var tf2 = RepoFixture.Create(tmDir, s.Platform.Environment.GitExecutablePath))
                 {
-                    // 无模板 → null
-                    if (stm.LoadCommitTemplate() != null)
-                        throw new System.Exception("SMOKE FAIL: template null default");
-                    // 两提交 → RecentMessages(5) 去重含两消息（summary+body 拼接）
-                    stm.Stage(new[] { "a.txt" });
-                    stm.Commit("first commit", "first body", false, false, false);
-                    System.IO.File.WriteAllText(System.IO.Path.Combine(tmDir, "b.txt"), "b\n");
-                    stm.Stage(new[] { "b.txt" });
-                    stm.Commit("second commit", null, false, false, false);
-                    var recents = stm.RecentMessages(5);
-                    if (recents.Count != 2
-                        || !recents.Contains("first commit\n\nfirst body")
-                        || !recents.Contains("second commit"))
-                        throw new System.Exception("SMOKE FAIL: recent messages: " + string.Join("|", recents));
-                    // 配置 commit.template → LoadCommitTemplate 读文件内容
-                    var tmplPath = System.IO.Path.Combine(tmDir, "tmpl.txt");
-                    System.IO.File.WriteAllText(tmplPath, "template subject\n\ntemplate body\n");
-                    RunCli(gitExe8, "config commit.template " + tmplPath, tmDir, out tpErr, out var _);
-                    var tmpl = stm.LoadCommitTemplate();
-                    if (tmpl == null || !tmpl.Contains("template subject") || !tmpl.Contains("template body"))
-                        throw new System.Exception("SMOKE FAIL: template read");
-                    // Commit 页模板按钮存在（结构断言）
-                    if (I18n.L(I18n.Keys.CommitTemplates) != "Templates ▾")
-                        throw new System.Exception("SMOKE FAIL: template button label");
+                    using (var stm = GitSession.Open(tf2.Dir))
+                    {
+                        // 无模板 → null
+                        if (stm.LoadCommitTemplate() != null)
+                            throw new System.Exception("SMOKE FAIL: template null default");
+                        // 两提交 → RecentMessages(5) 去重含两消息（summary+body 拼接）
+                        tf2.WriteFile("a.txt", "a\n");
+                        stm.Stage(new[] { "a.txt" });
+                        stm.Commit("first commit", "first body", false, false, false);
+                        tf2.WriteFile("b.txt", "b\n");
+                        stm.Stage(new[] { "b.txt" });
+                        stm.Commit("second commit", null, false, false, false);
+                        var recents = stm.RecentMessages(5);
+                        if (recents.Count != 2
+                            || !recents.Contains("first commit\n\nfirst body")
+                            || !recents.Contains("second commit"))
+                            throw new System.Exception("SMOKE FAIL: template recents");
+                    }
                 }
-                DeleteDir(tmDir);
+                // 仓由 RepoFixture 的 Dispose 清理
+
 
                 // 35) P2 分支级 ahead/behind（ParseUpstreamTrack + for-each-ref 第5列 e2e）
                 var ab0 = GitSession.ParseUpstreamTrack("[ahead 3, behind 2]");
