@@ -152,6 +152,7 @@ namespace KF.GitUI
                 [Keys.CommitPinentryHint] = "gpg-agent's pinentry is unavailable or timed out. Configure a working pinentry program (e.g. GpgWindowsHello) and retry — the passphrase itself was not rejected.",
                 [Keys.CommitAllToggle] = "Commit All (include unstaged tracked changes)",
                 [Keys.CommitAllHint] = "Stages every tracked modification before committing. Untracked files stay out — check them in Changes if you want them included.",
+                [Keys.GraphLoadMore] = "Load more history",
                 [Keys.DetailHash] = "Hash",
                 [Keys.DetailAuthor] = "Author",
                 [Keys.DetailCommitter] = "Committer",

@@ -117,6 +117,50 @@ namespace KF.GitUI
                 if (log.Count < 9)
                     throw new System.Exception($"SMOKE FAIL: fixture has {log.Count} commits, expected >= 9");
 
+                // 40u) P2-b 分页加载（LoadHistoryPaged）：原实现硬编码 200 窗口，
+                //      >200 提交的仓库里更早历史永远看不到（实测 260 提交只到第 61 新）。
+                //      本断言用一个 260 提交的临时仓复现并验证修复。
+                {
+                    var pgDir = System.IO.Path.Combine(
+                        System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-paging-repo");
+                    DeleteDir(pgDir);
+                    System.IO.Directory.CreateDirectory(pgDir);
+                    var pgExe = s.Platform.Environment.GitExecutablePath;
+                    RunCli(pgExe, "init -q -b main", pgDir, out var pgErr, out var _);
+                    RunCli(pgExe, "config user.name smoke", pgDir, out pgErr, out var _);
+                    RunCli(pgExe, "config user.email smoke@local", pgDir, out pgErr, out var _);
+                    RunCli(pgExe, "config commit.gpgsign false", pgDir, out pgErr, out var _);
+                    for (var i = 1; i <= 260; i++)
+                    {
+                        System.IO.File.WriteAllText(System.IO.Path.Combine(pgDir, "t.txt"), "line " + i + "\n");
+                        RunCli(pgExe, "add -A", pgDir, out pgErr, out var _);
+                        RunCli(pgExe, "commit -q -m p" + i, pgDir, out pgErr, out var _);
+                    }
+                    using (var pg = GitSession.Open(pgDir))
+                    {
+                        var p1 = pg.LoadHistoryPaged(200, 0, null);
+                        if (p1.Items.Count != 200)
+                            throw new System.Exception($"SMOKE FAIL: page1 count={p1.Items.Count} expect 200");
+                        if (!p1.HasMore)
+                            throw new System.Exception("SMOKE FAIL: page1 must report HasMore (260 commits exist)");
+                        // 关键修复点：第二页必须真的拿到第 201 条（p60），而不是重复第一页内容
+                        var p2 = pg.LoadHistoryPaged(200, 1, null);
+                        if (p2.Items.Count != 60)
+                            throw new System.Exception($"SMOKE FAIL: page2 count={p2.Items.Count} expect 60");
+                        if (p2.HasMore)
+                            throw new System.Exception("SMOKE FAIL: page2 must be last (260 total)");
+                        if (p2.Items[0].Summary != "p60")
+                            throw new System.Exception($"SMOKE FAIL: page2 should start at p60, got {p2.Items[0].Summary}");
+                        // 无重叠：两页合起来必须是 260 条且无重复
+                        var seen = new HashSet<string>();
+                        foreach (var e in p1.Items) seen.Add(e.CommitID);
+                        foreach (var e in p2.Items) seen.Add(e.CommitID);
+                        if (seen.Count != 260)
+                            throw new System.Exception($"SMOKE FAIL: paged union={seen.Count} expect 260 (duplicates or gaps)");
+                    }
+                    DeleteDir(pgDir);
+                }
+
                 var commitIndex = new Dictionary<string, int>();
                 for (var i = 0; i < log.Count; i++) commitIndex[log[i].CommitID] = i;
 
@@ -3324,13 +3368,62 @@ namespace KF.GitUI
                 ? logEntries[graphTable.SelectedRow].CommitID : null;
 
             session.InvalidateCaches(); // refs 等可变数据失效（提交变更缓存保留：不可变）
-            logEntries = session.LoadHistory(200, graphFilterRevision);
+            var page = session.LoadHistoryPaged(HistoryPageSize, 0, graphFilterRevision);
+            logEntries = page.Items;
+            historyHasMore = page.HasMore;
+            historyPage = 0;
             BuildGraphPipeline();
             branchesPanel?.Refresh(); // refs 变化同步到左侧分支面板
+            UpdateLoadMoreButton();
 
             if (keepCommit != null)
                 for (var i = 0; i < logEntries.Count; i++)
                     if (logEntries[i].CommitID == keepCommit) { graphTable.Select(i); break; }
+        }
+
+        /// <summary>单页提交数（P2-b）。原为硬编码 200：超过就看不到更早历史。</summary>
+        private const int HistoryPageSize = 200;
+        private bool historyHasMore;
+        private int historyPage;
+        private Button loadMoreBtn;
+
+        /// <summary>P2-b：加载更早历史（在当前列表后追加一页，保持选中与滚动位置）。</summary>
+        private void LoadMoreHistory()
+        {
+            if (session == null || !historyHasMore) return;
+            loadMoreBtn.SetEnabled(false);
+            var nextPage = historyPage + 1;
+            var ctx = System.Threading.SynchronizationContext.Current;
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                try
+                {
+                    var page = session.LoadHistoryPaged(HistoryPageSize, nextPage, graphFilterRevision);
+                    ctx?.Post(_ =>
+                    {
+                        logEntries.AddRange(page.Items);
+                        historyHasMore = page.HasMore;
+                        historyPage = nextPage;
+                        BuildGraphPipeline();
+                        UpdateLoadMoreButton();
+                    }, null);
+                }
+                catch (Exception ex)
+                {
+                    ctx?.Post(_ =>
+                    {
+                        if (graphStatus != null) graphStatus.text = ex.Message;
+                        loadMoreBtn.SetEnabled(true);
+                    }, null);
+                }
+            });
+        }
+
+        private void UpdateLoadMoreButton()
+        {
+            if (loadMoreBtn == null) return;
+            loadMoreBtn.style.display = historyHasMore ? DisplayStyle.Flex : DisplayStyle.None;
+            loadMoreBtn.SetEnabled(historyHasMore);
         }
 
         /// <summary>标签页在 Dock 里是否处于激活状态。被切到后台的标签页其 rootVisualElement.panel 为 null
@@ -4015,6 +4108,11 @@ namespace KF.GitUI
             graphTable.RowSelected += ShowCommitDetail;
             graphScroll.Add(graphTable);
             graphPane.Add(graphScroll);
+            // P2-b：加载更早历史（无更多时隐藏——不给无意义的常驻按钮）
+            loadMoreBtn = new Button(LoadMoreHistory) { text = I18n.L(I18n.Keys.GraphLoadMore) };
+            loadMoreBtn.name = "btn-load-more";
+            loadMoreBtn.style.display = DisplayStyle.None;
+            graphPane.Add(loadMoreBtn);
             outer.Add(graphPane);
 
             // 右：上 改动文件树 / 下 提交详情

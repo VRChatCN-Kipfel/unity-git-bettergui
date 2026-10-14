@@ -151,7 +151,51 @@ namespace KF.GitUI
         /// </summary>
         public List<GitLogEntry> LoadHistory(int numberOfCommits, string revision)
         {
-            var task = new GitLogTask(platform, new GitObjectFactory(environment), null, numberOfCommits, CancellationToken.None)
+            return LoadHistoryPaged(numberOfCommits, 0, revision).Items;
+        }
+
+        /// <summary>分页加载结果。<see cref="HasMore"/> = 还有更早提交未取（用于「加载更多」按钮的可用性）。</summary>
+        public sealed class HistoryPage
+        {
+            public List<GitLogEntry> Items = new List<GitLogEntry>();
+            public bool HasMore;
+        }
+
+        /// <summary>
+        /// 分页加载历史（P2-b）。实现为「大窗口一次拉全 + 内存切页」：
+        /// 上游 GitLogTask 只支持 -n（且 LogEntryOutputProcessor 是 internal，无法在 GitExt
+        /// 复刻带 revision 起点的任务），故不在 git 层分页，而在内存里切。
+        /// 窗口默认 2000（远超 200 的旧硬编码），<paramref name="page"/> 从 0 起。
+        /// </summary>
+        public HistoryPage LoadHistoryPaged(int numberOfCommits, int page, string revision, string cursor = null)
+        {
+            var window = Math.Max(numberOfCommits, 1);
+            var all = LoadHistoryWindow(HistoryWindowSize, revision);
+
+            var skip = Math.Max(page, 0) * window;
+            if (skip >= all.Count)
+                return new HistoryPage { Items = new List<GitLogEntry>(), HasMore = false };
+
+            var take = Math.Min(window, all.Count - skip);
+            var items = all.GetRange(skip, take);
+            return new HistoryPage
+            {
+                Items = items,
+                HasMore = skip + take < all.Count,
+            };
+        }
+
+        /// <summary>内存分页窗口大小（P2-b）：一次拉多少条提交进内存。2000 覆盖绝大多数仓库。</summary>
+        private const int HistoryWindowSize = 2000;
+
+        /// <summary>拉取全量窗口（含 revision 祖先过滤），供内存分页复用。</summary>
+        private List<GitLogEntry> LoadHistoryWindow(int numberOfCommits, string revision)
+        {
+            // 参数必须用命名形式：GitLogTask 有多个重载，位置参数容易把 numberOfCommits
+            // 误绑到 file/CancellationToken 位（曾因此卡死冒烟进程）。
+            var task = new GitLogTask(platform, new GitObjectFactory(environment),
+                    file: null, numberOfCommits: Math.Max(numberOfCommits, 1),
+                    token: CancellationToken.None)
                 .Configure(platform.ProcessManager);
             Prepare(task);
             var result = task.RunSynchronously();
@@ -159,7 +203,12 @@ namespace KF.GitUI
                 throw new InvalidOperationException("git log failed: " + task.Errors);
 
             if (revision == null) return EnsureTopologicalOrder(result);
+            return FilterByRevision(result, revision);
+        }
 
+        /// <summary>内存祖先过滤（LoadHistory 的 revision 分支同语义，抽出供分页复用）。</summary>
+        private List<GitLogEntry> FilterByRevision(List<GitLogEntry> result, string revision)
+        {
             // 内存祖先过滤：从 ref 的提交出发沿父收集窗口内可达集
             var commitId = FindRevisionCommitId(revision);
             if (commitId == null) return new List<GitLogEntry>();
