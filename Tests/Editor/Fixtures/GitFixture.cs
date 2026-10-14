@@ -49,15 +49,15 @@ namespace KF.GitUI.Tests
         /// 若建仓漏了 init，错误会一路静默到 GitSession.Open 才暴露，
         /// 且报的是"不是 git 仓"这种离现场很远的消息。
         /// </summary>
-        protected void Require(string args)
+        public void Require(string args)
         {
             if (!Run(args))
                 throw new System.InvalidOperationException(
                     "fixture git command failed: git " + args + "\n  cwd=" + Dir + "\n  stderr=" + LastError);
         }
 
-        /// <summary>最近一次 git 调用的 stderr（失败诊断用）。</summary>
-        public string LastError { get; private set; } = string.Empty;
+        /// <summary>最近一次 git 调用的 stderr（失败诊断用；public 供调用方自建命令后读）。</summary>
+        public string LastError { get; protected set; } = string.Empty;
 
         /// <summary>写文件（相对仓路径）。</summary>
         protected void Write(string relPath, string content)
@@ -99,8 +99,18 @@ namespace KF.GitUI.Tests
 
         protected static string Quote(string s) => "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
 
+        /// <summary>额外要清理的路径（如 RemoteFixture 的 bare 仓）。子类在 Create 里追加。</summary>
+        private readonly System.Collections.Generic.List<string> extraDirs = new System.Collections.Generic.List<string>();
+
+        /// <summary>登记一个额外清理路径。</summary>
+        protected void TrackExtraDir(string dir)
+        {
+            if (!string.IsNullOrEmpty(dir)) extraDirs.Add(dir);
+        }
+
         public void Dispose()
         {
+            foreach (var d in extraDirs) FixtureUtil.DeleteDir(d);
             if (!string.IsNullOrEmpty(Dir)) FixtureUtil.DeleteDir(Dir);
         }
     }

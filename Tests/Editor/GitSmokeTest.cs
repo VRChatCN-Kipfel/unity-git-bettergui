@@ -2057,26 +2057,13 @@ namespace KF.GitUI.Tests
                 // 33) P1 标签推送/远程标签（本地裸远端 e2e：PushTag → RemoteTagExists → DeleteRemoteTag）
                 var tgDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-tagpush-repo");
                 var tgBare = tgDir + ".git";
-                DeleteDir(tgDir);
-                DeleteDir(tgBare);
-                System.IO.Directory.CreateDirectory(tgDir);
-                var gitExe7 = s.Platform.Environment.GitExecutablePath;
-                RunCli(gitExe7, "init -b main", tgDir, out var tErr, out var _);
-                RunCli(gitExe7, "config user.name smoke", tgDir, out tErr, out var _);
-                RunCli(gitExe7, "config user.email smoke@local", tgDir, out tErr, out var _);
-                RunCli(gitExe7, "config commit.gpgsign false", tgDir, out tErr, out var _);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(tgDir, "t.txt"), "tag me\n");
-                RunCli(gitExe7, "add t.txt", tgDir, out tErr, out var _);
-                RunCli(gitExe7, "commit -m base", tgDir, out tErr, out var _);
-                System.IO.Directory.CreateDirectory(tgBare); // cwd 须存在
-                RunCli(gitExe7, "init --bare", tgBare, out tErr, out var _);
-                if (!string.IsNullOrEmpty(tErr))
-                    throw new System.Exception("SMOKE FAIL: tagpush bare init: " + tErr);
-                using (var stg = GitSession.Open(tgDir))
+                using (var tf = RemoteFixture.Create(tgDir, s.Platform.Environment.GitExecutablePath,
+                    "main", tgBare))
                 {
-                    stg.RemoteAdd("origin", tgBare);
-                    stg.Push("origin", "main", true);
-                    var tgHead = stg.LoadHistory(1);
+                    tf.SeedAndPush("t.txt", "tag me\n", "base"); // 含 remote add origin + push
+                    using (var stg = GitSession.Open(tf.Dir))
+                    {
+                        var tgHead = stg.LoadHistory(1);
                     if (tgHead.Count != 1)
                         throw new System.Exception("SMOKE FAIL: tagpush head");
                     stg.CreateTag("v1", tgHead[0].CommitID, "release v1");
@@ -2093,9 +2080,9 @@ namespace KF.GitUI.Tests
                     if (!tgTexts.Any(t => t.StartsWith("Push tag to origin", StringComparison.Ordinal))
                         || !tgTexts.Any(t => t.StartsWith("Delete tag on origin", StringComparison.Ordinal)))
                         throw new System.Exception("SMOKE FAIL: tag push/delete menu missing");
+                    }
                 }
-                DeleteDir(tgDir);
-                DeleteDir(tgBare);
+                // 工作仓与 bare 仓均由 RemoteFixture.Dispose 清理
 
                 // 34) P1 提交模板/最近消息（RecentMessages 去重 + LoadCommitTemplate 文件读取 + 未配置 null）
                 var tmDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-template-repo");
