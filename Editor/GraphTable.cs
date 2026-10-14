@@ -126,11 +126,12 @@ namespace KF.GitUI
         }
 
         public void SetData(List<GitLogEntry> commits, RowPrinter rowPrinter,
-            Dictionary<string, List<GitSession.GitRefInfo>> refsByCommit = null)
+            Dictionary<string, List<GitSession.GitRefInfo>> refsByCommitMap = null)
         {
             log = commits;
             printer = rowPrinter;
             selectedRow = -1;
+            refsByCommit = refsByCommitMap; // S0-1：cell 构建（BuildMessageCell）也要读分组 refs
 
             // 图谱列宽度/缩进 = "行内槽位"口径（JetBrains per-cell graphWidth：每行按需压缩，
             // 不存在的泳道不占宽；全局 lane 只用于排序/着色——即用户要求的"实时计算需要占据的泳道"）
@@ -165,7 +166,7 @@ namespace KF.GitUI
                 rowEl.style.alignItems = Align.Center;
                 rowEl.style.paddingLeft = rowOffsets[r]; // 文本区从本行实际泳道尽头开始
 
-                if (refsByCommit != null && refsByCommit.TryGetValue(log[r].CommitID, out var refs))
+                if (refsByCommitMap != null && refsByCommitMap.TryGetValue(log[r].CommitID, out var refs))
                 {
                     // S3-1 / 矩阵 L14：按 Head→Tracked→Local→Remote→Tag 分组顺序绘制，
                     // 不再依赖 for-each-ref 的原始输出序（那会让 HEAD 埋在一堆分支里）
@@ -244,6 +245,139 @@ namespace KF.GitUI
                 case GitSession.RefType.Local: return I18n.L(I18n.Keys.RefTypeLocal);
                 case GitSession.RefType.Remote: return I18n.L(I18n.Keys.RefTypeRemote);
                 default: return I18n.L(I18n.Keys.RefTypeTag);
+            }
+        }
+
+        /// <summary>
+        /// 图谱列 cell（S0-1 / 契约 (a) 方案）：绘制该行的节点 + 在途边，用**行内相对坐标**。
+        /// 原 PaintGraph 用全表绝对坐标（r * RowHeight）；cell 内每行都是独立元素，
+        /// y 从 0 起算。边仍画到邻行中心（y = ±RowHeight/2），故在视觉上与邻行衔接。
+        /// </summary>
+        public VisualElement BuildGraphCell(int index)
+        {
+            var cell = new VisualElement();
+            cell.name = "graph-cell";
+            cell.style.height = RowHeight;
+            cell.style.width = graphWidthPx;
+            cell.style.position = Position.Relative;
+            // 数据填充与几何绘制分离：generateVisualContent 在每次复用/重绘时跑，
+            // 读的是当前 index（闭包），故必须确保 index 不会因复用而变化——
+            // 调用方（bindItem）每次都会新建 cell，不跨行复用，故闭包安全。
+            var rowIndex = index;
+            cell.generateVisualContent += mgc => PaintRow(mgc, rowIndex);
+            cell.RegisterCallback<ClickEvent>(OnGraphClicked);
+            return cell;
+        }
+
+        /// <summary>
+        /// 消息列 cell（S0-1）：refs 分组 chip + "ShortID Summary"。
+        /// 与原 SetData 内的行构建逻辑同源，抽出来供 MultiColumnListView 的
+        /// message Column 逐行调用。
+        /// </summary>
+        public VisualElement BuildMessageCell(int index)
+        {
+            if (index < 0 || index >= (log?.Count ?? 0)) return new VisualElement();
+            var e = log[index];
+
+            var row = new VisualElement();
+            row.style.flexDirection = FlexDirection.Row;
+            row.style.height = RowHeight;
+            row.style.alignItems = Align.Center;
+
+            if (refsByCommit != null && refsByCommit.TryGetValue(e.CommitID, out var refs))
+            {
+                // S3-1 / L14：Head→Tracked→Local→Remote→Tag 分组顺序
+                foreach (var g in RefGrouping.GroupForTable(refs))
+                    foreach (var rf in g.Refs)
+                        row.Add(MakeRefChip(rf));
+            }
+
+            var label = new Label($"  {e.ShortID}  {e.Summary}");
+            label.style.height = RowHeight;
+            label.style.unityTextAlign = TextAnchor.MiddleLeft;
+            label.style.fontSize = 12;
+            label.style.flexGrow = 1f;
+            label.tooltip = string.Format(I18n.L(I18n.Keys.GraphTooltipParents), string.Join(",", e.Parents))
+                + "\n" + string.Format(I18n.L(I18n.Keys.GraphTooltipFiles), e.Changes?.Count ?? 0);
+            row.Add(label);
+
+            // 选中底色（S0-3 的"只改旧/新两行"能力在此复用：cell 级即天然只影响一行）
+            if (index == selectedRow)
+                row.style.backgroundColor = new Color(0.25f, 0.45f, 0.75f, 0.55f);
+
+            var rowNo = index;
+            row.RegisterCallback<ClickEvent>(_ => Select(rowNo));
+            GitContextMenu.Attach(row, () =>
+            {
+                Select(rowNo);
+                return ContextActionProvider?.Invoke(rowNo) ?? NoActions;
+            });
+            return row;
+        }
+
+        private Dictionary<string, List<GitSession.GitRefInfo>> refsByCommit;
+
+        /// <summary>
+        /// 单行图谱绘制（S0-1）：行内相对坐标，只画该行的节点 + 在途边。
+        /// 与 PaintGraph 的区别仅在坐标系（y=0 为行中心），几何/配色/箭头逻辑完全一致。
+        /// </summary>
+        private void PaintRow(MeshGenerationContext mgc, int r)
+        {
+            var painter = mgc.painter2D;
+            if (painter == null || printer == null || r < 0 || r >= printer.Rows) return;
+
+            var cy = RowHeight / 2f; // 行中心（相对坐标）
+
+            // 边（先画，节点压上）
+            foreach (var e in printer.GetEdgesInRow(r))
+            {
+                var fromNode = e.IsDown ? e.UpNode : e.DownNode;
+                var x1 = LaneWidth * (fromNode == r ? printer.GetNodePosition(r) : e.FromPosition) + LaneWidth / 2f;
+                var y1 = cy;
+                if (e.Kind == RowPrinter.RenderKind.ArrowDown || e.Kind == RowPrinter.RenderKind.ArrowUp)
+                {
+                    painter.strokeColor = LaneColor(printer.LayoutIndex(e.UpNode));
+                    PaintArrow(painter, x1, y1, e.Kind == RowPrinter.RenderKind.ArrowDown);
+                    continue;
+                }
+                var selected = (r == selectedRow || (e.IsDown ? e.DownNode == selectedRow : e.UpNode == selectedRow));
+                painter.lineWidth = selected ? 1.0f : 0.4f;
+                painter.strokeColor = LaneColor(printer.LayoutIndex(e.UpNode >= 0 ? e.UpNode : r));
+                var x2 = LaneWidth * (e.NodeTargetRow >= 0 ? printer.GetNodePosition(e.NodeTargetRow) : e.ToPosition) + LaneWidth / 2f;
+                var y2 = cy + (e.IsDown ? RowHeight / 2f : -RowHeight / 2f); // 邻行中心
+                painter.BeginPath();
+                painter.MoveTo(new Vector2(x1, y1));
+                painter.LineTo(new Vector2(x2, y2));
+                painter.Stroke();
+            }
+
+            // 节点
+            foreach (var n in printer.GetNodesInRow(r))
+            {
+                var x0 = LaneWidth * printer.GetNodePosition(r) + LaneWidth / 2f;
+                var y0 = cy;
+                var color = LaneColor(printer.LayoutIndex(r));
+                if (r == selectedRow)
+                {
+                    // 选中：同色圆环套在点外（无黑边）
+                    painter.lineWidth = 1.4f;
+                    painter.strokeColor = color;
+                    painter.BeginPath();
+                    painter.Arc(new Vector2(x0, y0), NodeRadius + 2.5f, Angle.Degrees(0f), Angle.Degrees(360f), ArcDirection.Clockwise);
+                    painter.Stroke();
+                }
+                painter.fillColor = color;
+                painter.BeginPath();
+                painter.Arc(new Vector2(x0, y0), NodeRadius, Angle.Degrees(0f), Angle.Degrees(360f), ArcDirection.Clockwise);
+                painter.Fill();
+
+                if (n.IsHead)
+                {
+                    painter.fillColor = Color.white;
+                    painter.BeginPath();
+                    painter.Arc(new Vector2(x0, y0), 1.8f, Angle.Degrees(0f), Angle.Degrees(360f), ArcDirection.Clockwise);
+                    painter.Fill();
+                }
             }
         }
 

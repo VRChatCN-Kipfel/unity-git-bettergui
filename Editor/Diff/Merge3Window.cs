@@ -18,7 +18,6 @@ namespace KF.GitUI
         private GitSession session;
         private List<string> conflictPaths = new List<string>();
         private string currentPath;
-        private bool loading;
         private string error = string.Empty;
         private bool rebaseMode;
         private Label oursLabel;
@@ -315,7 +314,6 @@ namespace KF.GitUI
         {
             if (index < 0 || index >= conflictPaths.Count) return;
             currentPath = conflictPaths[index];
-            loading = true;
             headerLabel.text = string.Format(I18n.L(I18n.Keys.Merge3File), currentPath)
                 + (rebaseMode ? "   " + I18n.L(I18n.Keys.Merge3RebaseSwapNote) : "");
             if (fileList != null) fileList.SetSelectionWithoutNotify(new[] { index });
@@ -336,7 +334,7 @@ namespace KF.GitUI
                 }
                 catch (Exception ex)
                 {
-                    ctx?.Post(_ => { loading = false; error = ex.Message; headerLabel.text = error; }, null);
+                    ctx?.Post(_ => { error = ex.Message; headerLabel.text = error; }, null);
                 }
             });
         }
@@ -350,7 +348,6 @@ namespace KF.GitUI
         {
             if (path != currentPath) return;
             cache[path] = blobs;
-            loading = false;
             if (oursLabel == null || theirsLabel == null || baseLabel == null) return;
 
             // 词级高亮：对 ours↔theirs 行做逐行配对（DiffRows 风格）；两侧文本 + 行级底色由 label 样式承担

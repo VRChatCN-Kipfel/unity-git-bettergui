@@ -667,6 +667,42 @@ namespace KF.GitUI
                         UnityEngine.Debug.Log($"[gitui] SMOKE arrowHits stable at {after} across 200 rebuilds");
                     }
                     DeleteDir(leakDir);
+
+                    // 40y) S0-1 第一批：cell 构建器形状（BuildGraphCell / BuildMessageCell）。
+                    //      契约 (a) 方案：图谱列固定宽 + 消息列弹性，两个 Column。
+                    //      此处只锁 cell 自身契约（不依赖窗口实例）：
+                    //      graph cell 高 = RowHeight、宽 = graphWidthPx（固定列宽口径）；
+                    //      message cell 高 = RowHeight 且含 refs chip + 消息 Label。
+                    {
+                        var gc = new GraphTable();
+                        var cellLog = s.LoadHistory(20);
+                        var cellIdx = new Dictionary<string, int>();
+                        for (var i = 0; i < cellLog.Count; i++) cellIdx[cellLog[i].CommitID] = i;
+                        var cellPrinter = RowPrinter.Build(
+                            PermanentLinearGraph.Build(cellLog, cellIdx),
+                            GraphLayout.Build(PermanentLinearGraph.Build(cellLog, cellIdx)),
+                            EdgesInRow.Build(PermanentLinearGraph.Build(cellLog, cellIdx)),
+                            new HashSet<int>());
+                        gc.SetData(cellLog, cellPrinter, refsByCommitMap: null);
+
+                        var gCell = gc.BuildGraphCell(0);
+                        // style.width/height 是 Length 结构体，取数值要 .value.value
+                        if (gCell == null || gCell.style.height.value.value != GraphTable.RowHeight)
+                            throw new System.Exception(
+                                $"SMOKE FAIL: graph cell height {gCell?.style.height.value.value} expect {GraphTable.RowHeight}");
+                        if (gCell.style.width.value.value <= 0f)
+                            throw new System.Exception("SMOKE FAIL: graph cell width must be positive (fixed column)");
+                        // 越界行必须给空 cell 而非抛（ListView 复用/快速滚动会碰到）
+                        var oob = gc.BuildMessageCell(9999);
+                        if (oob == null || oob.childCount != 0)
+                            throw new System.Exception("SMOKE FAIL: out-of-range message cell must be empty");
+
+                        var mCell = gc.BuildMessageCell(0);
+                        if (mCell == null || mCell.style.height.value.value != GraphTable.RowHeight)
+                            throw new System.Exception("SMOKE FAIL: message cell height");
+                        if (mCell.Q<Label>() == null)
+                            throw new System.Exception("SMOKE FAIL: message cell must contain the summary label");
+                    }
                 }
 
                 // 19) 分支面板右键动作集（当前/其它本地/远程/标签 + 上游子菜单无重命名 + 无远程时 Push 禁用）
@@ -2707,7 +2743,6 @@ namespace KF.GitUI
         {
             if (session == null || templateBtn == null) return;
             var gm = new GenericMenu();
-            var filled = false;
 
             // 最近消息：会话内提交优先，git log 兜底
             var recents = new List<string>(sessionMessages);
