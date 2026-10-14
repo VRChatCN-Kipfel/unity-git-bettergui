@@ -149,6 +149,9 @@ namespace KF.GitUI
                 [Keys.RefTypeLocal] = "local branch",
                 [Keys.RefTypeRemote] = "remote branch",
                 [Keys.RefTypeTag] = "tag",
+                [Keys.CommitPinentryHint] = "gpg-agent's pinentry is unavailable or timed out. Configure a working pinentry program (e.g. GpgWindowsHello) and retry — the passphrase itself was not rejected.",
+                [Keys.CommitAllToggle] = "Commit All (include unstaged tracked changes)",
+                [Keys.CommitAllHint] = "Stages every tracked modification before committing. Untracked files stay out — check them in Changes if you want them included.",
                 [Keys.DetailHash] = "Hash",
                 [Keys.DetailAuthor] = "Author",
                 [Keys.DetailCommitter] = "Committer",
@@ -442,11 +445,20 @@ namespace KF.GitUI
                     Table[kv.Key] = kv.Value ?? Table[kv.Key];
         }
 
-        /// <summary>取键值；缺失键返回键名（+告警），冒烟可断言 All 覆盖全部使用键。</summary>
+        /// <summary>已告警过的缺失键（P2-d）：同键只报一次，避免在 Update/repaint
+        /// 路径上每帧刷屏——早期实测拼错一个键会让控制台被同一行灌满，
+        /// 反而把其它有用日志冲掉。可诊断性不降：首次仍完整打印键名。</summary>
+        private static readonly HashSet<string> WarnedMissingKeys = new HashSet<string>();
+
+        /// <summary>取键值；缺失键返回键名（+一次性告警），冒烟可断言 All 覆盖全部使用键。</summary>
         public static string L(string key)
         {
             if (Table.TryGetValue(key, out var text)) return text;
-            Debug.LogWarning("[i18n] missing key: " + key);
+            lock (WarnedMissingKeys)
+            {
+                if (WarnedMissingKeys.Add(key))
+                    Debug.LogWarning("[i18n] missing key: " + key);
+            }
             return key;
         }
 

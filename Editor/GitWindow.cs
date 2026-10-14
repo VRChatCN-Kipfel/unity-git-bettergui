@@ -323,6 +323,44 @@ namespace KF.GitUI
                 if (GitSession.DetectGpgError("fatal: empty commit message"))
                     throw new System.Exception("SMOKE FAIL: gpg detect false positive");
 
+                // 40s) S3-10 / C15 提交失败分档探测（ClassifyCommitFailure 纯函数）。
+                //      关键不变量：pinentry 优先于 gpg——pinentry 失败的 stderr 常同时
+                //      含 "gpg failed to sign"，先判 gpg 会把可修问题误报成签名问题。
+                {
+                    if (GitSession.ClassifyCommitFailure("fatal: empty commit message")
+                        != GitSession.CommitFailureKind.Other)
+                        throw new System.Exception("SMOKE FAIL: unrelated stderr must classify Other");
+                    if (GitSession.ClassifyCommitFailure("error: gpg failed to sign the data")
+                        != GitSession.CommitFailureKind.GpgSign)
+                        throw new System.Exception("SMOKE FAIL: gpg-only stderr must classify GpgSign");
+                    // 纯 pinentry 特征
+                    foreach (var pinErr in new[]
+                    {
+                        "gpg: problem with the agent: No pinentry",
+                        "gpg: Inappropriate ioctl for device",
+                        "gpg: can't connect to the agent",
+                        "gpg: unable to open the agent",
+                    })
+                    {
+                        if (!GitSession.DetectPinentryError(pinErr))
+                            throw new System.Exception($"SMOKE FAIL: pinentry detect missed: {pinErr}");
+                    }
+                    if (GitSession.DetectPinentryError("fatal: empty commit message"))
+                        throw new System.Exception("SMOKE FAIL: pinentry detect false positive");
+                    // 混合 stderr：pinentry 必须赢
+                    var mixed = "gpg: problem with the agent: No pinentry\n"
+                        + "error: gpg failed to sign the data\nfatal: writing commit object failed";
+                    if (GitSession.ClassifyCommitFailure(mixed) != GitSession.CommitFailureKind.Pinentry)
+                        throw new System.Exception("SMOKE FAIL: mixed stderr must resolve to Pinentry (priority)");
+                    // 大小写不敏感（git 在不同平台下的措辞不一致）
+                    if (!GitSession.DetectPinentryError("GPG: PROBLEM WITH THE AGENT"))
+                        throw new System.Exception("SMOKE FAIL: pinentry detect should be case-insensitive");
+                    // 空/null 安全
+                    if (GitSession.ClassifyCommitFailure(null) != GitSession.CommitFailureKind.Other
+                        || GitSession.ClassifyCommitFailure("") != GitSession.CommitFailureKind.Other)
+                        throw new System.Exception("SMOKE FAIL: empty stderr must classify Other");
+                }
+
                 // 14) Commit 页结构 + 文件/目录语境右键（静态 Builder 断言）
                 if (root.Q<VisualElement>("toolbar") == null
                     || root.Q<Button>("tab-log") == null || root.Q<Button>("tab-commit") == null
@@ -2345,6 +2383,60 @@ namespace KF.GitUI
                 DeleteDir(authDir);
             }
 
+            // 40t) S3-10 / C10 Commit All 端到端：git add -u 只暂存已跟踪文件的改动，
+            //      **不**带入未跟踪文件（JetBrains 语义）。上游 GitAddTask 无参构造是
+            //      add -A（含未跟踪），故用自研 GitAddTrackedTask。
+            //      本块自给自足：自开 session 取 git 路径，不依赖外层冒烟 session
+            //      （其作用域与生命周期都不同，借用来写夹具会让两者互相牵动）。
+            {
+                using (var caRoot = GitSession.Open(Environment.CurrentDirectory))
+                {
+                    var caDir = System.IO.Path.Combine(
+                        System.IO.Path.GetDirectoryName(caRoot.ProjectPath), "e2e-commit-all-repo");
+                    DeleteDir(caDir);
+                    System.IO.Directory.CreateDirectory(caDir);
+                    var caExe = caRoot.Platform.Environment.GitExecutablePath;
+                    RunCli(caExe, "init -b main", caDir, out var caErr, out var _);
+                    RunCli(caExe, "config user.name smoke", caDir, out caErr, out var _);
+                    RunCli(caExe, "config user.email smoke@local", caDir, out caErr, out var _);
+                    RunCli(caExe, "config commit.gpgsign false", caDir, out caErr, out var _);
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(caDir, "tracked.txt"), "v1\n");
+                    using (var ca = GitSession.Open(caDir))
+                    {
+                        ca.Stage(new[] { "tracked.txt" });
+                        ca.Commit("seed", null, false, false, false);
+                    }
+                    // 改一个已跟踪文件 + 新增一个未跟踪文件
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(caDir, "tracked.txt"), "v2\n");
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(caDir, "newfile.txt"), "untracked\n");
+                    using (var ca = GitSession.Open(caDir))
+                    {
+                        ca.StageTracked();   // ← C10 的动作
+                        var st = ca.LoadStatus();
+                        var trackedStaged = false;
+                        var untrackedStaged = false;
+                        foreach (var en in st.Entries)
+                        {
+                            if (en.Path == "tracked.txt" && en.Staged) trackedStaged = true;
+                            if (en.Path == "newfile.txt" && en.Staged) untrackedStaged = true;
+                        }
+                        if (!trackedStaged)
+                            throw new System.Exception("SMOKE FAIL: StageTracked should stage the modified tracked file");
+                        if (untrackedStaged)
+                            throw new System.Exception("SMOKE FAIL: StageTracked must NOT stage untracked files (would be add -A)");
+                        // 从未跟踪文件的 Status 视角再看一次（Untracked 标记必须仍在）
+                        if (!st.Entries.Any(en => en.Path == "newfile.txt" && en.Untracked))
+                            throw new System.Exception("SMOKE FAIL: untracked file should remain untracked");
+                        // 提交后历史应有该提交
+                        ca.Commit("commit all", null, false, false, false);
+                        var hist = ca.LoadHistory(3);
+                        if (hist.Count == 0 || hist[0].Summary != "commit all")
+                            throw new System.Exception("SMOKE FAIL: commit all did not land");
+                    }
+                    DeleteDir(caDir);
+                }
+            }
+
             // 恢复进入冒烟前的语言（EditorApplication.Exit 会终止进程，但保持对称、
             // 且若将来有人把 Exit 改成 return 也不泄漏状态）
             I18n.ApplyLanguage(smokeLangBefore);
@@ -2660,10 +2752,16 @@ namespace KF.GitUI
             var author = authorField != null && !string.IsNullOrWhiteSpace(authorField.value)
                 ? authorField.value.Trim() : null;
             var ctx = System.Threading.SynchronizationContext.Current;
+            var commitAll = optCommitAll != null && optCommitAll.value;
             System.Threading.Tasks.Task.Run(() =>
             {
                 try
                 {
+                    // S3-10 / C10：Commit All —— 用 git add -u 把全部 tracked 改动纳入暂存。
+                    // 用 -u（而非 -A）以排除未跟踪文件：JetBrains 同语义，
+                    // 未跟踪文件是否入库应由用户在 Changes 区手动勾选决定。
+                    if (commitAll && session != null)
+                        session.StageTracked();
                     session?.Commit(summary, body, amend, signoff, noVerify, author);
                     ctx?.Post(_ =>
                     {
@@ -2684,8 +2782,18 @@ namespace KF.GitUI
                     ctx?.Post(_ =>
                     {
                         var msg = ex.Message;
-                        if (GitSession.DetectGpgError(msg))
-                            msg += "\n" + I18n.L(I18n.Keys.CommitGpgHint);
+                        // S3-10 / C15：按失败类型给不同提示。pinentry 优先于 gpg——
+                        // pinentry 失败的 stderr 常同时含 "gpg failed to sign"，
+                        // 先判 gpg 会把可修的 pinentry 问题误报成签名问题
+                        switch (GitSession.ClassifyCommitFailure(msg))
+                        {
+                            case GitSession.CommitFailureKind.Pinentry:
+                                msg += "\n" + I18n.L(I18n.Keys.CommitPinentryHint);
+                                break;
+                            case GitSession.CommitFailureKind.GpgSign:
+                                msg += "\n" + I18n.L(I18n.Keys.CommitGpgHint);
+                                break;
+                        }
                         SetCommitError(msg);
                         UpdateCommitButton();
                     }, null);
@@ -3631,6 +3739,8 @@ namespace KF.GitUI
         private Toggle optAmend;
         private Toggle optSignoff;
         private Toggle optNoVerify;
+        private Toggle optCommitAll; // S3-10 / C10：无 staged 时提交全部 tracked 改动
+        private const string PrefCommitAll = "kf.gitui.commit.all";
         private TextField authorField;
         private Label authorMismatch;
         private Label commitError;
@@ -4042,6 +4152,23 @@ namespace KF.GitUI
             opts.Add(optSignoff);
             opts.Add(optNoVerify);
             editor.Add(opts);
+
+            // S3-10 / C10：Commit All 开关（无 staged 时允许直接提交全部 tracked 改动）。
+            // JetBrains GitStageCommitPanel.kt:107-116 语义；偏好经 EditorPrefs 持久化。
+            var commitAllRow = new VisualElement();
+            commitAllRow.style.flexDirection = FlexDirection.Row;
+            commitAllRow.style.alignItems = Align.Center;
+            commitAllRow.style.paddingTop = 2;
+            optCommitAll = new Toggle(I18n.L(I18n.Keys.CommitAllToggle));
+            optCommitAll.tooltip = I18n.L(I18n.Keys.CommitAllHint);
+            optCommitAll.value = EditorPrefs.GetBool(PrefCommitAll, false);
+            optCommitAll.RegisterValueChangedCallback(v =>
+            {
+                EditorPrefs.SetBool(PrefCommitAll, v.newValue);
+                UpdateCommitButton();
+            });
+            commitAllRow.Add(optCommitAll);
+            editor.Add(commitAllRow);
 
             // S2-10：Author 覆盖（矩阵 C7/C8；JetBrains GitCommitOptions.kt:91 语义）
             var authorRow = new VisualElement();

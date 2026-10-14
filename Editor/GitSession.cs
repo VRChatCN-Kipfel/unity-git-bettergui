@@ -476,6 +476,17 @@ namespace KF.GitUI
             RunOp("git add", new GitAddTask(platform, paths).Configure(platform.ProcessManager));
         }
 
+        /// <summary>
+        /// 暂存全部已跟踪文件的改动（git add -u）——Commit All 的基础（S3-10 / C10）。
+        /// 不用 add -A：那会连带未跟踪文件一起入库，而 JetBrains 语义是排除未跟踪
+        /// （是否纳入应由用户在 Changes 区手动决定）。
+        /// </summary>
+        public void StageTracked()
+        {
+            RunOp("git add -u", new KF.GitUI.GitExt.GitAddTrackedTask(platform)
+                .Configure(platform.ProcessManager));
+        }
+
         /// <summary>取消暂存（git reset HEAD -- paths；不丢工作区改动）。</summary>
         public void Unstage(IEnumerable<string> paths)
         {
@@ -504,6 +515,55 @@ namespace KF.GitUI
             return errors != null
                 && (errors.Contains("gpg failed to sign the data", StringComparison.Ordinal)
                     || errors.Contains("failed to sign the data", StringComparison.Ordinal));
+        }
+
+        /// <summary>
+        /// pinentry 失败探测（S3-10 / 矩阵 C15：JetBrains GitPinentryProblemDetector）。
+        /// pinentry 是 gpg-agent 的密码输入前端：不可用/超时/无法弹窗时，
+        /// gpg 报的错与「签名失败」不同（用户在 UI 上要做的事也不同：
+        /// 前者要修 pinentry 配置，后者只需重新输入口令）。
+        /// </summary>
+        public static bool DetectPinentryError(string errors)
+        {
+            if (errors == null) return false;
+            foreach (var needle in new[]
+            {
+                "pinentry",
+                "Inappropriate ioctl for device",
+                "gpg: problem with the agent",
+                "can't connect to the agent",
+                "unable to open the agent",
+            })
+            {
+                if (errors.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 提交失败的分类（S3-10 / C14+C15）。UI 据其给不同文案——
+        /// 用户看到 "pinentry 不可用" 与 "gpg 签名失败" 要采取的行动完全不同。
+        /// </summary>
+        public enum CommitFailureKind
+        {
+            Other,
+            NothingStaged,
+            ConflictInProgress,
+            GpgSign,
+            Pinentry,
+        }
+
+        /// <summary>
+        /// 按 stderr 分档（C15）。判定顺序有意为之：pinentry 优先于 gpg——
+        /// pinentry 失败的 stderr 里常同时含 "gpg failed to sign"，
+        /// 若先判 gpg 会把可修的 pinentry 问题误报成签名问题。
+        /// </summary>
+        public static CommitFailureKind ClassifyCommitFailure(string errors)
+        {
+            if (string.IsNullOrEmpty(errors)) return CommitFailureKind.Other;
+            if (DetectPinentryError(errors)) return CommitFailureKind.Pinentry;
+            if (DetectGpgError(errors)) return CommitFailureKind.GpgSign;
+            return CommitFailureKind.Other;
         }
 
         /// <summary>重置当前分支到指定提交（--soft/--mixed/--hard，带确认由 UI 层负责）。</summary>
