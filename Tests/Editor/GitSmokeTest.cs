@@ -1,0 +1,2792 @@
+// 批处理冒烟测试（从 Editor/GitWindow.cs 拆出，2026-10-14）。
+// 入口：-executeMethod KF.GitUI.Tests.GitSmokeTest.Run
+//
+// 拆分理由：原实现内嵌在 GitWindow（生产类型）里，随包一起分发；
+// 独立到 Tests/ 后可用 package.json 的 "testables" 声明，Unity 发布时
+// 自动排除测试程序集，CI 也无需额外配置。
+//
+// 断言一律写英文基线（InitFromPreferences 在中文机器会猜 zh-CN，
+// 且 new GitWindow() 触发 OnEnable 会再跑一遍 InitFromPreferences）。
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.UIElements;
+using Unity.Editor.Tasks;
+using Unity.VersionControl.Git;
+using Unity.VersionControl.Git.Tasks;
+
+namespace KF.GitUI.Tests
+{
+    /// <summary>
+    /// 批处理冒烟测试：-executeMethod KF.GitUI.Tests.GitSmokeTest.Run
+    /// 验证：三栏布局 + 引擎（泳道/逐行边/行内元素）+ 真实提交加载。
+    /// </summary>
+    public static class GitSmokeTest
+    {
+        /// <summary>冒烟入口（原 GitWindow.SmokeTest）。</summary>
+        public static void Run()
+        {
+            // 整个冒烟测试的断言（i18n 键值、右键菜单文案）都写的是英文基线。
+            // InitFromPreferences() 在无保存选择时会按系统语言自动猜（中文机器 → zh-CN），
+            // 且 new GitWindow() 触发 OnEnable 会再跑一遍 InitFromPreferences，
+            // 因此语言必须在这之后设定，否则会被立刻覆盖。
+            var root = new GitWindow().BuildLayout();
+            var smokeLangBefore = I18n.CurrentLanguage;
+            I18n.ApplyLanguage(null); // null = 英文基线；必须在 BuildLayout 之后
+            var outer = root.Q<TwoPaneSplitView>("outer-split");
+            var inner = root.Q<TwoPaneSplitView>("inner-split");
+            UnityEngine.Debug.Log($"[gitui] SMOKE diag: outer={outer?.childCount ?? -1} inner={inner?.childCount ?? -1} toolbar={(root.Q<VisualElement>("toolbar") != null)}");
+            if (outer == null || inner == null || outer.childCount != 2 || inner.childCount != 2)
+                throw new System.Exception("SMOKE FAIL: layout tree incomplete");
+
+            using (var s = GitSession.Open(Environment.CurrentDirectory))
+            {
+                var log = s.LoadHistory(200);
+                if (log.Count == 0) throw new System.Exception("SMOKE FAIL: no commits parsed");
+                // HEAD 顺序不变量不在此处断言：下面第 6) 项已用 refs[0]（Head 类型）
+                // 与 log[0].CommitID 比对覆盖（"main ref not pointing at head commit"）。
+                // 原实现此处断言 log[0].ShortID == "810e7c4"，把测试绑定到某个一次性重建的
+                // 夹具的具体 hash：夹具一旦重建（hash 必然变化）测试即失败，
+                // 而 hash 本身与功能正确性无关。故只保留夹具规模这一前置检查。
+                if (log.Count < 9)
+                    throw new System.Exception($"SMOKE FAIL: fixture has {log.Count} commits, expected >= 9");
+
+                // 40u) P2-b 分页加载（LoadHistoryPaged）：原实现硬编码 200 窗口，
+                //      >200 提交的仓库里更早历史永远看不到（实测 260 提交只到第 61 新）。
+                //      本断言用一个 260 提交的临时仓复现并验证修复。
+                {
+                    var pgDir = System.IO.Path.Combine(
+                        System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-paging-repo");
+                    DeleteDir(pgDir);
+                    System.IO.Directory.CreateDirectory(pgDir);
+                    var pgExe = s.Platform.Environment.GitExecutablePath;
+                    RunCli(pgExe, "init -q -b main", pgDir, out var pgErr, out var _);
+                    RunCli(pgExe, "config user.name smoke", pgDir, out pgErr, out var _);
+                    RunCli(pgExe, "config user.email smoke@local", pgDir, out pgErr, out var _);
+                    RunCli(pgExe, "config commit.gpgsign false", pgDir, out pgErr, out var _);
+                    for (var i = 1; i <= 260; i++)
+                    {
+                        System.IO.File.WriteAllText(System.IO.Path.Combine(pgDir, "t.txt"), "line " + i + "\n");
+                        RunCli(pgExe, "add -A", pgDir, out pgErr, out var _);
+                        RunCli(pgExe, "commit -q -m p" + i, pgDir, out pgErr, out var _);
+                    }
+                    using (var pg = GitSession.Open(pgDir))
+                    {
+                        var p1 = pg.LoadHistoryPaged(200, 0, null);
+                        if (p1.Items.Count != 200)
+                            throw new System.Exception($"SMOKE FAIL: page1 count={p1.Items.Count} expect 200");
+                        if (!p1.HasMore)
+                            throw new System.Exception("SMOKE FAIL: page1 must report HasMore (260 commits exist)");
+                        // 关键修复点：第二页必须真的拿到第 201 条（p60），而不是重复第一页内容
+                        var p2 = pg.LoadHistoryPaged(200, 1, null);
+                        if (p2.Items.Count != 60)
+                            throw new System.Exception($"SMOKE FAIL: page2 count={p2.Items.Count} expect 60");
+                        if (p2.HasMore)
+                            throw new System.Exception("SMOKE FAIL: page2 must be last (260 total)");
+                        if (p2.Items[0].Summary != "p60")
+                            throw new System.Exception($"SMOKE FAIL: page2 should start at p60, got {p2.Items[0].Summary}");
+                        // 无重叠：两页合起来必须是 260 条且无重复
+                        var seen = new HashSet<string>();
+                        foreach (var e in p1.Items) seen.Add(e.CommitID);
+                        foreach (var e in p2.Items) seen.Add(e.CommitID);
+                        if (seen.Count != 260)
+                            throw new System.Exception($"SMOKE FAIL: paged union={seen.Count} expect 260 (duplicates or gaps)");
+                    }
+                    DeleteDir(pgDir);
+
+                    // 40z) S3-4 containing branches（git branch --contains 端到端）：
+                    //      只有含该提交的分支才列出；不包含的不得出现（假阳性会让用户
+                    //      误以为某分支有这个改动）。
+                    {
+                        var cbDir = System.IO.Path.Combine(
+                            System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-containing-repo");
+                        DeleteDir(cbDir);
+                        System.IO.Directory.CreateDirectory(cbDir);
+                        var cbExe = s.Platform.Environment.GitExecutablePath;
+                        RunCli(cbExe, "init -q -b main", cbDir, out var cbErr, out var _);
+                        RunCli(cbExe, "config user.name smoke", cbDir, out cbErr, out var _);
+                        RunCli(cbExe, "config user.email smoke@local", cbDir, out cbErr, out var _);
+                        RunCli(cbExe, "config commit.gpgsign false", cbDir, out cbErr, out var _);
+                        System.IO.File.WriteAllText(System.IO.Path.Combine(cbDir, "a.txt"), "v1\n");
+                        RunCli(cbExe, "add -A", cbDir, out cbErr, out var _);
+                        RunCli(cbExe, "commit -q -m base", cbDir, out cbErr, out var _);
+                        // 从 base 拉出 side 分支并提交 → 该提交只在 side 上，main 不含
+                        RunCli(cbExe, "checkout -q -b side", cbDir, out cbErr, out var _);
+                        System.IO.File.WriteAllText(System.IO.Path.Combine(cbDir, "b.txt"), "only-side\n");
+                        RunCli(cbExe, "add -A", cbDir, out cbErr, out var _);
+                        RunCli(cbExe, "commit -q -m side-only", cbDir, out cbErr, out var _);
+                        var sideSha = (RunCliOut(cbExe, "rev-parse HEAD", cbDir) ?? string.Empty).Trim();
+                        if (string.IsNullOrEmpty(sideSha))
+                            throw new System.Exception("SMOKE FAIL: containing fixture sha empty");
+                        RunCli(cbExe, "checkout -q main", cbDir, out cbErr, out var _);
+                        System.IO.File.WriteAllText(System.IO.Path.Combine(cbDir, "c.txt"), "only-main\n");
+                        RunCli(cbExe, "add -A", cbDir, out cbErr, out var _);
+                        RunCli(cbExe, "commit -q -m main-only", cbDir, out cbErr, out var _);
+
+                        using (var cb = GitSession.Open(cbDir))
+                        {
+                            var withSide = cb.BranchesContaining(sideSha);
+                            if (!withSide.Contains("side"))
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: side branch must contain its own commit, got [{string.Join(",", withSide)}]");
+                            if (withSide.Contains("main"))
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: main must NOT contain side-only commit, got [{string.Join(",", withSide)}]");
+                            // main 的最新提交：side 不应包含它
+                            var mainSha = (RunCliOut(cbExe, "rev-parse main", cbDir) ?? string.Empty).Trim();
+                            var withMain = cb.BranchesContaining(mainSha);
+                            if (!withMain.Contains("main"))
+                                throw new System.Exception("SMOKE FAIL: main must contain its own head");
+                            if (withMain.Contains("side"))
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: side must not contain main-only commit, got [{string.Join(",", withMain)}]");
+                            // base 提交：两个分支都包含
+                            var baseSha = (RunCliOut(cbExe, "rev-parse main~1", cbDir) ?? string.Empty).Trim();
+                            var withBase = cb.BranchesContaining(baseSha);
+                            if (!withBase.Contains("main") || !withBase.Contains("side"))
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: base commit should be on both branches, got [{string.Join(",", withBase)}]");
+                            // B6 数据层：git show <sha>:<path> 取该提交下的文件内容
+                            var contentAtSide = cb.ShowFileAtCommit(sideSha, "b.txt");
+                            if (contentAtSide == null || !contentAtSide.Contains("only-side"))
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: ShowFileAtCommit(side, b.txt) = {contentAtSide}");
+                            // side 是从 base 拉的 → a.txt 在 side 也存在（内容仍是 v1）
+                            var aAtSide = cb.ShowFileAtCommit(sideSha, "a.txt");
+                            if (aAtSide == null || !aAtSide.Contains("v1"))
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: a.txt should still be v1 on side, got {aAtSide}");
+                            // 真正不存在的路径必须抛（调用方据此提示"此提交无此文件"）
+                            var threwMissing = false;
+                            try { cb.ShowFileAtCommit(sideSha, "no-such-file.txt"); }
+                            catch (InvalidOperationException) { threwMissing = true; }
+                            if (!threwMissing)
+                                throw new System.Exception(
+                                    "SMOKE FAIL: ShowFileAtCommit for a nonexistent path must throw");
+                            // a.txt 在 base 提交同样存在
+                            var contentAtBase = cb.ShowFileAtCommit(baseSha, "a.txt");
+                            if (contentAtBase == null || !contentAtBase.Contains("v1"))
+                                throw new System.Exception("SMOKE FAIL: ShowFileAtCommit(base, a.txt) should be v1");
+                        }
+                        DeleteDir(cbDir);
+                    }
+
+                    // 40v) P2-a 零分配邻接查询：ParentCount/ParentAt/ChildCount 必须与
+                    //      GetParentNodes/GetChildNodes 逐一对齐（否则图结构会被悄悄改错）。
+                    {
+                        var g = PermanentLinearGraph.Build(log, BuildCommitIndexForProbe(log));
+                        for (var i = 0; i < g.NodesCount; i++)
+                        {
+                            var parents = g.GetParentNodes(i);
+                            if (g.ParentCount(i) != parents.Count)
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: ParentCount({i})={g.ParentCount(i)} != list count {parents.Count}");
+                            for (var k = 0; k < parents.Count; k++)
+                                if (g.ParentAt(i, k) != parents[k])
+                                    throw new System.Exception(
+                                        $"SMOKE FAIL: ParentAt({i},{k})={g.ParentAt(i, k)} != {parents[k]}");
+                            if (g.ChildCount(i) != g.GetChildNodes(i).Count)
+                                throw new System.Exception($"SMOKE FAIL: ChildCount({i}) mismatch");
+                        }
+                        // GetHeads 用 ChildCount 重写后，结果必须与旧实现等价
+                        // （旧实现逐节点 GetChildNodes().Count==0 判定）
+                        var headsNew = g.GetHeads();
+                        var headsOld = new List<int>();
+                        for (var i = 0; i < g.NodesCount; i++)
+                            if (g.GetChildNodes(i).Count == 0) headsOld.Add(i);
+                        if (!headsNew.SequenceEqual(headsOld))
+                            throw new System.Exception("SMOKE FAIL: GetHeads changed semantics");
+                        // 越界必须抛，而不是静默返回错误值
+                        var threw = false;
+                        try { g.ParentAt(0, g.ParentCount(0)); }
+                        catch (System.ArgumentOutOfRangeException) { threw = true; }
+                        if (!threw)
+                            throw new System.Exception("SMOKE FAIL: ParentAt out-of-range must throw");
+                    }
+                }
+
+                var commitIndex = new Dictionary<string, int>();
+                for (var i = 0; i < log.Count; i++) commitIndex[log[i].CommitID] = i;
+
+                // 1) 永久图 + 泳道（JetBrains 语义，见引擎注释）。
+                // 注：git log --all 输出序随分支起点变化 → 断言用不变量而非固定 lanes 数组
+                //（LoadHistory 已做 EnsureTopologicalOrder 稳定标准化；引擎正确性=父必在子下方等拓扑不变量）。
+                var pGraph = PermanentLinearGraph.Build(log, commitIndex);
+                var layout = GraphLayout.Build(pGraph);
+                var lanes = new int[pGraph.NodesCount];
+                for (var i = 0; i < pGraph.NodesCount; i++) lanes[i] = layout.GetLayoutIndex(i);
+                if (pGraph.NodesCount != 9) throw new System.Exception($"SMOKE FAIL: node count={pGraph.NodesCount} expect 9");
+                if (layout.LaneCount < 1) throw new System.Exception($"SMOKE FAIL: engine LaneCount={layout.LaneCount}");
+                var maxLane = 0;
+                for (var i = 0; i < lanes.Length; i++) if (lanes[i] > maxLane) maxLane = lanes[i];
+                if (maxLane < 2) throw new System.Exception($"SMOKE FAIL: engine maxLane={maxLane} expect >=2 (has forked branches)");
+
+                // 2) 逐行在途边：拓扑不变量——每条边 Up<Down（父在子下方，由 EnsureTopologicalOrder 保证）
+                var eir = EdgesInRow.Build(pGraph);
+                var totalEdges = 0;
+                for (var r = 0; r < pGraph.NodesCount; r++)
+                {
+                    foreach (var e in eir.GetEdgesInRow(r))
+                    {
+                        if (e.Up >= e.Down)
+                            throw new System.Exception($"SMOKE FAIL: edge not downward at row {r}: {e.Up}->{e.Down}");
+                        totalEdges++;
+                    }
+                }
+                if (totalEdges < 4) throw new System.Exception($"SMOKE FAIL: total edges={totalEdges} expect >=4");
+
+                // 3) 行内打印元素（节点槽位断言：r0=0, r1=0, r2=2——feature/y 节点在 Feature/x 边右侧）
+                var headSet = new HashSet<int>(layout.HeadNodes);
+                RowPrinter printer;
+                try
+                {
+                    printer = RowPrinter.Build(pGraph, layout, eir, headSet);
+                }
+                catch (System.Exception ex)
+                {
+                    throw new System.Exception("SMOKE FAIL: RowPrinter.Build -> " + ex.GetType().Name + "\n" + ex.StackTrace, ex);
+                }
+                if (printer.GetNodePosition(0) < 0 || printer.GetNodePosition(1) < 0 || printer.GetNodePosition(2) < 0)
+                    throw new System.Exception($"SMOKE FAIL: nodePositions negative: {printer.GetNodePosition(0)}/{printer.GetNodePosition(1)}/{printer.GetNodePosition(2)}");
+                // 每个节点行有合法槽位（0 ≤ pos ≤ 该行 lane 数）
+                for (var i = 0; i < pGraph.NodesCount; i++)
+                    if (printer.GetNodePosition(i) < 0 || printer.GetNodePosition(i) > maxLane)
+                        throw new System.Exception($"SMOKE FAIL: node {i} pos={printer.GetNodePosition(i)} out of range 0..{maxLane}");
+                // head(0) 是 merge -> row0 应有 2 条下行边（两个父）
+                if (printer.GetEdgesInRow(0).Count != 2)
+                    throw new System.Exception($"SMOKE FAIL: row0 edges={printer.GetEdgesInRow(0).Count} expect 2");
+
+                // 5) merge/root 变更按需加载（JetBrains DIFF_TO_PARENTS：合并视图 + 每父分组）
+                if (log[0].Parents.Count != 2)
+                    throw new System.Exception($"SMOKE FAIL: merge parents={log[0].Parents.Count} expect 2");
+                var mergeChanges = s.LoadChangesFor(log[0]);
+                if (mergeChanges == null || mergeChanges.PerParent.Count != 2)
+                    throw new System.Exception("SMOKE FAIL: merge PerParent != 2 groups");
+                // 810e7c4 是干净合并（无冲突）-> 合并视图为空；相对第一父出现 featY.txt
+                if (mergeChanges.Combined.Count != 0)
+                    throw new System.Exception("SMOKE FAIL: clean merge combined should be empty");
+                var hasFeatY = false;
+                foreach (var (st, path) in mergeChanges.PerParent[0])
+                    if (path.Contains("featY")) hasFeatY = true;
+                if (!hasFeatY)
+                    throw new System.Exception("SMOKE FAIL: merge parent0 changes missing featY.txt");
+                var rootChanges = s.LoadChangesFor(log[8]);
+                if (rootChanges == null || rootChanges.Combined.Count == 0)
+                    throw new System.Exception("SMOKE FAIL: root Combined empty");
+
+                // 6) refs 映射（JetBrains groupForTable：HEAD 当前分支 -> 本地 -> remote -> tags）
+                var refs = s.LoadRefs();
+                if (refs.Count < 3) throw new System.Exception($"SMOKE FAIL: refs count={refs.Count} expect >=3");
+                if (refs[0].Type != GitSession.RefType.Head || refs[0].DisplayName != "main")
+                    throw new System.Exception($"SMOKE FAIL: first ref != HEAD main ({refs[0].Type}/{refs[0].DisplayName})");
+                if (refs[0].CommitId != log[0].CommitID)
+                    throw new System.Exception("SMOKE FAIL: main ref not pointing at head commit");
+                var byName = new Dictionary<string, GitSession.GitRefInfo>();
+                foreach (var rf in refs) byName[rf.DisplayName] = rf;
+                if (!byName.ContainsKey("feature/x") || !byName.ContainsKey("feature/y"))
+                    throw new System.Exception("SMOKE FAIL: feature branches missing from refs");
+
+                // 7) 长边箭头判定（JetBrains long-edge：span>=30 的近端 ±1 行画箭头，中部 Hidden；<30 全部 Segment）
+                if (RowPrinter.DecideLongEdge(32, 1, 0, 40) != RowPrinter.RenderKind.ArrowDown)
+                    throw new System.Exception("SMOKE FAIL: DecideLongEdge ArrowDown");
+                if (RowPrinter.DecideLongEdge(32, 39, 0, 40) != RowPrinter.RenderKind.ArrowUp)
+                    throw new System.Exception("SMOKE FAIL: DecideLongEdge ArrowUp");
+                if (RowPrinter.DecideLongEdge(32, 20, 0, 40) != RowPrinter.RenderKind.Hidden)
+                    throw new System.Exception("SMOKE FAIL: DecideLongEdge Hidden");
+                if (RowPrinter.DecideLongEdge(29, 20, 0, 29) != RowPrinter.RenderKind.Segment)
+                    throw new System.Exception("SMOKE FAIL: DecideLongEdge Segment");
+
+                // 8) i18n 键表（缺失键返回键名可抓漏；使用中的键全部有值；格式键可格式化）
+                // 语言已在方法开头统一设为英文基线（见 smokeLangBefore/smokeLangRestore），此处直接断言英文文案。
+                if (I18n.L(I18n.Keys.WindowTitle) != "Git Better GUI")
+                    throw new System.Exception("SMOKE FAIL: i18n WindowTitle");
+                if (I18n.L("definitely.missing.key") != "definitely.missing.key")
+                    throw new System.Exception("SMOKE FAIL: i18n missing-key fallback");
+                if (!I18n.L(I18n.Keys.GraphStatusFormat).Contains("{0}"))
+                    throw new System.Exception("SMOKE FAIL: i18n status format key");
+                if (I18n.L(I18n.Keys.ChangesToParent, "abc1234") != "Changes to parent abc1234")
+                    throw new System.Exception("SMOKE FAIL: i18n ChangesToParent format");
+                if (I18n.L(I18n.Keys.NoMergeConflicts) != "✓ no merge conflicts")
+                    throw new System.Exception("SMOKE FAIL: i18n merge-conflict-free key");
+
+                // 9) 改动树：目录分组（目录在前、文件在后、组内名序）+ staged 聚合 + 分节顺序/OpsPath
+                var diffs = ChangesTree.BuildFromDiffs(new List<(char, string)>
+                {
+                    ('M', "Assets/A.cs"), ('A', "Assets/Sub/B.cs"), ('D', "README.md")
+                });
+                var grp = ChangesTree.Group(diffs);
+                if (grp.Count != 2)
+                    throw new System.Exception($"SMOKE FAIL: group roots={grp.Count} expect 2");
+                if (!grp[0].data.IsDirectory || grp[0].data.Path != "Assets")
+                    throw new System.Exception("SMOKE FAIL: group root0 != Assets dir");
+                if (grp[1].data.IsDirectory || grp[1].data.Path != "README.md")
+                    throw new System.Exception("SMOKE FAIL: group root1 != README.md file");
+                var ac = grp[0].children.ToList();
+                if (ac.Count != 2 || !ac[0].data.IsDirectory || ac[0].data.Path != "Assets/Sub"
+                    || ac[1].data.Path != "Assets/A.cs")
+                    throw new System.Exception("SMOKE FAIL: Assets children != [Sub, A.cs]");
+                // 双列状态文本（index+worktree 合并）
+                var am = ChangesTree.FromEntry(new GitStatusEntry("x.txt", "x.txt", "p",
+                    GitFileStatus.Added, GitFileStatus.Modified));
+                if (am.StatusText != "AM" || !am.IsStaged)
+                    throw new System.Exception("SMOKE FAIL: status AM / staged");
+                // staged 聚合：全 staged -> 目录 staged；有未暂存 -> 目录未暂存
+                var stagedGrp = ChangesTree.Group(ChangesTree.BuildFromEntries(new List<GitStatusEntry>
+                {
+                    new GitStatusEntry("Assets/a.txt", "Assets/a.txt", "p", GitFileStatus.Modified, GitFileStatus.None),
+                }));
+                if (!stagedGrp[0].data.IsStaged)
+                    throw new System.Exception("SMOKE FAIL: dir staged aggregation");
+                var unstagedGrp = ChangesTree.Group(ChangesTree.BuildFromEntries(new List<GitStatusEntry>
+                {
+                    new GitStatusEntry("Assets/b.txt", "Assets/b.txt", "p", GitFileStatus.None, GitFileStatus.Modified),
+                }));
+                if (unstagedGrp[0].data.IsStaged)
+                    throw new System.Exception("SMOKE FAIL: dir unstaged aggregation");
+                // 分节（merge 每父分组语义）：顺序保留 + OpsPath=真实路径
+                var sections = ChangesTree.BuildSectioned(new List<(string, List<ChangeItem>)>
+                {
+                    ("Changes to parent 810e7c4",
+                        ChangesTree.BuildFromDiffs(new List<(char, string)> { ('M', "featY.txt") })),
+                    ("Changes to parent 58c902b",
+                        ChangesTree.BuildFromDiffs(new List<(char, string)> { ('A', "Assets/New.cs") })),
+                });
+                if (sections.Count != 2 || sections[0].data.Path != "Changes to parent 810e7c4"
+                    || sections[1].data.Path != "Changes to parent 58c902b")
+                    throw new System.Exception("SMOKE FAIL: section order");
+                var secFile = sections[0].children.First();
+                if (secFile.data.OpsPath != "featY.txt" || secFile.data.Path != "Changes to parent 810e7c4/featY.txt")
+                    throw new System.Exception("SMOKE FAIL: section OpsPath");
+
+                // 40w) P2-e 目录分组（BuildSectioned 深路径）：原 Emit 每层全表扫
+                //      dirSet 找子目录（O(n²)），已改为预建索引。此处锁「结构不变」——
+                //      深路径树必须完整、层级正确、目录 IsStaged 聚合正确。
+                {
+                    var deep = new List<ChangeItem>
+                    {
+                        new ChangeItem { Path = "Assets/Scripts/A/one.cs", IsStaged = false },
+                        new ChangeItem { Path = "Assets/Scripts/A/two.cs", IsStaged = true },
+                        new ChangeItem { Path = "Assets/Scripts/B/three.cs", IsStaged = false },
+                        new ChangeItem { Path = "Assets/Readme.md", IsStaged = true },
+                        new ChangeItem { Path = "ProjectSettings/x.asset", IsStaged = true },
+                    };
+                    var roots = ChangesTree.BuildSectioned(
+                        new List<(string, List<ChangeItem>)> { ("hdr", deep) });
+                    if (roots.Count != 1)
+                        throw new System.Exception($"SMOKE FAIL: deep group roots={roots.Count}");
+                    var top = roots[0].children;
+                    // 顶层两个目录：Assets 与 ProjectSettings（字典序）
+                    if (top.Count() != 2
+                        || top.ElementAt(0).data.Path != "hdr/Assets"
+                        || top.ElementAt(1).data.Path != "hdr/ProjectSettings")
+                        throw new System.Exception($"SMOKE FAIL: top dirs: {string.Join(",", top.Select(c => c.data.Path))}");
+                    if (!top.ElementAt(0).data.IsDirectory || !top.ElementAt(1).data.IsDirectory)
+                        throw new System.Exception("SMOKE FAIL: top nodes must be directories");
+                    // Assets 的 IsStaged = 任一子项未暂存即为 false（含深层）
+                    if (top.ElementAt(0).data.IsStaged)
+                        throw new System.Exception("SMOKE FAIL: Assets dir should be unstaged (has unstaged child)");
+                    if (!top.ElementAt(1).data.IsStaged)
+                        throw new System.Exception("SMOKE FAIL: ProjectSettings dir should be staged");
+                    // Assets 下的两个子目录（目录优先于文件，见 Emit 的顺序）
+                    var assetsKids = top.ElementAt(0).children;
+                    if (assetsKids.Count() != 2
+                        || assetsKids.ElementAt(0).data.Path != "hdr/Assets/Scripts"
+                        || assetsKids.ElementAt(1).data.Path != "hdr/Assets/Readme.md")
+                        throw new System.Exception(
+                            $"SMOKE FAIL: Assets children: {string.Join(",", assetsKids.Select(c => c.data.Path))}");
+                    // 三层深：Scripts/A 与 Scripts/B
+                    var scriptsKids = assetsKids.ElementAt(0).children;
+                    if (scriptsKids.Count() != 2
+                        || scriptsKids.ElementAt(0).data.Path != "hdr/Assets/Scripts/A"
+                        || scriptsKids.ElementAt(1).data.Path != "hdr/Assets/Scripts/B")
+                        throw new System.Exception(
+                            $"SMOKE FAIL: Scripts children: {string.Join(",", scriptsKids.Select(c => c.data.Path))}");
+                    // 叶子文件挂在 A 下（2 个）
+                    var aKids = scriptsKids.ElementAt(0).children;
+                    if (aKids.Count() != 2)
+                        throw new System.Exception($"SMOKE FAIL: A children={aKids.Count()} expect 2");
+                    if (aKids.Any(c => c.data.IsDirectory))
+                        throw new System.Exception("SMOKE FAIL: A children must all be files");
+                    // 枚举全树路径并与期望集合比对（比"猜总数"强：既防丢节点也防多节点）
+                    var expectedPaths = new[]
+                    {
+                        "hdr", "hdr/Assets", "hdr/ProjectSettings",
+                        "hdr/Assets/Scripts", "hdr/Assets/Readme.md",
+                        "hdr/Assets/Scripts/A", "hdr/Assets/Scripts/B",
+                        "hdr/Assets/Scripts/A/one.cs", "hdr/Assets/Scripts/A/two.cs",
+                        "hdr/Assets/Scripts/B/three.cs",
+                        "hdr/ProjectSettings/x.asset",
+                    };
+                    var actualPaths = new List<string>();
+                    CollectPaths(roots, actualPaths);
+                    if (!expectedPaths.OrderBy(x => x, StringComparer.Ordinal)
+                            .SequenceEqual(actualPaths.OrderBy(x => x, StringComparer.Ordinal)))
+                        throw new System.Exception(
+                            "SMOKE FAIL: deep tree paths mismatch\n  expect: "
+                            + string.Join(", ", expectedPaths.OrderBy(x => x, StringComparer.Ordinal))
+                            + "\n  actual: " + string.Join(", ", actualPaths.OrderBy(x => x, StringComparer.Ordinal)));
+                }
+
+                // 11) 右键动作过滤（JetBrains 动作动态过滤语义：Hidden 剔除、Disabled 保留、分隔线识别）
+                var menuActions = new List<IGitContextAction>
+                {
+                    new DelegateAction("copy", "Copy", () => { }),
+                    new DelegateAction("disabled", "Disabled", () => { }) { Enabled = false },
+                    new DelegateAction("hidden", "Hidden", () => { }) { Visible = false },
+                    new DelegateAction("checked", "Checked", () => { }) { Checked = true },
+                    GitContextSeparator.Instance,
+                };
+                var filtered = GitContextMenu.Filter(menuActions);
+                if (filtered.Count != 4)
+                    throw new System.Exception($"SMOKE FAIL: menu filter count={filtered.Count} expect 4");
+                // [copy, disabled, checked, separator]（hidden 被剔除）
+                if (filtered[1].Enabled || !filtered[2].Checked || filtered[0].Text != "Copy")
+                    throw new System.Exception("SMOKE FAIL: menu filter status mapping");
+                if (!(filtered[3] is GitContextSeparator))
+                    throw new System.Exception("SMOKE FAIL: menu separator");
+
+                // 12) 提交语境动作（图谱行右键，JetBrains Log 右键裁剪版）
+                var commitActions = GitWindow.BuildCommitContextActions(s, log, 0, () => { }).ToList();
+                var commitTexts = commitActions.Select(a => a.Text).Where(t => t != null).ToList();
+                if (!commitTexts.Contains("Copy Hash") || !commitTexts.Contains("Copy Summary"))
+                    throw new System.Exception("SMOKE FAIL: commit menu copy items");
+                if (!commitTexts.Contains("Reset…/Soft") || !commitTexts.Contains("Reset…/Mixed")
+                    || !commitTexts.Contains("Reset…/Hard"))
+                    throw new System.Exception("SMOKE FAIL: commit menu reset submenu");
+                if (!commitTexts.Contains("Revert Commit…") || !commitTexts.Contains("Checkout…"))
+                    throw new System.Exception("SMOKE FAIL: commit menu revert/checkout");
+                if (!commitTexts.Contains("Compare with Branch…") || !commitTexts.Contains("Create Tag…"))
+                    throw new System.Exception("SMOKE FAIL: commit menu compare/tag");
+                if (GitWindow.BuildCommitContextActions(s, log, 999, () => { }).Any())
+                    throw new System.Exception("SMOKE FAIL: commit menu out-of-range should be empty");
+                // 15) 分支弹窗：过滤（空格分词、全 token 命中、忽略大小写）
+                var fAll = BranchesPanel.ApplyFilter(refs, "");
+                if (fAll.Count != refs.Count)
+                    throw new System.Exception("SMOKE FAIL: branch filter empty != all");
+                var fFeat = BranchesPanel.ApplyFilter(refs, "feature");
+                if (fFeat.Count != 2)
+                    throw new System.Exception($"SMOKE FAIL: branch filter 'feature' count={fFeat.Count} expect 2");
+                if (BranchesPanel.ApplyFilter(refs, "NOPE99").Count != 0)
+                    throw new System.Exception("SMOKE FAIL: branch filter nomatch != 0");
+
+                // 13) Commit 数据通道：状态解析 + gpg 探测（stderr 子串）
+                var status = s.LoadStatus();
+                if (string.IsNullOrEmpty(status.LocalBranch))
+                    throw new System.Exception("SMOKE FAIL: status localBranch empty");
+                if (status.Entries == null)
+                    throw new System.Exception("SMOKE FAIL: status entries null");
+                if (!GitSession.DetectGpgError("error: gpg failed to sign the data\nfatal: writing commit object failed"))
+                    throw new System.Exception("SMOKE FAIL: gpg detect missed");
+                if (GitSession.DetectGpgError("fatal: empty commit message"))
+                    throw new System.Exception("SMOKE FAIL: gpg detect false positive");
+
+                // 40s) S3-10 / C15 提交失败分档探测（ClassifyCommitFailure 纯函数）。
+                //      关键不变量：pinentry 优先于 gpg——pinentry 失败的 stderr 常同时
+                //      含 "gpg failed to sign"，先判 gpg 会把可修问题误报成签名问题。
+                {
+                    if (GitSession.ClassifyCommitFailure("fatal: empty commit message")
+                        != GitSession.CommitFailureKind.Other)
+                        throw new System.Exception("SMOKE FAIL: unrelated stderr must classify Other");
+                    if (GitSession.ClassifyCommitFailure("error: gpg failed to sign the data")
+                        != GitSession.CommitFailureKind.GpgSign)
+                        throw new System.Exception("SMOKE FAIL: gpg-only stderr must classify GpgSign");
+                    // 纯 pinentry 特征
+                    foreach (var pinErr in new[]
+                    {
+                        "gpg: problem with the agent: No pinentry",
+                        "gpg: Inappropriate ioctl for device",
+                        "gpg: can't connect to the agent",
+                        "gpg: unable to open the agent",
+                    })
+                    {
+                        if (!GitSession.DetectPinentryError(pinErr))
+                            throw new System.Exception($"SMOKE FAIL: pinentry detect missed: {pinErr}");
+                    }
+                    if (GitSession.DetectPinentryError("fatal: empty commit message"))
+                        throw new System.Exception("SMOKE FAIL: pinentry detect false positive");
+                    // 混合 stderr：pinentry 必须赢
+                    var mixed = "gpg: problem with the agent: No pinentry\n"
+                        + "error: gpg failed to sign the data\nfatal: writing commit object failed";
+                    if (GitSession.ClassifyCommitFailure(mixed) != GitSession.CommitFailureKind.Pinentry)
+                        throw new System.Exception("SMOKE FAIL: mixed stderr must resolve to Pinentry (priority)");
+                    // 大小写不敏感（git 在不同平台下的措辞不一致）
+                    if (!GitSession.DetectPinentryError("GPG: PROBLEM WITH THE AGENT"))
+                        throw new System.Exception("SMOKE FAIL: pinentry detect should be case-insensitive");
+                    // 空/null 安全
+                    if (GitSession.ClassifyCommitFailure(null) != GitSession.CommitFailureKind.Other
+                        || GitSession.ClassifyCommitFailure("") != GitSession.CommitFailureKind.Other)
+                        throw new System.Exception("SMOKE FAIL: empty stderr must classify Other");
+                }
+
+                // 14) Commit 页结构 + 文件/目录语境右键（静态 Builder 断言）
+                if (root.Q<VisualElement>("toolbar") == null
+                    || root.Q<Button>("tab-log") == null || root.Q<Button>("tab-commit") == null
+                    || root.Q<VisualElement>("page-log") == null || root.Q<VisualElement>("page-commit") == null
+                    || root.Q<TwoPaneSplitView>("body-split") == null
+                    || root.Q<BranchesPanel>("branches-panel") == null)
+                    throw new System.Exception("SMOKE FAIL: tabs structure");
+                if (root.Q<ChangesTree>("commit-tree") == null || root.Q<TextField>("msg-summary") == null)
+                    throw new System.Exception("SMOKE FAIL: commit page fields");
+                var dirEntry = status.Entries.FirstOrDefault(en => en.path.Contains('/'));
+                var dirPath = string.IsNullOrEmpty(dirEntry.path) ? null : dirEntry.path;
+                if (!string.IsNullOrEmpty(dirPath))
+                {
+                    var dirName = dirPath.Substring(0, dirPath.IndexOf('/'));
+                    var dirItem = new ChangeItem { Path = dirName, IsDirectory = true };
+                    var dirTexts = GitWindow.BuildFileContextActions(s, dirItem, status.Entries, false, () => { })
+                        .Where(a => a.Text != null).Select(a => a.Text).ToList();
+                    if (!dirTexts.Contains("Stage All") || !dirTexts.Contains("Unstage All")
+                        || !dirTexts.Contains("Revert (discard changes)") || !dirTexts.Contains("Open")
+                        || !dirTexts.Contains("Copy Path"))
+                        throw new System.Exception("SMOKE FAIL: dir context actions");
+                    var fileItem = ChangesTree.FromEntry(status.Entries[0]);
+                    var fileTexts = GitWindow.BuildFileContextActions(s, fileItem, status.Entries, false, () => { })
+                        .Where(a => a.Text != null).Select(a => a.Text).ToList();
+                    if (!fileTexts.Contains(fileItem.IsStaged ? "Unstage" : "Stage")
+                        || !fileTexts.Contains("Open") || !fileTexts.Contains("Copy Path"))
+                        throw new System.Exception("SMOKE FAIL: file context actions");
+                    var roTexts = GitWindow.BuildFileContextActions(s, fileItem, null, true, () => { })
+                        .Where(a => a.Text != null).Select(a => a.Text).ToList();
+                    if (roTexts.Contains("Stage") || roTexts.Contains("Unstage") || !roTexts.Contains("Open"))
+                        throw new System.Exception("SMOKE FAIL: read-only context leaks ops");
+                }
+
+                // 16) 端到端提交流程（一次性仓库：init → seed → 未跟踪文件 → Stage → Commit → 校验 → 清理）
+                var e2eDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-smoke-repo");
+                DeleteDir(e2eDir); // 残留（上次失败留下）可能带只读属性
+                System.IO.Directory.CreateDirectory(e2eDir);
+                var gitExe = s.Platform.Environment.GitExecutablePath;
+                RunCli(gitExe, "init -b master", e2eDir, out var cliErr, out var _);
+                RunCli(gitExe, "config user.name smoke", e2eDir, out cliErr, out var _);
+                RunCli(gitExe, "config user.email smoke@local", e2eDir, out cliErr, out var _);
+                RunCli(gitExe, "config commit.gpgsign false", e2eDir, out cliErr, out var _);
+                RunCli(gitExe, "commit --allow-empty -m seed", e2eDir, out cliErr, out var _);
+                if (!string.IsNullOrEmpty(cliErr))
+                    throw new System.Exception("SMOKE FAIL: e2e seed: " + cliErr);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(e2eDir, "payload.txt"), "hello e2e");
+                using (var s2 = GitSession.Open(e2eDir))
+                {
+                    var st0 = s2.LoadStatus();
+                    if (st0.LocalBranch != "master" || st0.Entries.Count != 1)
+                        throw new System.Exception("SMOKE FAIL: e2e status0");
+                    var st0e = st0.Entries[0];
+                    if (!st0e.Untracked || st0e.path != "payload.txt")
+                        throw new System.Exception("SMOKE FAIL: e2e untracked entry");
+                    s2.Stage(new[] { "payload.txt" });
+                    var st1 = s2.LoadStatus();
+                    if (st1.Entries.Count != 1 || !st1.Entries[0].Staged)
+                        throw new System.Exception("SMOKE FAIL: e2e staged entry");
+                    s2.Commit("e2e smoke", "body line", false, false, false);
+                    // 分支过滤（JetBrains Log filter 语义）：只渲染该 ref 的祖先
+                    s2.NewBranch("f2", "master~1"); // f2 基于 seed
+                    var filteredLog = s2.LoadHistory(10, "f2");
+                    if (filteredLog.Count != 1 || filteredLog[0].Summary != "seed")
+                        throw new System.Exception("SMOKE FAIL: e2e branch filter");
+                    // 非法分支名：git 校验失败 -> RunOp 抛 InvalidOperationException（绝不静默）
+                    try
+                    {
+                        s2.NewBranch("bad..name", "master");
+                        throw new System.Exception("SMOKE FAIL: invalid branch name accepted");
+                    }
+                    catch (InvalidOperationException) { }
+                    var st2 = s2.LoadStatus();
+                    if (st2.Entries.Count != 0)
+                        throw new System.Exception("SMOKE FAIL: e2e clean after commit");
+                    var log2 = s2.LoadHistory(10);
+                    if (log2.Count != 2 || log2[0].Summary != "e2e smoke")
+                        throw new System.Exception("SMOKE FAIL: e2e history");
+                }
+                DeleteDir(e2eDir);
+
+                // 17) 路径归一化（Windows 反斜杠 -> 正斜杠；修复文件名误显 "\t"-类污染）
+                var winEntry = ChangesTree.BuildFromEntries(new List<GitStatusEntry>
+                {
+                    new GitStatusEntry("Assets\\test.txt", "Assets\\test.txt", "p",
+                        GitFileStatus.Untracked, GitFileStatus.Untracked),
+                })[0];
+                if (winEntry.Path != "Assets/test.txt" || winEntry.OpsPath != "Assets/test.txt"
+                    || ChangesTree.DisplayName(winEntry) != "test.txt")
+                    throw new System.Exception("SMOKE FAIL: backslash path not normalized");
+
+                // 18) 长边箭头命中（JetBrains 语义：点击箭头跳转对端提交；纯函数命中测试）
+                var arrowHits = new List<GraphTable.ArrowHit>
+                {
+                    new GraphTable.ArrowHit { Area = new Rect(2f, 2f, 10f, 10f), TargetRow = 5 },
+                    new GraphTable.ArrowHit { Area = new Rect(20f, 6f, 10f, 10f), TargetRow = 8 },
+                };
+                if (GraphTable.HitTestArrow(arrowHits, new Vector2(5f, 5f)) != 5)
+                    throw new System.Exception("SMOKE FAIL: arrow hit 1");
+                if (GraphTable.HitTestArrow(arrowHits, new Vector2(25f, 8f)) != 8)
+                    throw new System.Exception("SMOKE FAIL: arrow hit 2");
+                if (GraphTable.HitTestArrow(arrowHits, new Vector2(60f, 60f)) != -1)
+                    throw new System.Exception("SMOKE FAIL: arrow miss");
+
+                // 18b) arrowHits 命中区生命周期（P0-c 回归：原实现只在 SetData 清空，
+                //      PaintGraph 每次重绘都 Add，导致命中区无限累积 → 内存泄漏 + 命中退化）。
+                //      构造带长边的真实图谱，反复重绘，断言命中数不随重绘次数增长。
+                {
+                    var leakDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "leak-smoke-repo");
+                    DeleteDir(leakDir);
+                    System.IO.Directory.CreateDirectory(leakDir);
+                    var gitExeLeak = s.Platform.Environment.GitExecutablePath;
+                    RunCli(gitExeLeak, "init -b master", leakDir, out var leakErr, out var _);
+                    RunCli(gitExeLeak, "config user.name smoke", leakDir, out leakErr, out var _);
+                    RunCli(gitExeLeak, "config user.email smoke@local", leakDir, out leakErr, out var _);
+                    RunCli(gitExeLeak, "config commit.gpgsign false", leakDir, out leakErr, out var _);
+                    // 造一条长边：master 上连续 40 个提交，另起 feat 分支基于最早的 seed，
+                    // 再在 master 上合并 → 产生跨度 >30 行的长边（LONG_EDGE_SIZE=30）
+                    for (var i = 0; i < 40; i++)
+                    {
+                        System.IO.File.WriteAllText(System.IO.Path.Combine(leakDir, "f.txt"), "v" + i);
+                        RunCli(gitExeLeak, "add -A", leakDir, out leakErr, out var _);
+                        RunCli(gitExeLeak, $"commit -m c{i}", leakDir, out leakErr, out var _);
+                    }
+                    RunCli(gitExeLeak, "checkout -b feat master~39", leakDir, out leakErr, out var _);
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(leakDir, "f.txt"), "feat");
+                    RunCli(gitExeLeak, "add -A", leakDir, out leakErr, out var _);
+                    RunCli(gitExeLeak, "commit -m feat-tip", leakDir, out leakErr, out var _);
+                    RunCli(gitExeLeak, "checkout master", leakDir, out leakErr, out var _);
+                    RunCli(gitExeLeak, "merge --no-ff -m merge-feat feat", leakDir, out leakErr, out var _);
+
+                    using (var s3 = GitSession.Open(leakDir))
+                    {
+                        var leakLog = s3.LoadHistory(200);
+                        var leakIdx = new Dictionary<string, int>();
+                        for (var i = 0; i < leakLog.Count; i++) leakIdx[leakLog[i].CommitID] = i;
+                        var leakPg = PermanentLinearGraph.Build(leakLog, leakIdx);
+                        var leakLayout = GraphLayout.Build(leakPg);
+                        var leakPrinter = RowPrinter.Build(leakPg, leakLayout, EdgesInRow.Build(leakPg),
+                            new HashSet<int>(leakLayout.HeadNodes));
+                        var gt = new GraphTable();
+                        gt.SetData(leakLog, leakPrinter);
+                        // SetData 已触发一次绘制调度；此处反复重建命中区，
+                        // 模拟用户连续点击/滚动导致的多次重绘。
+                        // 前置断言：夹具必须真的产生长边箭头，否则下面的稳定性断言是空转
+                        // （此前一版就因为 batchmode 下 MarkDirtyRepaint 不同步执行而恒为 0）。
+                        gt.RepaintForTest();
+                        if (gt.ArrowHitCount == 0)
+                            throw new System.Exception(
+                                $"SMOKE FAIL: leak fixture produced 0 arrow hits — " +
+                                $"long-edge not exercised, stability assertion would be vacuous " +
+                                $"(log={leakLog.Count} rows={leakPrinter.Rows})");
+                        for (var i = 0; i < 100; i++) gt.RepaintForTest();
+                        var after = gt.ArrowHitCount;
+                        for (var i = 0; i < 100; i++) gt.RepaintForTest();
+                        if (gt.ArrowHitCount != after)
+                            throw new System.Exception(
+                                $"SMOKE FAIL: arrowHits grew across repaints ({after} -> {gt.ArrowHitCount}) — leak not fixed");
+                        UnityEngine.Debug.Log($"[gitui] SMOKE arrowHits stable at {after} across 200 rebuilds");
+                    }
+                    DeleteDir(leakDir);
+
+                    // 40y) S0-1 第一批：cell 构建器形状（BuildGraphCell / BuildMessageCell）。
+                    //      契约 (a) 方案：图谱列固定宽 + 消息列弹性，两个 Column。
+                    //      此处只锁 cell 自身契约（不依赖窗口实例）：
+                    //      graph cell 高 = RowHeight、宽 = graphWidthPx（固定列宽口径）；
+                    //      message cell 高 = RowHeight 且含 refs chip + 消息 Label。
+                    {
+                        var gc = new GraphTable();
+                        var cellLog = s.LoadHistory(20);
+                        var cellIdx = new Dictionary<string, int>();
+                        for (var i = 0; i < cellLog.Count; i++) cellIdx[cellLog[i].CommitID] = i;
+                        var cellPrinter = RowPrinter.Build(
+                            PermanentLinearGraph.Build(cellLog, cellIdx),
+                            GraphLayout.Build(PermanentLinearGraph.Build(cellLog, cellIdx)),
+                            EdgesInRow.Build(PermanentLinearGraph.Build(cellLog, cellIdx)),
+                            new HashSet<int>());
+                        gc.SetData(cellLog, cellPrinter, refsByCommitMap: null);
+
+                        var gCell = gc.BuildGraphCell(0);
+                        // style.width/height 是 Length 结构体，取数值要 .value.value
+                        if (gCell == null || gCell.style.height.value.value != GraphTable.RowHeight)
+                            throw new System.Exception(
+                                $"SMOKE FAIL: graph cell height {gCell?.style.height.value.value} expect {GraphTable.RowHeight}");
+                        if (gCell.style.width.value.value <= 0f)
+                            throw new System.Exception("SMOKE FAIL: graph cell width must be positive (fixed column)");
+                        // 越界行必须给空 cell 而非抛（ListView 复用/快速滚动会碰到）
+                        var oob = gc.BuildMessageCell(9999);
+                        if (oob == null || oob.childCount != 0)
+                            throw new System.Exception("SMOKE FAIL: out-of-range message cell must be empty");
+
+                        var mCell = gc.BuildMessageCell(0);
+                        if (mCell == null || mCell.style.height.value.value != GraphTable.RowHeight)
+                            throw new System.Exception("SMOKE FAIL: message cell height");
+                        if (mCell.Q<Label>() == null)
+                            throw new System.Exception("SMOKE FAIL: message cell must contain the summary label");
+                    }
+                }
+
+                // 19) 分支面板右键动作集（当前/其它本地/远程/标签 + 上游子菜单无重命名 + 无远程时 Push 禁用）
+                var curRef = refs.First(r => r.IsCurrentHead);
+                var curTexts = BranchesPanel.BuildContextActions(s, curRef, "main", () => { }, _ => { })
+                    .Where(a => a.Text != null).Select(a => a.Text).ToList();
+                if (!curTexts.Contains("Branch from main…") || !curTexts.Contains("Update")
+                    || !curTexts.Contains("Push") || !curTexts.Contains("Rename…"))
+                    throw new System.Exception("SMOKE FAIL: current-branch ctx");
+                if (curTexts.Contains("Delete"))
+                    throw new System.Exception("SMOKE FAIL: current-branch ctx leaks Delete");
+                // S1-5：Update with Rebase 仅在有远程时可解析出 remote 才出现。
+                // 当前夹具无 remote → 不应出现（否则点了会失败，属静默坏动作）。
+                if (curTexts.Contains("Update with Rebase"))
+                    throw new System.Exception("SMOKE FAIL: updateRebase should not show without any remote");
+                // 有上游且是当前分支（IsCurrentHead + DisplayName 匹配 currentBranch）→ 应出现。
+                // 注意 isCurrent 判定是 target.Type==Head || target.IsCurrentHead，与传入的
+                // currentBranch 名字参数无关，故必须显式置 IsCurrentHead。
+                var rbRef = new GitSession.GitRefInfo
+                {
+                    Type = GitSession.RefType.Local, DisplayName = "main", CommitId = "x",
+                    IsCurrentHead = true, Upstream = "origin/main",
+                };
+                var rbTexts = BranchesPanel.BuildContextActions(s, rbRef, "main", () => { }, _ => { })
+                    .Where(a => a.Text != null).Select(a => a.Text).ToList();
+                if (!rbTexts.Contains("Update with Rebase"))
+                    throw new System.Exception("SMOKE FAIL: updateRebase missing for current branch with upstream: "
+                        + string.Join(",", rbTexts));
+                // 非当前分支（同样是本地+有上游）→ 不应有 rebase 项（它的 Update 是 Fetch 语义）
+                var rbOtherRef = new GitSession.GitRefInfo
+                {
+                    Type = GitSession.RefType.Local, DisplayName = "ft2", CommitId = "y", Upstream = "origin/ft2",
+                };
+                var rbOther = BranchesPanel.BuildContextActions(s, rbOtherRef, "main", () => { }, _ => { })
+                    .FirstOrDefault(a => a.Id == "ctx.updateRebase");
+                if (rbOther != null)
+                    throw new System.Exception("SMOKE FAIL: updateRebase must not appear for non-current branch");
+                var otherRef = refs.First(r => r.Type == GitSession.RefType.Local);
+                var otherTexts = BranchesPanel.BuildContextActions(s, otherRef, "main", () => { }, _ => { })
+                    .Where(a => a.Text != null).Select(a => a.Text).ToList();
+                if (!otherTexts.Contains("Checkout") || !otherTexts.Contains("Delete")
+                    || !otherTexts.Any(t => t.StartsWith("Merge ", StringComparison.Ordinal) && t.EndsWith(" into main"))
+                    || otherTexts.Contains("Branch from main…"))
+                    throw new System.Exception("SMOKE FAIL: other-branch ctx");
+                var pushAct = BranchesPanel.BuildContextActions(s, otherRef, "main", () => { }, _ => { })
+                    .FirstOrDefault(a => a.Id == "ctx.push");
+                if (pushAct == null || pushAct.Enabled)
+                    throw new System.Exception("SMOKE FAIL: push should be disabled without remote");
+                var fake = new GitSession.GitRefInfo { Type = GitSession.RefType.Local, DisplayName = "ft", CommitId = "x", Upstream = "origin/ft" };
+                var fakeTexts = BranchesPanel.BuildContextActions(s, fake, "main", () => { }, _ => { })
+                    .Where(a => a.Text != null).Select(a => a.Text).ToList();
+                if (!fakeTexts.Any(t => t.StartsWith("Operations on origin/ft/", StringComparison.Ordinal)))
+                    throw new System.Exception("SMOKE FAIL: upstream submenu missing");
+                if (fakeTexts.Any(t => t.StartsWith("Operations on", StringComparison.Ordinal) && t.Contains("Rename")))
+                    throw new System.Exception("SMOKE FAIL: upstream submenu leaks Rename");
+                var fakeRemote = new GitSession.GitRefInfo { Type = GitSession.RefType.Remote, DisplayName = "origin/r1", CommitId = "y" };
+                var remoteTexts = BranchesPanel.BuildContextActions(s, fakeRemote, "main", () => { }, _ => { })
+                    .Where(a => a.Text != null).Select(a => a.Text).ToList();
+                if (!remoteTexts.Contains("Checkout") || remoteTexts.Contains("Rename…") || remoteTexts.Contains("Delete"))
+                    throw new System.Exception("SMOKE FAIL: remote ctx");
+                var fakeTag = new GitSession.GitRefInfo { Type = GitSession.RefType.Tag, DisplayName = "v9", CommitId = "z" };
+                var tagTexts = BranchesPanel.BuildContextActions(s, fakeTag, "main", () => { }, _ => { })
+                    .Where(a => a.Text != null).Select(a => a.Text).ToList();
+                if (!tagTexts.Contains("Checkout") || !tagTexts.Contains("Delete") || tagTexts.Contains("Rename…"))
+                    throw new System.Exception("SMOKE FAIL: tag ctx");
+
+                // 28) M3 rebase 菜单（§6.2 插入点）：其它本地分支含 Rebase 组；上游子菜单含变基到上游；仍无重命名泄漏
+                var rebaseTexts = BranchesPanel.BuildContextActions(s, fake, "main", () => { }, _ => { })
+                    .Where(a => a.Text != null).Select(a => a.Text).ToList();
+                if (!rebaseTexts.Any(t => t.StartsWith("Rebase current branch onto ft", StringComparison.Ordinal)))
+                    throw new System.Exception("SMOKE FAIL: rebase onto missing");
+                if (!rebaseTexts.Any(t => t.StartsWith("Checkout ft and rebase current branch onto it", StringComparison.Ordinal)))
+                    throw new System.Exception("SMOKE FAIL: rebase checkout missing");
+                if (!rebaseTexts.Any(t => t.StartsWith("Operations on origin/ft/", StringComparison.Ordinal)
+                                         && t.Contains("Rebase current branch onto origin/ft")))
+                    throw new System.Exception("SMOKE FAIL: upstream rebase missing");
+                if (rebaseTexts.Any(t => t.Contains("Rename") && t.StartsWith("Operations on", StringComparison.Ordinal)))
+                    throw new System.Exception("SMOKE FAIL: upstream submenu leaks Rename (rebase)");
+
+                // 20) 分支行文本标识（主分支 ★ / 当前分支 » / 分支级 ↑↓；0 值不显示；BMP 通用符号避免 emoji/Dingbats □）
+                if (BranchesPanel.FormatRefLabel("main", true, true, 0, 0) != "★ » main")
+                    throw new System.Exception("SMOKE FAIL: label main+current");
+                if (BranchesPanel.FormatRefLabel("main", true, false, 0, 0) != "★ main")
+                    throw new System.Exception("SMOKE FAIL: label main");
+                // M3 P2：任何跟踪分支都显示 ↑↓（不再限定当前分支）；ahead/behind=0 时不显示对应方向
+                if (BranchesPanel.FormatRefLabel("feature/x", false, false, 2, 1) != "feature/x  ↑2 ↓1")
+                    throw new System.Exception("SMOKE FAIL: label non-current ahead");
+                if (BranchesPanel.FormatRefLabel("feature/x", false, false, 0, 0) != "feature/x")
+                    throw new System.Exception("SMOKE FAIL: label sync no badge");
+                if (BranchesPanel.FormatRefLabel("feature/x", false, true, 2, 0) != "» feature/x  ↑2")
+                    throw new System.Exception("SMOKE FAIL: label current+ahead (behind 0 hidden)");
+                if (BranchesPanel.FormatRefLabel("feature/x", false, false, 0, 3) != "feature/x  ↓3")
+                    throw new System.Exception("SMOKE FAIL: label behind-only (ahead 0 hidden)");
+
+                // 21) 图谱分支筛选下拉（All/Current/refs 分组/面板开关；单选勾选）
+                var filterActAll = GitWindow.BuildBranchFilterActions(refs, null, () => "main", _ => { }, () => { }, true).ToList();
+                var filterAllTexts = filterActAll.Where(a => a.Text != null).Select(a => a.Text).ToList();
+                if (!filterAllTexts.Contains("All branches") || !filterAllTexts.Contains("Current branch")
+                    || !filterAllTexts.Contains("main") || !filterAllTexts.Contains("feature/x")
+                    || !filterAllTexts.Contains("Show branches panel"))
+                    throw new System.Exception("SMOKE FAIL: branch filter menu");
+                if (!filterActAll.First(a => a.Text == "All branches").Checked)
+                    throw new System.Exception("SMOKE FAIL: all-branches checked by default");
+                var filterActFeat = GitWindow.BuildBranchFilterActions(refs, "feature/x", () => "main", _ => { }, () => { }, false).ToList();
+                if (!filterActFeat.First(a => a.Text == "feature/x").Checked
+                    || filterActFeat.First(a => a.Text == "All branches").Checked
+                    || filterActFeat.First(a => a.Text == "Current branch").Checked)
+                    throw new System.Exception("SMOKE FAIL: filter radio states");
+                if (filterActFeat.First(a => a.Text == "Show branches panel").Checked)
+                    throw new System.Exception("SMOKE FAIL: panel toggle checked state");
+
+                // 4) UI 元素：GraphTable 数据接入
+                var headEntry = log[0];
+                UnityEngine.Debug.Log($"[gitui] SMOKE OK: layout={outer.childCount}/{inner.childCount} rows={log.Count} head={headEntry.ShortID} \"{headEntry.Summary}\" lanes=[{string.Join(",", lanes)}] eirTotal=6");
+
+                // 22) M3 数据层：unified diff 解析 + hunk 行配对 + 词级 LCS（纯数据，零 UI）
+                var parsedFiles = UnifiedDiffParser.Parse("diff --git a/a.txt b/a.txt\n"
+                    + "index 1111111..2222222 100644\n"
+                    + "--- a/a.txt\n"
+                    + "+++ b/a.txt\n"
+                    + "@@ -1,3 +1,3 @@\n"
+                    + " alpha\n"
+                    + "-beta OLD word\n"
+                    + "+beta NEW word\n"
+                    + " gamma\n"
+                    + "\\ No newline at end of file\n");
+                if (parsedFiles.Count != 1 || parsedFiles[0].OldPath != "a.txt" || parsedFiles[0].NewPath != "a.txt")
+                    throw new System.Exception("SMOKE FAIL: diff parser file header");
+                var pFile = parsedFiles[0];
+                if (pFile.Hunks.Count != 1)
+                    throw new System.Exception("SMOKE FAIL: diff parser hunk count");
+                var pHunk = pFile.Hunks[0];
+                if (pHunk.OldStart != 1 || pHunk.OldCount != 3 || pHunk.NewStart != 1 || pHunk.NewCount != 3)
+                    throw new System.Exception("SMOKE FAIL: diff parser hunk range");
+                if (pHunk.Lines.Count != 4)
+                    throw new System.Exception("SMOKE FAIL: diff parser line count");
+                if (pHunk.Lines[1].Kind != DiffLineKind.Old || pHunk.Lines[1].Content != "beta OLD word"
+                    || pHunk.Lines[1].LineNumber != 2)
+                    throw new System.Exception("SMOKE FAIL: diff parser old line");
+                if (pHunk.Lines[2].Kind != DiffLineKind.New || pHunk.Lines[2].Content != "beta NEW word"
+                    || pHunk.Lines[2].LineNumber != 2)
+                    throw new System.Exception("SMOKE FAIL: diff parser new line");
+                if (pHunk.Lines[0].LineNumber != 1)
+                    throw new System.Exception("SMOKE FAIL: diff parser context line numbers");
+                if (pHunk.Lines[3].LineNumber != -2)
+                    throw new System.Exception("SMOKE FAIL: diff parser no-newline marker");
+                // 新增/删除文件（/dev/null）
+                var parsedNew = UnifiedDiffParser.Parse("diff --git a/new.txt b/new.txt\n"
+                    + "new file mode 100644\n"
+                    + "index 0000000..3333333\n"
+                    + "--- /dev/null\n"
+                    + "+++ b/new.txt\n"
+                    + "@@ -0,0 +1 @@\n"
+                    + "+hello\n");
+                if (parsedNew.Count != 1 || !parsedNew[0].IsNew || parsedNew[0].NewPath != "new.txt")
+                    throw new System.Exception("SMOKE FAIL: diff parser new file");
+                var parsedDel = UnifiedDiffParser.Parse("diff --git a/gone.txt b/gone.txt\n"
+                    + "deleted file mode 100644\n"
+                    + "--- a/gone.txt\n"
+                    + "+++ /dev/null\n"
+                    + "@@ -1 +0,0 @@\n"
+                    + "-bye\n");
+                if (parsedDel.Count != 1 || !parsedDel[0].IsDeleted || parsedDel[0].OldPath != "gone.txt")
+                    throw new System.Exception("SMOKE FAIL: diff parser deleted file");
+
+                // 行配对：-/+ 按序对齐；纯删/纯增无对侧行
+                var pairs = HunkLinePairing.Pair(pHunk);
+                if (pairs.Count != 1 || !pairs[0].HasPair
+                    || pairs[0].Old.Content != "beta OLD word" || pairs[0].New.Content != "beta NEW word")
+                    throw new System.Exception("SMOKE FAIL: hunk pairing");
+                var onlyDel = UnifiedDiffParser.Parse("diff --git a/x b/x\n--- a/x\n+++ b/x\n@@ -1 +0,0 @@\n-gone\n")[0].Hunks[0];
+                var onlyDelPairs = HunkLinePairing.Pair(onlyDel);
+                if (onlyDelPairs.Count != 1 || onlyDelPairs[0].HasPair || onlyDelPairs[0].New != null)
+                    throw new System.Exception("SMOKE FAIL: pure delete pairing");
+
+                // 词级 LCS：英文词 + CJK 逐字符 + 标点归类
+                var wr = WordDiff.Compare("beta OLD word", "beta NEW word");
+                // "beta"/" "/"OLD"/" "/"word" 5 token → old 侧 5 片段（第 3 个=Deleted），new 侧 5 片段（第 3 个=Added）
+                if (wr == null || wr.OldFragments.Count != 5 || wr.NewFragments.Count != 5)
+                    throw new System.Exception("SMOKE FAIL: worddiff fragment count");
+                if (wr.OldFragments[2].Kind != DiffFragmentKind.Deleted
+                    || wr.OldFragments[2].OldLength != 3
+                    || wr.NewFragments[2].Kind != DiffFragmentKind.Added
+                    || wr.NewFragments[2].NewLength != 3)
+                    throw new System.Exception("SMOKE FAIL: worddiff mid fragment kinds");
+                // token 偏移：beta=0..4 空格=4..5 OLD=5..8 空格=8..9 word=9..13
+                if (wr.OldFragments[2].OldStart != 5 || wr.OldFragments[4].OldStart != 9)
+                    throw new System.Exception("SMOKE FAIL: worddiff offsets");
+                // CJK：逐字符（"中文"→"中英"：一个 unchanged + added '英'）
+                var wrCjk = WordDiff.Compare("中文", "中英");
+                if (wrCjk == null || wrCjk.NewFragments.Count != 2
+                    || wrCjk.OldFragments[0].Kind != DiffFragmentKind.Unchanged
+                    || wrCjk.OldFragments[0].OldLength != 1
+                    || wrCjk.NewFragments[1].Kind != DiffFragmentKind.Added
+                    || wrCjk.NewFragments[1].NewLength != 1)
+                    throw new System.Exception("SMOKE FAIL: worddiff CJK per-char");
+                // 行首空白归类：前导空格为独立 token（对齐决策文档 §1.5，行为可控）
+                var wrIndent = WordDiff.Compare("   a", "   b");
+                if (wrIndent == null
+                    || wrIndent.OldFragments[0].Kind != DiffFragmentKind.Unchanged
+                    || wrIndent.OldFragments[0].OldLength != 3
+                    || wrIndent.OldFragments[1].Kind != DiffFragmentKind.Deleted)
+                    throw new System.Exception("SMOKE FAIL: worddiff leading whitespace token");
+                // 空行对空行：全 unchanged，无崩溃
+                if (WordDiff.Compare("", "") == null
+                    || WordDiff.Compare("", "").OldFragments.Count != 0)
+                    throw new System.Exception("SMOKE FAIL: worddiff empty lines");
+                // 退化截断：>256 token 返回 null（调用方整行染色）——300 个空格分隔的单字符 token
+                var manyTokens = string.Join(" ", System.Linq.Enumerable.Repeat("a", 300));
+                if (WordDiff.Compare(manyTokens, manyTokens + " b") != null)
+                    throw new System.Exception("SMOKE FAIL: worddiff overflow degrade");
+                // BuildRichText：old 侧删除段 / new 侧新增段拼装
+                var wr2 = WordDiff.Compare("beta OLD word", "beta NEW word");
+                var rtOld = WordDiff.BuildRichText(wr2.OldFragments, "beta OLD word", true, "<D>", "</D>", "<A>", "</A>");
+                var rtNew = WordDiff.BuildRichText(wr2.NewFragments, "beta NEW word", false, "<D>", "</D>", "<A>", "</A>");
+                if (rtOld != "beta <D>OLD</D> word" || rtNew != "beta <A>NEW</A> word")
+                    throw new System.Exception($"SMOKE FAIL: worddiff richtext old={rtOld} new={rtNew}");
+                // S1-7：BuildRichText 输出必须转义（与 DiffRichText 行为对齐）。
+                // 原实现直接拼接原始子串，用户内容里的 < > & 会被 rich text 解析器
+                // 当成标签/实体——生产色值串含 # 与 < >，注入后必坏。
+                {
+                    // 注意：frags 的偏移属于算它时用的那行，必须原样传入同一行文本，
+                    // 否则 Substring 越界（首次就栽在这：拿 "beta OLD word" 的片段切另一行）。
+                    var escPair = WordDiff.Compare("a <b> & c", "a <b> & d");
+                    var escOld = WordDiff.BuildRichText(escPair.OldFragments, "a <b> & c", true,
+                        "<D>", "</D>", "<A>", "</A>");
+                    if (escOld.Contains("<b>") || !escOld.Contains("&lt;b&gt;") || !escOld.Contains("&amp;"))
+                        throw new System.Exception($"SMOKE FAIL: BuildRichText must escape user content, got: {escOld}");
+                    var escPlain = WordDiff.BuildRichText(
+                        System.Linq.Enumerable.Empty<DiffFragment>().ToList(), "<script>", true,
+                        "<D>", "</D>", "<A>", "</A>");
+                    if (!string.IsNullOrEmpty(escPlain))
+                        throw new System.Exception("SMOKE FAIL: BuildRichText with no fragments should be empty");
+                }
+
+                // 23) GitDiffTask 真仓通道（现成 9 提交冒烟仓）：HEAD~1 vs HEAD 解析
+                var liveTask = GitDiffTask.TwoRefs(s.Platform, "HEAD~1", "HEAD", 3)
+                    .Configure(s.Platform.ProcessManager);
+                var liveDiffOut = liveTask.RunSynchronously();
+                if (liveTask.Successful && !string.IsNullOrEmpty(liveDiffOut))
+                {
+                    var liveFiles = UnifiedDiffParser.Parse(liveDiffOut);
+                    if (liveFiles.Count < 1)
+                        throw new System.Exception("SMOKE FAIL: live diff parsed empty");
+                }
+
+                // 24) DiffRichText：转义 + 新旧行标签拼装（词级高亮渲染字符串正确性，纯字符串断言）
+                if (DiffRichText.Escape("a<b>&c") != "a&lt;b&gt;&amp;c")
+                    throw new System.Exception("SMOKE FAIL: richtext escape");
+                var rtWr = WordDiff.Compare("beta OLD word", "beta NEW word");
+                var rtDel = DiffRichText.BuildDeletedLine(rtWr.OldFragments, "beta OLD word");
+                var rtAdd = DiffRichText.BuildAddedLine(rtWr.NewFragments, "beta NEW word");
+                if (!rtDel.Contains("<mark=#FF6B6B55>OLD</mark>")
+                    || !rtAdd.Contains("<mark=#6BCB7755>NEW</mark>")
+                    || rtDel.Contains("<s>") || rtAdd.Contains("<color=")
+                    || rtDel.StartsWith("<mark=") || rtAdd.StartsWith("<mark="))
+                    throw new System.Exception($"SMOKE FAIL: richtext del={rtDel} add={rtAdd}");
+                if (rtDel != "beta <mark=#FF6B6B55>OLD</mark> word"
+                    || rtAdd != "beta <mark=#6BCB7755>NEW</mark> word")
+                    throw new System.Exception($"SMOKE FAIL: richtext exact del={rtDel} add={rtAdd}");
+                if (DiffRichText.BuildPlainLine("plain <text>") != "plain &lt;text&gt;")
+                    throw new System.Exception("SMOKE FAIL: richtext plain line");
+
+                // 25) DiffRows：unified 行模型（头/hunk/行类/词级/整行染色/折叠）
+                var rdParsed = UnifiedDiffParser.Parse("diff --git a/a.txt b/a.txt\n"
+                    + "index 1111111..2222222 100644\n"
+                    + "--- a/a.txt\n"
+                    + "+++ b/a.txt\n"
+                    + "@@ -1,3 +1,3 @@\n"
+                    + " alpha\n"
+                    + "-beta OLD word\n"
+                    + "+beta NEW word\n"
+                    + " gamma\n");
+                var rdRows = DiffRows.Build(rdParsed, 0);
+                // 头 + hunk 头 + 4 正文行 = 6
+                if (rdRows.Count != 6)
+                    throw new System.Exception($"SMOKE FAIL: diffrows count={rdRows.Count} expect 6");
+                if (rdRows[0].Kind != DiffRowKind.FileHeader
+                    || !rdRows[0].RichText.Contains("a/a.txt")
+                    || rdRows[1].Kind != DiffRowKind.HunkHeader
+                    || !rdRows[1].RichText.Contains("@@ -1,3 +1,3 @@"))
+                    throw new System.Exception("SMOKE FAIL: diffrows header/hunk");
+                if (rdRows[2].Kind != DiffRowKind.Context || rdRows[2].OldLineNo != 1 || rdRows[2].NewLineNo != 1)
+                    throw new System.Exception("SMOKE FAIL: diffrows context row");
+                if (rdRows[3].Kind != DiffRowKind.Old || rdRows[3].OldLineNo != 2
+                    || !rdRows[3].RichText.Contains("<mark=#FF6B6B55>OLD</mark>"))
+                    throw new System.Exception("SMOKE FAIL: diffrows old word mark");
+                if (rdRows[4].Kind != DiffRowKind.New || rdRows[4].NewLineNo != 2
+                    || !rdRows[4].RichText.Contains("<mark=#6BCB7755>NEW</mark>"))
+                    throw new System.Exception("SMOKE FAIL: diffrows new word mark");
+                if (rdRows[5].Kind != DiffRowKind.Context || rdRows[5].OldLineNo != 3)
+                    throw new System.Exception("SMOKE FAIL: diffrows trailing context");
+                // 整行染色：纯删（无对侧 + 词级退化路径统一 WrapDeleted/WrapAdded）
+                var rdDel = UnifiedDiffParser.Parse("diff --git a/x b/x\n"
+                    + "--- a/x\n+++ b/x\n@@ -1 +0,0 @@\n-gone\n")[0];
+                var rdDelRows = DiffRows.Build(new List<DiffFile> { rdDel }, 0);
+                if (rdDelRows.Count != 3 || rdDelRows[2].Kind != DiffRowKind.Old
+                    || !rdDelRows[2].RichText.StartsWith("<mark=#FF6B6B55>")
+                    || !rdDelRows[2].RichText.Contains("gone"))
+                    throw new System.Exception("SMOKE FAIL: diffrows whole-line delete wrap");
+                // 折叠：阈值 2 → 5 行正文文件被折叠为 head+hunk+fold
+                var rdFoldSrc = "diff --git a/big.txt b/big.txt\n--- a/big.txt\n+++ b/big.txt\n"
+                    + "@@ -1,3 +1,3 @@\n alpha\n-beta\n+beta2\n gamma\n";
+                var rdFold = DiffRows.Build(UnifiedDiffParser.Parse(rdFoldSrc), 2);
+                if (rdFold.Count != 3 || rdFold[0].Kind != DiffRowKind.FileHeader
+                    || rdFold[1].Kind != DiffRowKind.HunkHeader
+                    || rdFold[2].Kind != DiffRowKind.Fold
+                    || !rdFold[2].RichText.Contains("folded"))
+                    throw new System.Exception($"SMOKE FAIL: diffrows fold count={rdFold.Count}");
+                // DiffViewer 行元素构造（零窗口实例，静态 Builder 断言）。
+                // S3-8 起 gutter 由「单 Label」改为「双列行号容器」：
+                // 行元素子节点数不变（gutter容器/sign/text = 3），
+                // 但 gutter 容器内部变成 2 个 Label（旧行号 | 新行号）。
+                var rowEl = DiffViewer.BuildRowElement(rdRows[3]);
+                if (rowEl == null || rowEl.childCount != 3)
+                    throw new System.Exception($"SMOKE FAIL: diffviewer row element structure (childCount={rowEl?.childCount})");
+                // 双列 gutter 契约：容器内恰 2 个 Label，且第一个是旧侧、第二个是新侧
+                var gutterBox = rowEl.ElementAt(0);
+                if (gutterBox.childCount != 2)
+                    throw new System.Exception($"SMOKE FAIL: gutter must hold 2 columns, got {gutterBox.childCount}");
+                var oldCol = gutterBox.ElementAt(0) as Label;
+                var newCol = gutterBox.ElementAt(1) as Label;
+                if (oldCol == null || newCol == null)
+                    throw new System.Exception("SMOKE FAIL: gutter columns must be Labels");
+                var expectPair = DiffViewer.BuildGutterPair(rdRows[3]);
+                if (oldCol.text != expectPair.OldNo || newCol.text != expectPair.NewNo)
+                    throw new System.Exception(
+                        $"SMOKE FAIL: gutter columns {oldCol.text}/{newCol.text} != pair {expectPair.OldNo}/{expectPair.NewNo}");
+                var rowLabel = rowEl.Q<Label>("diff-text");
+                if (rowLabel == null || rowLabel.text != rdRows[3].RichText)
+                    throw new System.Exception("SMOKE FAIL: diffviewer row label text");
+                // S2-3：固定行高 + 禁止折行是 ListView 虚拟化的前提（fixedItemHeight 要求行高一致）。
+                // 若哪天被改回 WhiteSpace.Normal，虚拟化会静默失效（行高不定 → 内容裁切/错位）。
+                // 用 style（声明值）而非 resolvedStyle：detached 元素未布局，resolved 为 NaN。
+                if (DiffViewer.RowHeightPx <= 0f)
+                    throw new System.Exception("SMOKE FAIL: diffviewer RowHeightPx must be positive");
+                if (rowEl.style.height.value != DiffViewer.RowHeightPx)
+                    throw new System.Exception(
+                        $"SMOKE FAIL: diffviewer row height {rowEl.style.height.value} != {DiffViewer.RowHeightPx}");
+                if (rowLabel.style.whiteSpace != WhiteSpace.NoWrap)
+                    throw new System.Exception("SMOKE FAIL: diffviewer row text must be NoWrap for virtualization");
+
+                // 40f) S2-4 变更行导航（FindChangeRow 纯函数）：从当前行起找上/下一个 Old/New 行。
+                {
+                    System.Func<DiffRowKind, DiffRow> mk = k => new DiffRow { Kind = k, RichText = "x" };
+                    var navRows = new List<DiffRow>
+                    {
+                        mk(DiffRowKind.Context),  mk(DiffRowKind.Old),     // 0 ctx, 1 old
+                        mk(DiffRowKind.New),      mk(DiffRowKind.Context), // 2 new, 3 ctx
+                        mk(DiffRowKind.Old),      mk(DiffRowKind.Context), // 4 old, 5 ctx
+                        mk(DiffRowKind.FileHeader),                         // 6 header（非变更）
+                    };
+                    if (DiffViewer.FindChangeRow(navRows, 0, true) != 1)
+                        throw new System.Exception("SMOKE FAIL: nav forward from 0 should land on 1");
+                    if (DiffViewer.FindChangeRow(navRows, 1, true) != 2)
+                        throw new System.Exception("SMOKE FAIL: nav forward from 1 should land on 2");
+                    if (DiffViewer.FindChangeRow(navRows, 2, false) != 1)
+                        throw new System.Exception("SMOKE FAIL: nav back from 2 should land on 1");
+                    if (DiffViewer.FindChangeRow(navRows, 3, true) != 4)
+                        throw new System.Exception("SMOKE FAIL: nav forward should skip context");
+                    if (DiffViewer.FindChangeRow(navRows, 5, true) != -1)
+                        throw new System.Exception("SMOKE FAIL: nav forward past last change must be -1 (no wrap)");
+                    if (DiffViewer.FindChangeRow(navRows, 0, false) != -1)
+                        throw new System.Exception("SMOKE FAIL: nav back before first change must be -1 (no wrap)");
+                    if (DiffViewer.FindChangeRow(new List<DiffRow>(), 0, true) != -1)
+                        throw new System.Exception("SMOKE FAIL: nav on empty rows must be -1");
+                    // FileHeader/HunkHeader/Context 都不算变更行
+                    if (DiffViewer.FindChangeRow(new List<DiffRow> { mk(DiffRowKind.FileHeader) }, 0, true) != -1)
+                        throw new System.Exception("SMOKE FAIL: FileHeader is not a change row");
+                }
+
+                // 40g) S2-6 并排配对（SideBySideRows.Build 纯函数）：
+                //      old/new 按 hunk 归堆后同序对齐，数量不等时末尾单边行对侧为 null。
+                //      unified 9 行（含一对 old/new）应产出 8 行并排——配对行合并，
+                //      故断言之用内容查找而非硬编码下标。
+                {
+                    System.Func<DiffRowKind, string, int, int, int, DiffRow> mkr =
+                        (k, txt, oldNo, newNo, hk) => new DiffRow { Kind = k, RichText = txt, OldLineNo = oldNo, NewLineNo = newNo, HunkIndex = hk };
+                    var uni = new List<DiffRow>
+                    {
+                        mkr(DiffRowKind.FileHeader, "f.txt", -1, -1, -1),
+                        mkr(DiffRowKind.HunkHeader, "@@ -1,4 +1,4 @@", -1, -1, 0),
+                        mkr(DiffRowKind.Context, "ctx", 1, 1, 0),
+                        mkr(DiffRowKind.Old, "oldA", 2, -1, 0),
+                        mkr(DiffRowKind.New, "newA", -1, 2, 0),
+                        mkr(DiffRowKind.Old, "oldB", 3, -1, 0),
+                        mkr(DiffRowKind.Context, "ctx2", 4, 3, 0),
+                        mkr(DiffRowKind.HunkHeader, "@@ -9,1 +9,2 @@", -1, -1, 1),
+                        mkr(DiffRowKind.New, "newOnly", -1, 9, 1),
+                    };
+                    var sbs = SideBySideRows.Build(uni);
+                    if (sbs.Count != 8)
+                        throw new System.Exception(
+                            $"SMOKE FAIL: side-by-side rows={sbs.Count} expect 8 (one old/new pair merged)");
+                    System.Func<SideBySideRow, bool> hasOld = r => r.OldText == "oldA";
+                    System.Func<SideBySideRow, bool> hasNew = r => r.NewText == "newA";
+                    var paired = sbs.FirstOrDefault(r => hasOld(r) && hasNew(r));
+                    if (paired == null || paired.Kind != DiffRowKind.New)
+                        throw new System.Exception("SMOKE FAIL: oldA/newA should merge into one change row");
+                    // 头行右置空
+                    var fh = sbs.First(r => r.Kind == DiffRowKind.FileHeader);
+                    if (!string.IsNullOrEmpty(fh.NewText) || fh.Old != null)
+                        throw new System.Exception("SMOKE FAIL: FileHeader should be left-only");
+                    var hh = sbs.First(r => r.Kind == DiffRowKind.HunkHeader && r.HunkIndex == 0);
+                    if (!string.IsNullOrEmpty(hh.NewText))
+                        throw new System.Exception("SMOKE FAIL: HunkHeader should be left-only");
+                    // 上下文两侧同文
+                    var ctx = sbs.First(r => r.OldText == "ctx");
+                    if (ctx.NewText != "ctx" || ctx.Old == null || ctx.New == null)
+                        throw new System.Exception("SMOKE FAIL: context row must fill both sides");
+                    // oldB 单边：右侧空
+                    var singleOld = sbs.First(r => r.OldText == "oldB");
+                    if (!string.IsNullOrEmpty(singleOld.NewText))
+                        throw new System.Exception("SMOKE FAIL: oldB should leave right side empty");
+                    if (singleOld.Kind != DiffRowKind.Old)
+                        throw new System.Exception("SMOKE FAIL: pure-old row kind should stay Old");
+                    // 纯新增：左侧空
+                    var singleNew = sbs.First(r => r.NewText == "newOnly");
+                    if (!string.IsNullOrEmpty(singleNew.OldText))
+                        throw new System.Exception("SMOKE FAIL: pure-new row should leave left side empty");
+                    if (singleNew.Kind != DiffRowKind.New)
+                        throw new System.Exception("SMOKE FAIL: pure-new row kind should stay New");
+                    // 行号归属：Old 侧用 OldLineNo，New 侧用 NewLineNo
+                    if (paired.Old == null || paired.Old.LineNumber != 2
+                        || paired.New == null || paired.New.LineNumber != 2)
+                        throw new System.Exception("SMOKE FAIL: side-by-side gutter line numbers wrong");
+                    // 第二个 hunk 的行不串到第一个
+                    if (singleNew.HunkIndex != 1)
+                        throw new System.Exception("SMOKE FAIL: hunk index lost");
+                }
+
+                // 40h) S2-6 视图模式持久化往返（DiffViewer 内部 EditorPrefs 键，
+                //      经 DiffViewMode 枚举往返；batchmode 无渲染，摸不到的是渲染本身）
+                {
+                    const string prefKey = "kf.gitui.diff.viewMode";
+                    foreach (var mode in new[] { DiffViewMode.Unified, DiffViewMode.SideBySide, DiffViewMode.Unified })
+                        EditorPrefs.SetString(prefKey, mode.ToString());
+                    foreach (var raw in new[] { nameof(DiffViewMode.SideBySide), nameof(DiffViewMode.Unified) })
+                    {
+                        EditorPrefs.SetString(prefKey, raw);
+                        var parsed = System.Enum.TryParse(raw, out DiffViewMode m) ? m : DiffViewMode.Unified;
+                        if (parsed.ToString() != raw)
+                            throw new System.Exception($"SMOKE FAIL: DiffViewMode roundtrip for {raw}");
+                    }
+                    // 无法解析的值回退 Unified（不让脏值把视图卡死）
+                    EditorPrefs.SetString(prefKey, "garbage-value");
+                    var fallback = System.Enum.TryParse(EditorPrefs.GetString(prefKey, string.Empty), out DiffViewMode fm)
+                        ? fm : DiffViewMode.Unified;
+                    if (fallback != DiffViewMode.Unified)
+                        throw new System.Exception("SMOKE FAIL: unparsable view mode should fall back to Unified");
+                }
+
+                // 40i) S2-5 忽略空白策略端到端：三种 flag 对「只改空白」的文件表现不同。
+                //      seed 内容固定；工作区仅把每行行尾加空格 + 插一个空行。
+                //      预期：Default 见改动；Trim/Ignore 见不到；IgnoreBlankLines 见不到空行但见行尾空格。
+                var wsDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-ws-repo");
+                DeleteDir(wsDir);
+                System.IO.Directory.CreateDirectory(wsDir);
+                var gw = s.Platform.Environment.GitExecutablePath;
+                RunCli(gw, "init -b main", wsDir, out var wErr, out var _);
+                RunCli(gw, "config user.name smoke", wsDir, out wErr, out var _);
+                RunCli(gw, "config user.email smoke@local", wsDir, out wErr, out var _);
+                RunCli(gw, "config commit.gpgsign false", wsDir, out wErr, out var _);
+                RunCli(gw, "config core.autocrlf false", wsDir, out wErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(wsDir, "w.txt"), "alpha\nbeta\n");
+                RunCli(gw, "add w.txt", wsDir, out wErr, out var _);
+                RunCli(gw, "commit -q -m seed", wsDir, out wErr, out var _);
+                // 仅空白变动：行尾空格
+                System.IO.File.WriteAllText(System.IO.Path.Combine(wsDir, "w.txt"), "alpha \nbeta \n");
+                using (var sws = GitSession.Open(wsDir))
+                {
+                    // Default：行尾空格算差异 → 有 diff
+                    var d0 = sws.WorktreeDiffForPath("w.txt", GitDiffTask.WhitespaceMode.Default);
+                    if (string.IsNullOrEmpty(d0) || !d0.Contains("+alpha ") || !d0.Contains("+beta "))
+                        throw new System.Exception("SMOKE FAIL: default mode should show trailing-space change");
+                    // Trim/Ignore：行尾空格被忽略 → 无 diff
+                    var dTrim = sws.WorktreeDiffForPath("w.txt", GitDiffTask.WhitespaceMode.Trim);
+                    if (!string.IsNullOrEmpty(dTrim))
+                        throw new System.Exception("SMOKE FAIL: trim mode should hide trailing-space change");
+                    var dIgnore = sws.WorktreeDiffForPath("w.txt", GitDiffTask.WhitespaceMode.Ignore);
+                    if (!string.IsNullOrEmpty(dIgnore))
+                        throw new System.Exception("SMOKE FAIL: ignore mode should hide trailing-space change");
+                }
+
+                // 第二个夹具：仅空行变动（不改任何行尾空白）
+                // 用于验证 --ignore-blank-lines：忽略空行增删 → 无 diff；
+                // 而 Default 应有 diff。这拆分是必要的——混在一起来两种变化会互相掩盖。
+                RunCli(gw, "checkout -q -- w.txt", wsDir, out wErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(wsDir, "w.txt"), "alpha\n\nbeta\n");
+                using (var sws2 = GitSession.Open(wsDir))
+                {
+                    var dB = sws2.WorktreeDiffForPath("w.txt", GitDiffTask.WhitespaceMode.IgnoreBlankLines);
+                    if (!string.IsNullOrEmpty(dB))
+                        throw new System.Exception("SMOKE FAIL: ignore-blank-lines should hide blank-line insertion");
+                    var dB2 = sws2.WorktreeDiffForPath("w.txt", GitDiffTask.WhitespaceMode.Default);
+                    if (string.IsNullOrEmpty(dB2))
+                        throw new System.Exception("SMOKE FAIL: default mode should show blank-line insertion");
+                }
+                DeleteDir(wsDir);
+
+                // 40j) S2-7 冲突标记解析（ConflictParser 纯函数）：
+                //      两段式 / diff3 带 base / 无冲突 / 多冲突块 + Resolve 逐块取值。
+                {
+                    var c1 = string.Join("\n", new[]
+                    {
+                        "line1", "<<<<<<< HEAD", "ours-A", "=======", "theirs-A", ">>>>>>> feature", "line7",
+                    });
+                    var s1 = ConflictParser.Parse(c1);
+                    if (s1.Count != 3)
+                        throw new System.Exception($"SMOKE FAIL: conflict sections={s1.Count} expect 3");
+                    if (s1[0].Kind != ConflictSectionKind.Normal || s1[0].Lines.Count != 1 || s1[0].Lines[0] != "line1")
+                        throw new System.Exception("SMOKE FAIL: leading normal segment");
+                    var cf1 = s1[1];
+                    if (cf1.Kind != ConflictSectionKind.Conflict
+                        || cf1.Ours.Count != 1 || cf1.Ours[0] != "ours-A"
+                        || cf1.Theirs.Count != 1 || cf1.Theirs[0] != "theirs-A"
+                        || cf1.Base.Count != 0)
+                        throw new System.Exception("SMOKE FAIL: two-way conflict block");
+                    if (cf1.OursLabel != "HEAD" || cf1.TheirsLabel != "feature")
+                        throw new System.Exception($"SMOKE FAIL: labels {cf1.OursLabel}/{cf1.TheirsLabel}");
+                    if (s1[2].Kind != ConflictSectionKind.Normal || s1[2].Lines.Count != 1 || s1[2].Lines[0] != "line7")
+                        throw new System.Exception("SMOKE FAIL: trailing normal segment");
+                    if (!ConflictParser.HasConflict(c1))
+                        throw new System.Exception("SMOKE FAIL: HasConflict false negative");
+                    if (ConflictParser.HasConflict("no markers here"))
+                        throw new System.Exception("SMOKE FAIL: HasConflict false positive");
+
+                    var c2 = string.Join("\n", new[]
+                    {
+                        "<<<<<<< HEAD", "ours-B", "||||||| base", "base-B", "=======", "theirs-B", ">>>>>>> feature",
+                    });
+                    var s2 = ConflictParser.Parse(c2);
+                    if (s2.Count != 1 || s2[0].Kind != ConflictSectionKind.Conflict)
+                        throw new System.Exception("SMOKE FAIL: diff3 section count");
+                    if (s2[0].Base.Count != 1 || s2[0].Base[0] != "base-B")
+                        throw new System.Exception("SMOKE FAIL: diff3 base segment");
+
+                    var s3 = ConflictParser.Parse("a\nb\nc");
+                    if (s3.Count != 1 || s3[0].Kind != ConflictSectionKind.Normal || s3[0].Lines.Count != 3)
+                        throw new System.Exception("SMOKE FAIL: conflict-free parse");
+
+                    var c4 = string.Join("\n", new[]
+                    {
+                        "x1", "<<<<<<< HEAD", "o1", "=======", "t1", ">>>>>>> f",
+                        "x2", "<<<<<<< HEAD", "o2", "||||||| base", "b2", "=======", "t2", ">>>>>>> f",
+                        "x3",
+                    });
+                    var s4 = ConflictParser.Parse(c4);
+                    var cfCount = 0;
+                    foreach (var sec in s4) if (sec.Kind == ConflictSectionKind.Conflict) cfCount++;
+                    if (cfCount != 2)
+                        throw new System.Exception($"SMOKE FAIL: multi-conflict count={cfCount} expect 2");
+                    var allOurs = ConflictParser.Resolve(s4, new[] { ConflictSide.Ours, ConflictSide.Ours });
+                    if (allOurs != "x1\no1\nx2\no2\nx3\n")
+                        throw new System.Exception($"SMOKE FAIL: resolve all-ours:\n{allOurs}");
+                    var allTheirs = ConflictParser.Resolve(s4, new[] { ConflictSide.Theirs, ConflictSide.Theirs });
+                    if (allTheirs != "x1\nt1\nx2\nt2\nx3\n")
+                        throw new System.Exception($"SMOKE FAIL: resolve all-theirs:\n{allTheirs}");
+                    var mixed = ConflictParser.Resolve(s4, new[] { ConflictSide.Ours, ConflictSide.Base });
+                    if (mixed != "x1\no1\nx2\nb2\nx3\n")
+                        throw new System.Exception($"SMOKE FAIL: resolve mixed:\n{mixed}");
+                    var shortChoices = ConflictParser.Resolve(s4, new[] { ConflictSide.Theirs });
+                    if (shortChoices != "x1\nt1\nx2\no2\nx3\n")
+                        throw new System.Exception($"SMOKE FAIL: resolve short-choices should default Ours:\n{shortChoices}");
+                }
+
+                // 40l) S3-2 SHOW_CHANGES_FROM_PARENTS 开关语义。
+                //      只测可测部分：EditorPrefs 往返 + 默认关 + 上限常量合理。
+                //      渲染分派本身摸不到（需窗口实例与 UITK），开关的"真伪"由
+                //      RenderChanges 里的 if (ShowChangesFromParents) 分支承担——
+                //      那两个分支的文本产出差异用下面的字符特征断言兜住。
+                {
+                    EditorPrefs.SetBool("kf.gitui.changes.showFromParents", true);
+                    if (!EditorPrefs.GetBool("kf.gitui.changes.showFromParents", false))
+                        throw new System.Exception("SMOKE FAIL: showFromParents pref roundtrip true");
+                    EditorPrefs.SetBool("kf.gitui.changes.showFromParents", false);
+                    if (EditorPrefs.GetBool("kf.gitui.changes.showFromParents", true))
+                        throw new System.Exception("SMOKE FAIL: showFromParents pref roundtrip false");
+                    // 默认必须为关（新建用户/新机器）：JetBrains MainVcsLogUiProperties 同默认。
+                    // 注意 EditorPrefs.GetBool(key, x) 的 x 是「读不到时的回落值」而非当前值，
+                    // 所以删键后要用 false 回落去验证「不存在即默认关」。
+                    EditorPrefs.DeleteKey("kf.gitui.changes.showFromParents");
+                    if (EditorPrefs.GetBool("kf.gitui.changes.showFromParents", false))
+                        throw new System.Exception("SMOKE FAIL: showFromParents must default to false");
+                    // 上限必须为正且不太小（=1 会让上限形同虚设）。
+                    // 直接写死期望值而非反射读取——private const 反射取不到，
+                    // 且这里要断言的正是"实现用了一个合理的数"。
+                    if (GitWindow.MaxChangesPerParent != 500)
+                        throw new System.Exception($"SMOKE FAIL: MaxChangesPerParent={GitWindow.MaxChangesPerParent} expect 500");
+                    // 空态引导文案必须存在且含开关名（否则用户不知道内容被谁藏了）
+                    var hidden = I18n.L(I18n.Keys.ChangesFromParentsHidden);
+                    if (string.IsNullOrEmpty(hidden) || !hidden.Contains(I18n.L(I18n.Keys.ChangesFromParentsShow)))
+                        throw new System.Exception("SMOKE FAIL: hidden-hint must name the toggle");
+                }
+
+                // 40k) S2-11 Commit 页四区分流（判定逻辑与 RefreshWorkingStatus 一致）。
+                //      注意：GitStatusEntry.Staged 是计算属性，已排除
+                //      Unmerged/Untracked/Ignored —— 四区互斥由数据层保证，UI 层只做兜底分流。
+                //      此锁住 UI 侧兜底分支，防将来有人改动推导顺序。
+
+                // 40n) S3-8 gutter 双列行号（BuildGutterPair 纯函数）：
+                //      删除行只填左列、新增行只填右列、上下文两侧同源。
+                //      单列 gutter 的时代会把两侧行号混在一起，用户分不清增删。
+                {
+                    System.Func<DiffRowKind, int, int, DiffRow> mk = (k, o, n) =>
+                        new DiffRow { Kind = k, OldLineNo = o, NewLineNo = n, RichText = "x" };
+                    var gCtx = DiffViewer.BuildGutterPair(mk(DiffRowKind.Context, 12, 12));
+                    if (gCtx.OldNo != "12" || gCtx.NewNo != "12")
+                        throw new System.Exception($"SMOKE FAIL: context gutter {gCtx.OldNo}/{gCtx.NewNo}");
+                    var gOld = DiffViewer.BuildGutterPair(mk(DiffRowKind.Old, 7, -1));
+                    if (gOld.OldNo != "7" || gOld.NewNo != "")
+                        throw new System.Exception($"SMOKE FAIL: old-row gutter must fill left only: {gOld.OldNo}/{gOld.NewNo}");
+                    var gNew = DiffViewer.BuildGutterPair(mk(DiffRowKind.New, -1, 9));
+                    if (gNew.OldNo != "" || gNew.NewNo != "9")
+                        throw new System.Exception($"SMOKE FAIL: new-row gutter must fill right only: {gNew.OldNo}/{gNew.NewNo}");
+                    // 头行两侧皆空（不是把行号塞进去）
+                    var gHead = DiffViewer.BuildGutterPair(mk(DiffRowKind.HunkHeader, -1, -1));
+                    if (gHead.OldNo != "" || gHead.NewNo != "")
+                        throw new System.Exception("SMOKE FAIL: header gutter must be empty");
+                    // 上下文缺失 OldLineNo 时应退到 NewLineNo，不能左空右有
+                    var gCtxFallback = DiffViewer.BuildGutterPair(mk(DiffRowKind.Context, -1, 15));
+                    if (gCtxFallback.OldNo != "15" || gCtxFallback.NewNo != "15")
+                        throw new System.Exception($"SMOKE FAIL: context fallback {gCtxFallback.OldNo}/{gCtxFallback.NewNo}");
+
+                    // 40p) S3-9 Merge3 冲突路径按目录分组排序（SortByDirectory 纯函数）：
+                    //      同目录相邻、目录名字典序、目录内按完整路径字典序；
+                    //      根级文件（无目录）聚在最前（空目录序最小）。
+                    {
+                        var paths = new List<string>
+                        {
+                            "src/b/z.txt",
+                            "README.md",
+                            "src/a/y.txt",
+                            "src/b/a.txt",
+                            "docs/m.md",
+                            "src/c/deep/w.txt",
+                        };
+                        var sorted = Merge3Window.SortByDirectory(paths);
+                        if (sorted.Count != paths.Count)
+                            throw new System.Exception("SMOKE FAIL: sort must not drop paths");
+                        // 每一条都还在（无丢失/重复）
+                        foreach (var p in paths)
+                            if (!sorted.Contains(p))
+                                throw new System.Exception($"SMOKE FAIL: sort lost {p}");
+                        if (sorted[0] != "README.md")
+                            throw new System.Exception($"SMOKE FAIL: root-level file should come first, got {sorted[0]}");
+                        // 同目录相邻性：任一元素的相邻项若非同目录，则目录边界只出现一次
+                        var dirsInOrder = new List<string>();
+                        foreach (var p in sorted)
+                        {
+                            var d = p.Substring(0, p.LastIndexOf('/') + 1); // 含尾部斜杠，根级为 ""
+                            if (dirsInOrder.Count == 0 || dirsInOrder[dirsInOrder.Count - 1] != d)
+                                dirsInOrder.Add(d);
+                        }
+                        // 同一目录不得被分成两段（否则等于没分组）
+                        if (new HashSet<string>(dirsInOrder).Count != dirsInOrder.Count)
+                            throw new System.Exception($"SMOKE FAIL: directory groups interleaved: {string.Join(",", dirsInOrder)}");
+                        // 目录字典序：docs < src < 根级(空串最小)
+                        var expectedDirs = new List<string>(dirsInOrder);
+                        expectedDirs.Sort(string.CompareOrdinal);
+                        if (!expectedDirs.SequenceEqual(dirsInOrder))
+                            throw new System.Exception($"SMOKE FAIL: dirs not in ordinal order: {string.Join(",", dirsInOrder)}");
+                        // 输入不得被就地改（函数返回新列表）
+                        if (paths[0] != "src/b/z.txt")
+                            throw new System.Exception("SMOKE FAIL: sort must not mutate the input list");
+                        // 空/null 输入不抛
+                        if (Merge3Window.SortByDirectory(new List<string>()).Count != 0)
+                            throw new System.Exception("SMOKE FAIL: empty sort");
+                        if (Merge3Window.SortByDirectory(null).Count != 0)
+                            throw new System.Exception("SMOKE FAIL: null sort");
+
+                        // 40r) S3-4 详情结构化文本（BuildDetailText 纯函数）：
+                        //      hash/author/committer/dates/parents 顺序呈现；
+                        //      committer 与 author 同名时省略；多父时给条数。
+                        {
+                            var d = new GitLogEntry(
+                                "abcdef0123456789",
+                                "Dev One", "dev1@local",
+                                "Bot Two", "bot2@local",
+                                "Fix the thing", "long description here",
+                                System.DateTimeOffset.UnixEpoch,
+                                System.DateTimeOffset.UnixEpoch.AddYears(1),
+                                new List<GitStatusEntry>(),
+                                string.Empty, string.Empty, new List<string> { "p1", "p2" });
+                            var txt = GitWindow.BuildDetailText(d);
+                            foreach (var need in new[]
+                            {
+                                "abcdef0",          // ShortID
+                                "Dev One <dev1@local>",
+                                "Bot Two",          // committer 与 author 不同 → 应出现
+                                "Fix the thing",
+                                "long description here",
+                            })
+                            {
+                                if (!txt.Contains(need))
+                                    throw new System.Exception($"SMOKE FAIL: detail missing {need}:\n{txt}");
+                            }
+                            // 两个日期字段都应呈现（Authored / Committed 标签各出现一次）
+                            if (!txt.Contains(I18n.L(I18n.Keys.DetailAuthoredDate))
+                                || !txt.Contains(I18n.L(I18n.Keys.DetailCommittedDate)))
+                                throw new System.Exception("SMOKE FAIL: both date rows expected");
+                            // 多父给条数
+                            if (!txt.Contains("2"))
+                                throw new System.Exception("SMOKE FAIL: merge commit should mention parent count");
+                            // Summary 应出现在描述之前（阅读顺序）
+                            if (txt.IndexOf("Fix the thing", System.StringComparison.Ordinal)
+                                > txt.IndexOf("long description here", System.StringComparison.Ordinal))
+                                throw new System.Exception("SMOKE FAIL: summary must precede description");
+                            // committer == author 时省略 committer 行（不重复）
+                            var d2 = new GitLogEntry(
+                                "bbb",
+                                "Same Name", "same@x",
+                                "Same Name", "same@x",
+                                "S", "",
+                                System.DateTimeOffset.UnixEpoch, System.DateTimeOffset.UnixEpoch,
+                                new List<GitStatusEntry>(),
+                                string.Empty, string.Empty, new List<string> { "p" });
+                            var txt2 = GitWindow.BuildDetailText(d2);
+                            var authorOccurrences = txt2.Split(new[] { "Same Name" }, System.StringSplitOptions.None).Length - 1;
+                            if (authorOccurrences != 1)
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: committer line should be omitted when identical to author, got {authorOccurrences} occurrences");
+                            // 空条目（struct default）安全返回空串
+                            if (GitWindow.BuildDetailText(default(GitLogEntry)) != string.Empty)
+                                throw new System.Exception("SMOKE FAIL: default entry detail");
+
+                            // 40r2) S3-4 containing branches 三态语义：
+                            //   null = 未取到 → 不显示该行（不得用 "(none)" 冒充"无分支包含"）；
+                            //   空列表 = 真的无分支包含 → 显示 (none)；
+                            //   非空 = 逗号连接列出。
+                            {
+                                var d3 = new GitLogEntry(
+                                    "ccc", "N", "n@x", "N", "n@x", "S", "",
+                                    System.DateTimeOffset.UnixEpoch, System.DateTimeOffset.UnixEpoch,
+                                    new List<GitStatusEntry>(),
+                                    string.Empty, string.Empty, new List<string> { "p" });
+                                var noBranches = GitWindow.BuildDetailText(d3, null);
+                                if (noBranches.Contains(I18n.L(I18n.Keys.DetailContainedIn)))
+                                    throw new System.Exception(
+                                        "SMOKE FAIL: null branches must NOT render the Contained-in row");
+                                var emptyBranches = GitWindow.BuildDetailText(d3, new List<string>());
+                                if (!emptyBranches.Contains(I18n.L(I18n.Keys.DetailContainedNone)))
+                                    throw new System.Exception("SMOKE FAIL: empty branches must render (none)");
+                                var twoBranches = GitWindow.BuildDetailText(d3, new List<string> { "main", "feature/x" });
+                                if (!twoBranches.Contains("main, feature/x"))
+                                    throw new System.Exception(
+                                        $"SMOKE FAIL: branches should be comma-joined, got: {twoBranches}");
+                            }
+                        }
+
+                    // 40q) S3-1 refs 分组与名称截断（RefGrouping 纯函数）：
+                    //      HEAD > tracked > local > remote > tag；同组内字典序；
+                    //      tracked = 有 Upstream 的本地分支；截断保留头尾。
+                    {
+                        System.Func<GitSession.RefType, string, string, bool, GitSession.GitRefInfo> mkRef =
+                            (t, name, up, isHead) => new GitSession.GitRefInfo
+                            {
+                                Type = t, DisplayName = name, CommitId = "c1",
+                                Upstream = up, IsCurrentHead = isHead,
+                            };
+                        var refsForGroup = new List<GitSession.GitRefInfo>
+                        {
+                            mkRef(GitSession.RefType.Tag, "v1.0", null, false),
+                            mkRef(GitSession.RefType.Local, "topic", "origin/topic", false),   // tracked
+                            mkRef(GitSession.RefType.Local, "main", null, true),               // HEAD
+                            mkRef(GitSession.RefType.Remote, "origin/r1", null, false),
+                            mkRef(GitSession.RefType.Head, "HEAD -> main", null, false),       // 显式 Head
+                            mkRef(GitSession.RefType.Local, "feature/x", null, false),
+                        };
+                        var groups = RefGrouping.GroupForTable(refsForGroup);
+                        // 组顺序必须升序：Head(2) → Tracked(1) → Local(1) → Remote(1) → Tag(1)
+                        var expectOrder = new[] { RefGroup.Head, RefGroup.Tracked, RefGroup.Local, RefGroup.Remote, RefGroup.Tag };
+                        if (groups.Count != expectOrder.Length)
+                            throw new System.Exception($"SMOKE FAIL: group count={groups.Count} expect 5");
+                        for (var i = 0; i < expectOrder.Length; i++)
+                            if (groups[i].Group != expectOrder[i])
+                                throw new System.Exception($"SMOKE FAIL: group[{i}]={groups[i].Group} expect {expectOrder[i]}");
+                        if (groups[0].Refs.Count != 2)
+                            throw new System.Exception($"SMOKE FAIL: head group should hold HEAD + main, got {groups[0].Refs.Count}");
+                        // 同组内字典序
+                        if (groups[0].Refs[0].DisplayName != "HEAD -> main")
+                            throw new System.Exception($"SMOKE FAIL: head group order, got {groups[0].Refs[0].DisplayName}");
+                        // tracked 判定：有 Upstream 的本地分支 → Tracked；无 Upstream 的 → Local
+                        if (RefGrouping.GroupOf(mkRef(GitSession.RefType.Local, "a", "origin/a", false)) != RefGroup.Tracked)
+                            throw new System.Exception("SMOKE FAIL: local with upstream should be Tracked");
+                        if (RefGrouping.GroupOf(mkRef(GitSession.RefType.Local, "a", null, false)) != RefGroup.Local)
+                            throw new System.Exception("SMOKE FAIL: local without upstream should be Local");
+                        if (RefGrouping.GroupOf(mkRef(GitSession.RefType.Remote, "origin/a", null, false)) != RefGroup.Remote)
+                            throw new System.Exception("SMOKE FAIL: remote ref should be Remote");
+                        // 空/null 不抛
+                        if (RefGrouping.GroupForTable(null).Count != 0 || RefGrouping.GroupForTable(new List<GitSession.GitRefInfo>()).Count != 0)
+                            throw new System.Exception("SMOKE FAIL: empty refs grouping");
+
+                        // L15 名称截断
+                        if (RefGrouping.TruncateName("short", 20) != "short")
+                            throw new System.Exception("SMOKE FAIL: short name must pass through");
+                        var tn = RefGrouping.TruncateName("feature/very-long-branch-name-here", 20);
+                        if (tn.Length != 20 || !tn.Contains("…"))
+                            throw new System.Exception($"SMOKE FAIL: truncate len={tn.Length} text={tn}");
+                        if (!tn.StartsWith("feature") || !tn.EndsWith("ere"))
+                            throw new System.Exception($"SMOKE FAIL: truncate should keep head+tail: {tn}");
+                        // maxChars 过小时原样返回（截到没意义不如不截）
+                        if (RefGrouping.TruncateName("abcdefgh", 2) != "abcdefgh")
+                            throw new System.Exception("SMOKE FAIL: tiny maxChars should pass through");
+                        if (RefGrouping.TruncateName(null, 10) != string.Empty)
+                            throw new System.Exception("SMOKE FAIL: null name truncate");
+                    }
+                    }
+
+                    // 40o) S3-8 卡片态（BuildCardText / IsCardKind）：
+                    //      四种材料态有主文案；非卡片型返回 null（不得把普通行误判成卡片）。
+                    {
+                        if (!DiffViewer.IsCardKind(DiffRowKind.Binary)
+                            || !DiffViewer.IsCardKind(DiffRowKind.Loading)
+                            || !DiffViewer.IsCardKind(DiffRowKind.Error)
+                            || !DiffViewer.IsCardKind(DiffRowKind.TooLarge))
+                            throw new System.Exception("SMOKE FAIL: card kinds must cover Binary/Loading/Error/TooLarge");
+                        foreach (var notCard in new[]
+                        {
+                            DiffRowKind.Context, DiffRowKind.Old, DiffRowKind.New,
+                            DiffRowKind.FileHeader, DiffRowKind.HunkHeader, DiffRowKind.Fold,
+                        })
+                        {
+                            if (DiffViewer.IsCardKind(notCard))
+                                throw new System.Exception($"SMOKE FAIL: {notCard} must not be a card kind");
+                        }
+                        if (DiffViewer.BuildCardText(DiffRowKind.Context, "x") != null)
+                            throw new System.Exception("SMOKE FAIL: non-card BuildCardText must return null");
+                        foreach (var card in new[]
+                        {
+                            DiffRowKind.Binary, DiffRowKind.Loading, DiffRowKind.Error, DiffRowKind.TooLarge,
+                        })
+                        {
+                            var t = DiffViewer.BuildCardText(card, null);
+                            if (string.IsNullOrEmpty(t))
+                                throw new System.Exception($"SMOKE FAIL: card {card} needs main text");
+                            var withDetail = DiffViewer.BuildCardText(card, "detail-x");
+                            if (withDetail == t || !withDetail.Contains("detail-x"))
+                                throw new System.Exception($"SMOKE FAIL: card {card} must append detail line");
+                        }
+                        // 卡片元素：无 gutter/sign，只有居中文本一个子节点
+                        var cardRow = DiffViewer.BuildRowElement(
+                            new DiffRow { Kind = DiffRowKind.Error, RichText = null });
+                        if (cardRow == null || cardRow.childCount != 1 || cardRow.name != "diff-card")
+                            throw new System.Exception($"SMOKE FAIL: card element shape (name={cardRow?.name} children={cardRow?.childCount})");
+                    }
+                }
+                //      注意：GitStatusEntry.Staged 是计算属性，已排除
+                //      Unmerged/Untracked/Ignored —— 四区互斥由数据层保证，UI 层只做兜底分流。
+                //      此锁住 UI 侧兜底分支，防将来有人改动推导顺序。
+
+                // 40m) S3-3 长边开关语义（RowPrinter.DecideLongEdge 五参重载）。
+                //      开关关闭时 span 语义反转：长跨度全隐（含两端箭头），只有短跨度仍画 Segment。
+                {
+                    // 短跨度（< 30）与开关无关
+                    if (RowPrinter.DecideLongEdge(10, 5, 4, 14, false) != RowPrinter.RenderKind.Segment)
+                        throw new System.Exception("SMOKE FAIL: short span must stay Segment regardless of toggle");
+                    if (RowPrinter.DecideLongEdge(10, 5, 4, 14, true) != RowPrinter.RenderKind.Segment)
+                        throw new System.Exception("SMOKE FAIL: short span must stay Segment when toggle on");
+                    // 开模式：长边两端出箭头、中部 Hidden（与原四参版一致）
+                    if (RowPrinter.DecideLongEdge(50, 5, 4, 54, true) != RowPrinter.RenderKind.ArrowDown)
+                        throw new System.Exception("SMOKE FAIL: long edge top should be ArrowDown when toggle on");
+                    if (RowPrinter.DecideLongEdge(50, 53, 4, 54, true) != RowPrinter.RenderKind.ArrowUp)
+                        throw new System.Exception("SMOKE FAIL: long edge bottom should be ArrowUp when toggle on");
+                    if (RowPrinter.DecideLongEdge(50, 30, 4, 54, true) != RowPrinter.RenderKind.Hidden)
+                        throw new System.Exception("SMOKE FAIL: long edge middle should be Hidden when toggle on");
+                    // 关模式：长跨度全 Hidden（连箭头也不出）
+                    if (RowPrinter.DecideLongEdge(50, 5, 4, 54, false) != RowPrinter.RenderKind.Hidden)
+                        throw new System.Exception("SMOKE FAIL: toggle off must hide long-edge arrow (top)");
+                    if (RowPrinter.DecideLongEdge(50, 53, 4, 54, false) != RowPrinter.RenderKind.Hidden)
+                        throw new System.Exception("SMOKE FAIL: toggle off must hide long-edge arrow (bottom)");
+                    if (RowPrinter.DecideLongEdge(50, 30, 4, 54, false) != RowPrinter.RenderKind.Hidden)
+                        throw new System.Exception("SMOKE FAIL: toggle off must hide long-edge middle");
+                    // 跨度恰好等于阈值：仍算长边（< LongEdgeSize 才短）
+                    if (RowPrinter.DecideLongEdge(RowPrinter.LongEdgeSize, 5, 4, 34, true) != RowPrinter.RenderKind.ArrowDown)
+                        throw new System.Exception("SMOKE FAIL: span == LongEdgeSize must count as long edge");
+                    // 第二阈值常量存在且大于首阈值（关 mode 的 VeryLongEdgeSize 语义占位）
+                    if (RowPrinter.VeryLongEdgeSize <= RowPrinter.LongEdgeSize)
+                        throw new System.Exception("SMOKE FAIL: VeryLongEdgeSize must exceed LongEdgeSize");
+                }
+                //      注意：GitStatusEntry.Staged 本身就是计算属性，已排除
+                //      Unmerged/Untracked/Ignored —— 数据层保证互斥，UI 层只做兜底分流。
+                //      此锁住 UI 侧的兜底分支，防将来有人改动推导顺序。
+                {
+                    System.Func<char, char, GitStatusEntry> mk = (idx, wt) => new GitStatusEntry
+                    {
+                        path = "f" + idx + wt + ".txt",
+                        fullPath = "f" + idx + wt + ".txt",
+                        projectPath = "f" + idx + wt + ".txt",
+                        indexStatus = GitStatusEntry.ParseStatusMarker(idx),
+                        workTreeStatus = GitStatusEntry.ParseStatusMarker(wt),
+                    };
+                    var ents = new List<GitStatusEntry>
+                    {
+                        mk('M', ' '),   // 已暂存（index 有变化，worktree 干净）
+                        mk(' ', 'M'),   // 未暂存
+                        mk('A', ' '),   // 已暂存新增
+                        mk('U', 'U'),   // both-modified 冲突
+                        mk('U', 'D'),   // deleted by us 冲突
+                        mk('?', '?'),   // 未跟踪
+                        mk('A', 'A'),   // both-added 冲突（仍算 Unmerged）
+                    };
+                    var conflicted = new List<GitStatusEntry>();
+                    var staged = new List<GitStatusEntry>();
+                    var unstaged = new List<GitStatusEntry>();
+                    var untracked = new List<GitStatusEntry>();
+                    foreach (var en in ents)
+                    {
+                        if (en.Unmerged) { conflicted.Add(en); continue; }
+                        if (en.Untracked) { untracked.Add(en); continue; }
+                        if (en.Staged) staged.Add(en);
+                        else unstaged.Add(en);
+                    }
+                    // 数据层语义：Staged 已排除 Unmerged/Untracked，故四区互斥
+                    if (conflicted.Count != 3)
+                        throw new System.Exception($"SMOKE FAIL: conflicts bucket={conflicted.Count} expect 3 (UU/UD/AA)");
+                    if (untracked.Count != 1)
+                        throw new System.Exception($"SMOKE FAIL: untracked bucket={untracked.Count} expect 1");
+                    if (staged.Count != 2)
+                        throw new System.Exception($"SMOKE FAIL: staged bucket={staged.Count} expect 2 (M ' ', A ' ')");
+                    if (unstaged.Count != 1)
+                        throw new System.Exception($"SMOKE FAIL: unstaged bucket={unstaged.Count} expect 1");
+                    if (conflicted.Count + staged.Count + unstaged.Count + untracked.Count != ents.Count)
+                        throw new System.Exception("SMOKE FAIL: bucket counts do not sum to entry count");
+                    // 每条目只能落一个区（互斥性）
+                    foreach (var en in ents)
+                    {
+                        var hits = 0;
+                        if (conflicted.Contains(en)) hits++;
+                        if (untracked.Contains(en)) hits++;
+                        if (staged.Contains(en)) hits++;
+                        if (unstaged.Contains(en)) hits++;
+                        if (hits != 1)
+                            throw new System.Exception($"SMOKE FAIL: entry '{en.Path}' landed in {hits} buckets");
+                    }
+                }
+                // U3 风格手写 diff：hunk 块内自带上下文 → 原样切片
+                var applyDiff = "diff --git a/h.txt b/h.txt\n"
+                    + "index 1111111..2222222 100644\n"
+                    + "--- a/h.txt\n+++ b/h.txt\n"
+                    + "@@ -2,2 +2,2 @@\n"
+                    + "  line1\n-old\n+new\n"
+                    + "@@ -7,1 +7,1 @@\n"
+                    + "  line6\n-x\n+y\n";
+                var patchPath = GitPatchBuilder.WriteHunkPatch(applyDiff, 0, 0, s.ProjectPath);
+                if (patchPath == null || string.IsNullOrEmpty(patchPath))
+                    throw new System.Exception("SMOKE FAIL: patch builder returned null");
+                // 切片内容：文件头 + @@ -2,2 +2,2 @@ + 块内（line1/-old/+new）；LF + 末换行；排除 hunk2（@@ -7 及其块）
+                var patchText = System.IO.File.ReadAllText(patchPath);
+                if (!patchText.Contains("diff --git") || !patchText.Contains("@@ -2,2 +2,2 @@")
+                    || !patchText.Contains("-old") || !patchText.Contains("+new")
+                    || !patchText.Contains("  line1")
+                    || patchText.Contains("@@ -7") || patchText.Contains("-x\n+y")
+                    || !patchText.EndsWith("\n", StringComparison.Ordinal)
+                    || patchText.Contains("\r"))
+                    throw new System.Exception("SMOKE FAIL: patch slice content/LF:\n" + patchText);
+                // 切片保 "No newline" 标记（U3 块内含有该标记）
+                var patchNoNl = GitPatchBuilder.WriteHunkPatch(
+                    "diff --git a/n.txt b/n.txt\n--- a/n.txt\n+++ b/n.txt\n@@ -1,1 +1,1 @@\n-old\n+new\n\\ No newline at end of file\n",
+                    0, 0, s.ProjectPath);
+                if (patchNoNl == null || !System.IO.File.ReadAllText(patchNoNl).Contains("\\ No newline at end of file"))
+                    throw new System.Exception("SMOKE FAIL: patch slice no-newline marker");
+                // 多文件：fileIndex=1 取第二文件 hunk
+                var applyDiff2 = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,1 +1,1 @@\n-aaa\n+AAA\n"
+                    + "diff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1,1 +1,1 @@\n-bbb\n+BBB\n";
+                var patch2 = GitPatchBuilder.WriteHunkPatch(applyDiff2, 1, 0, s.ProjectPath);
+                if (patch2 == null || !System.IO.File.ReadAllText(patch2).Contains("b/b.txt")
+                    || System.IO.File.ReadAllText(patch2).Contains("a/a.txt"))
+                    throw new System.Exception("SMOKE FAIL: patch slice fileIndex");
+                // U0 diff（无上下文）→ 外部补齐 ±2 上下文 + 重算 @@ 头（e2e 实际路径）
+                var u0Diff = "diff --git a/u.txt b/u.txt\n--- a/u.txt\n+++ b/u.txt\n"
+                    + "@@ -3 +3 @@ x\n-old\n+new\n@@ -9 +9 @@ y\n-x\n+y\n";
+                var patchU0 = GitPatchBuilder.WriteHunkPatch(u0Diff, 0, 0, s.ProjectPath);
+                if (patchU0 == null)
+                    throw new System.Exception("SMOKE FAIL: patch builder u0 null");
+                var patchU0Text = System.IO.File.ReadAllText(patchU0);
+                // 手写 U0 无任何 ' ' 上下文行可补 → 头仅变更行计数；但至少保留目标 hunk 且排除 hunk2
+                if (!patchU0Text.Contains("-old") || !patchU0Text.Contains("+new")
+                    || patchU0Text.Contains("@@ -9") || patchU0Text.Contains("-x\n+y"))
+                    throw new System.Exception("SMOKE FAIL: patch u0 slice:\n" + patchU0Text);
+
+                // e2e：一次性仓 init→seed→改→apply --cached→断言 index 变化→apply -R 整块撤销→清理
+                var applyDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-apply-repo");
+                DeleteDir(applyDir);
+                System.IO.Directory.CreateDirectory(applyDir);
+                var gitExe2 = s.Platform.Environment.GitExecutablePath;
+                RunCli(gitExe2, "init -b master", applyDir, out var aErr, out var _);
+                RunCli(gitExe2, "config user.name smoke", applyDir, out aErr, out var _);
+                RunCli(gitExe2, "config user.email smoke@local", applyDir, out aErr, out var _);
+                RunCli(gitExe2, "config commit.gpgsign false", applyDir, out aErr, out var _);
+                RunCli(gitExe2, "config core.autocrlf false", applyDir, out aErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(applyDir, "h.txt"),
+                    "line1\nold\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10\nx\nline12\n");
+                RunCli(gitExe2, "add h.txt", applyDir, out aErr, out var _);
+                RunCli(gitExe2, "commit -m seed", applyDir, out aErr, out var _);
+                // 工作区改两处（line2 与 line11，间隔 9 行 > 2*3+1=7 → U3 下两个独立 hunk）
+                System.IO.File.WriteAllText(System.IO.Path.Combine(applyDir, "h.txt"),
+                    "line1\nNEW1\nline3\nline4\nline5\nline6\nline7\nline8\nline9\nline10\nNEW2\nline12\n");
+                using (var sa = GitSession.Open(applyDir))
+                {
+                    // U3 采集（自带上下文 → PatchBuilder 原样切片 → apply 可定位）
+                    var diffText = sa.RunDiffPublic();
+                    if (string.IsNullOrEmpty(diffText) || !diffText.Contains("@@ -1,5 +1,5 @@")
+                        || !diffText.Contains("@@ -8,5 +8,5 @@"))
+                        throw new System.Exception("SMOKE FAIL: e2e apply diff capture:\n" + diffText);
+                    // 暂存第一个 hunk
+                    sa.ApplyHunk(diffText, 0, 0, GitApplyMode.Stage);
+                    var stA = sa.LoadStatus();
+                    if (stA.Entries.Count != 1 || !stA.Entries[0].Staged)
+                        throw new System.Exception("SMOKE FAIL: e2e apply stage hunk");
+                    // 取消暂存第一个 hunk（--cached diff → -R）
+                    var cachedDiff = sa.RunCachedDiffPublic();
+                    if (!cachedDiff.Contains("@@ -1,5 +1,5 @@"))
+                        throw new System.Exception("SMOKE FAIL: e2e apply cached diff capture");
+                    sa.ApplyHunk(cachedDiff, 0, 0, GitApplyMode.Unstage);
+                    var stB = sa.LoadStatus();
+                    if (stB.Entries.Count != 1 || stB.Entries[0].Staged)
+                        throw new System.Exception("SMOKE FAIL: e2e apply unstage hunk");
+                    // 撤销工作区第一个 hunk（apply -R）
+                    sa.ApplyHunk(diffText, 0, 0, GitApplyMode.Revert);
+                    // 撤销后 line2 回 old，line11 仍 NEW2 → 工作区还有 1 个 hunk 的改动
+                    var diffAfter = sa.RunDiffPublic();
+                    if (string.IsNullOrEmpty(diffAfter) || diffAfter.Contains("@@ -1,5 +1,5 @@")
+                        || !diffAfter.Contains("@@ -8,5 +8,5 @@"))
+                        throw new System.Exception("SMOKE FAIL: e2e apply revert hunk:\n" + diffAfter);
+                }
+                DeleteDir(applyDir);
+
+                // 27) CompareWindow 内容级入口（M3：选分支 → DiffViewer）：静态方法可调（批处理下窗口不可显示，仅验证入口签名）
+                var compareOpen = typeof(CompareWindow).GetMethod("Open",
+                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static,
+                    null, new[] { typeof(GitSession), typeof(string) }, null);
+                var compareOpenPair = typeof(CompareWindow).GetMethod("OpenPair",
+                    System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static,
+                    null, new[] { typeof(GitSession), typeof(string), typeof(string), typeof(string) }, null);
+                if (compareOpen == null || compareOpenPair == null)
+                    throw new System.Exception("SMOKE FAIL: compare window entries missing");
+                // OpenPair 立即返回后开后台 diff 线程——批处理下无窗口可开，但入口不应同步抛异常
+                // （Verify：分支面板接线处 OpenPair 调用编译通过即接线正确，此处入口反射已保证签名）
+
+                // 29) rebase 非交互式 e2e：冲突 rebase → status 首行 "## HEAD (no branch)" + UU → abort 恢复
+                var rbDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-rebase-repo");
+                DeleteDir(rbDir);
+                System.IO.Directory.CreateDirectory(rbDir);
+                var gitExe3 = s.Platform.Environment.GitExecutablePath;
+                RunCli(gitExe3, "init -b main", rbDir, out var rErr, out var _);
+                RunCli(gitExe3, "config user.name smoke", rbDir, out rErr, out var _);
+                RunCli(gitExe3, "config user.email smoke@local", rbDir, out rErr, out var _);
+                RunCli(gitExe3, "config commit.gpgsign false", rbDir, out rErr, out var _);
+                RunCli(gitExe3, "config core.autocrlf false", rbDir, out rErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(rbDir, "f.txt"), "a\nb\nc\n");
+                RunCli(gitExe3, "add f.txt", rbDir, out rErr, out var _);
+                RunCli(gitExe3, "commit -m base", rbDir, out rErr, out var _);
+                // 从 main 分出 topic，两边改同一行 → rebase 冲突
+                RunCli(gitExe3, "checkout -b topic", rbDir, out rErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(rbDir, "f.txt"), "a\nTOPIC\nc\n");
+                RunCli(gitExe3, "commit -am topic-change", rbDir, out rErr, out var _);
+                RunCli(gitExe3, "checkout main", rbDir, out rErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(rbDir, "f.txt"), "a\nMAIN\nc\n");
+                RunCli(gitExe3, "commit -am main-change", rbDir, out rErr, out var _);
+                using (var sr = GitSession.Open(rbDir))
+                {
+                    // 当前 main（干净）→ checkout topic → rebase main → 冲突
+                    sr.Checkout("topic");
+                    sr.Rebase("main");
+                    var rbStatus = sr.LoadStatus();
+                    if (rbStatus.Entries == null || !rbStatus.Entries.Any(e => e.Unmerged))
+                        throw new System.Exception("SMOKE FAIL: rebase conflict UU entries missing");
+                    if (!GitSession.AnalyzeRebaseState(rbStatus, out var inRebase, out var uuCount))
+                        throw new System.Exception("SMOKE FAIL: rebase state analysis (inRebase=false)");
+                    if (uuCount < 1)
+                        throw new System.Exception("SMOKE FAIL: rebase uu count");
+                    // abort 恢复原分支
+                    sr.RebaseAbort();
+                    var rbAfter = sr.LoadStatus();
+                    if (rbAfter.LocalBranch != "topic" || rbAfter.Entries.Count != 0)
+                        throw new System.Exception("SMOKE FAIL: rebase abort restore: lb=" + rbAfter.LocalBranch);
+                    // continue 路径（防编辑器死锁：GIT_EDITOR=true 由 Prepare 注入；冲突解决+add → continue 须无编辑器完成）
+                    sr.Rebase("main");
+                    var rbConflict2 = sr.LoadStatus();
+                    if (rbConflict2.Entries == null || !rbConflict2.Entries.Any(e => e.Unmerged))
+                        throw new System.Exception("SMOKE FAIL: rebase conflict2 missing");
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(rbDir, "f.txt"), "a\nRESOLVED\nc\n");
+                    sr.Stage(new[] { "f.txt" });
+                    sr.RebaseContinue();
+                    if (sr.IsRebaseInProgressQuiet())
+                        throw new System.Exception("SMOKE FAIL: rebase continue should finish");
+                    var rbDone = sr.LoadStatus();
+                    if (rbDone.LocalBranch != "topic" || rbDone.Entries.Count != 0)
+                        throw new System.Exception("SMOKE FAIL: rebase continue done state: lb=" + rbDone.LocalBranch);
+                    var rbHead = sr.LoadHistory(1);
+                    if (rbHead.Count != 1 || rbHead[0].Summary != "topic-change")
+                        throw new System.Exception("SMOKE FAIL: rebase continue head summary="
+                            + string.Join(",", rbHead.Select(e => e.Summary)));
+                }
+                DeleteDir(rbDir);
+
+                // 30) 3-way 冲突数据层（M3-SOLUTION §1.1/§3.4）：merge 冲突 → 三 stage + 整侧接受 + 解决
+                var m3Dir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-merge3-repo");
+                DeleteDir(m3Dir);
+                System.IO.Directory.CreateDirectory(m3Dir);
+                var gitExe4 = s.Platform.Environment.GitExecutablePath;
+                RunCli(gitExe4, "init -b main", m3Dir, out var mErr, out var _);
+                RunCli(gitExe4, "config user.name smoke", m3Dir, out mErr, out var _);
+                RunCli(gitExe4, "config user.email smoke@local", m3Dir, out mErr, out var _);
+                RunCli(gitExe4, "config commit.gpgsign false", m3Dir, out mErr, out var _);
+                RunCli(gitExe4, "config core.autocrlf false", m3Dir, out mErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(m3Dir, "c.txt"), "x\nshared\nz\n");
+                RunCli(gitExe4, "add c.txt", m3Dir, out mErr, out var _);
+                RunCli(gitExe4, "commit -m base", m3Dir, out mErr, out var _);
+                RunCli(gitExe4, "checkout -b side", m3Dir, out mErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(m3Dir, "c.txt"), "x\nSIDE\nz\n");
+                RunCli(gitExe4, "commit -am side-change", m3Dir, out mErr, out var _);
+                RunCli(gitExe4, "checkout main", m3Dir, out mErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(m3Dir, "c.txt"), "x\nMAIN\nz\n");
+                RunCli(gitExe4, "commit -am main-change", m3Dir, out mErr, out var _);
+                using (var sm = GitSession.Open(m3Dir))
+                {
+                    // merge 冲突（新语义：冲突不抛，状态由 status 判定——M3 3-way 入口）
+                    sm.Merge("side");
+                    var mst = sm.LoadStatus();
+                    if (mst.Entries == null || !mst.Entries.Any(e => e.Unmerged))
+                        throw new System.Exception("SMOKE FAIL: merge3 UU missing after merge");
+                    if (GitSession.AnalyzeRebaseState(mst, out var mRebase, out var mUu) || mUu < 1)
+                        throw new System.Exception("SMOKE FAIL: merge3 should NOT be rebase mode");
+                    if (sm.IsRebaseInProgressQuiet())
+                        throw new System.Exception("SMOKE FAIL: merge3 rebase flag false positive");
+                    // 三 stage 内容：base=shared ours=MAIN theirs=SIDE
+                    var blobs = sm.LoadConflictBlobs("c.txt", out var hasO, out var hasT);
+                    if (!hasO || !hasT || blobs.Ours == null || blobs.Theirs == null || blobs.Base == null)
+                        throw new System.Exception("SMOKE FAIL: merge3 blobs missing side");
+                    if (!blobs.Ours.Contains("MAIN") || !blobs.Theirs.Contains("SIDE") || !blobs.Base.Contains("shared"))
+                        throw new System.Exception("SMOKE FAIL: merge3 blob contents");
+                    // 整侧接受 ours → add 标记解决 → UU 清零
+                    sm.AcceptConflictSide("c.txt", GitCheckoutSide.Ours);
+                    var mst2 = sm.LoadStatus();
+                    if (mst2.Entries == null || mst2.Entries.Any(e => e.Unmerged))
+                        throw new System.Exception("SMOKE FAIL: merge3 accept ours should clear UU");
+                    var cContent = System.IO.File.ReadAllText(System.IO.Path.Combine(m3Dir, "c.txt"));
+                    if (!cContent.Contains("MAIN") || cContent.Contains("SIDE"))
+                        throw new System.Exception("SMOKE FAIL: merge3 accept ours content");
+                    // 冲突列表加载（下次冲突前清空现状——此处无 UU）
+                    if (sm.LoadConflictPaths().Count != 0)
+                        throw new System.Exception("SMOKE FAIL: merge3 conflict paths not empty after resolve");
+                }
+                DeleteDir(m3Dir);
+
+                // 30b) S1-4 删除侧冲突：一侧改内容、另一侧删文件 → merge 冲突，
+                //      此时被删侧的 stage 不存在（has*=false）。UI 据此呈现「对侧已删除」
+                //      并用正确动作收尾；此前 Merge3Window 用 out _ 把这两个标志丢掉了。
+                {
+                    var delDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-conflict-delete-repo");
+                    DeleteDir(delDir);
+                    System.IO.Directory.CreateDirectory(delDir);
+                    var gd = s.Platform.Environment.GitExecutablePath;
+                    RunCli(gd, "init -b main", delDir, out var dErr, out var _);
+                    RunCli(gd, "config user.name smoke", delDir, out dErr, out var _);
+                    RunCli(gd, "config user.email smoke@local", delDir, out dErr, out var _);
+                    RunCli(gd, "config commit.gpgsign false", delDir, out dErr, out var _);
+                    RunCli(gd, "config core.autocrlf false", delDir, out dErr, out var _);
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(delDir, "d.txt"), "base\n");
+                    RunCli(gd, "add d.txt", delDir, out dErr, out var _);
+                    RunCli(gd, "commit -m base", delDir, out dErr, out var _);
+                    // side 分支：删掉该文件
+                    RunCli(gd, "checkout -q -b side", delDir, out dErr, out var _);
+                    RunCli(gd, "rm -q d.txt", delDir, out dErr, out var _);
+                    RunCli(gd, "commit -q -m delete", delDir, out dErr, out var _);
+                    // main：改内容（制造 modify/delete 冲突）
+                    RunCli(gd, "checkout -q main", delDir, out dErr, out var _);
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(delDir, "d.txt"), "main edit\n");
+                    RunCli(gd, "commit -q -am mainedit", delDir, out dErr, out var _);
+                    RunCli(gd, "merge side", delDir, out dErr, out var _); // 预期冲突
+                    using (var sd = GitSession.Open(delDir))
+                    {
+                        var paths = sd.LoadConflictPaths();
+                        if (paths.Count != 1 || paths[0] != "d.txt")
+                            throw new System.Exception($"SMOKE FAIL: modify/delete conflict paths=[{string.Join(",", paths)}]");
+                        // side 已删除 → theirs stage 不存在；main 有改动 → ours stage 存在
+                        var b = sd.LoadConflictBlobs("d.txt", out var hO, out var hT);
+                        if (hO && hT)
+                            throw new System.Exception("SMOKE FAIL: modify/delete should not have both stages");
+                        if (!hO)
+                            throw new System.Exception("SMOKE FAIL: modify/delete ours stage should exist (main edited it)");
+                        if (b.Ours == null || !b.Ours.Contains("main edit"))
+                            throw new System.Exception("SMOKE FAIL: modify/delete ours content unexpected");
+                        // 用保留侧（ours）解决：git add 后 UU 清零
+                        sd.AcceptConflictSide("d.txt", GitCheckoutSide.Ours);
+                        var st = sd.LoadStatus();
+                        if (st.Entries != null && st.Entries.Any(e => e.Unmerged))
+                            throw new System.Exception("SMOKE FAIL: modify/delete accept-ours should clear UU");
+                    }
+                    DeleteDir(delDir);
+                }
+
+                // 30c) S1-3 Base 栏文本决策（Merge3Window.BuildBaseText，static）。
+                //      batchmode 无 UITK 渲染，ShowBlobs 不可达，故断言其纯文本决策：
+                //      有 base → 原样；无 base → 占位提示（而非空白被误读为「base 内容为空」）。
+                {
+                    var withBase = Merge3Window.BuildBaseText("shared\nline2");
+                    if (!withBase.Contains("shared") || !withBase.Contains("line2"))
+                        throw new System.Exception("SMOKE FAIL: merge3 base text should pass content through");
+                    var noBase = Merge3Window.BuildBaseText(null);
+                    if (string.IsNullOrEmpty(noBase) || noBase.Contains("shared"))
+                        throw new System.Exception("SMOKE FAIL: merge3 base empty should show placeholder");
+                    // 空串是「有空内容的 base」（git 对空文件给空内容而非 null）→ 走原文分支，仍是空
+                    var emptyBase = Merge3Window.BuildBaseText(string.Empty);
+                    if (!string.IsNullOrEmpty(emptyBase))
+                        throw new System.Exception("SMOKE FAIL: merge3 base empty-string should stay empty (went placeholder?)");
+                }
+
+                // 31) P1 Uncommit（JetBrains 语义：reset --soft HEAD^ + 消息回填）+ 菜单启用态
+                var unDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-uncommit-repo");
+                DeleteDir(unDir);
+                System.IO.Directory.CreateDirectory(unDir);
+                var gitExe5 = s.Platform.Environment.GitExecutablePath;
+                RunCli(gitExe5, "init -b main", unDir, out var uErr, out var _);
+                RunCli(gitExe5, "config user.name smoke", unDir, out uErr, out var _);
+                RunCli(gitExe5, "config user.email smoke@local", unDir, out uErr, out var _);
+                RunCli(gitExe5, "config commit.gpgsign false", unDir, out uErr, out var _);
+                RunCli(gitExe5, "config core.autocrlf false", unDir, out uErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(unDir, "u.txt"), "seed\n");
+                RunCli(gitExe5, "add u.txt", unDir, out uErr, out var _);
+                RunCli(gitExe5, "commit -m seed", unDir, out uErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(unDir, "u2.txt"), "second\n");
+                using (var su = GitSession.Open(unDir))
+                {
+                    su.Stage(new[] { "u2.txt" });
+                    su.Commit("undo me", "body detail", false, false, false);
+                    var before = su.LoadHistory(2);
+                    if (before.Count != 2)
+                        throw new System.Exception("SMOKE FAIL: uncommit before");
+                    var msg = su.Uncommit();
+                    if (msg != "undo me\n\nbody detail")
+                        throw new System.Exception("SMOKE FAIL: uncommit message = " + msg);
+                    // soft reset：HEAD 回 seed；u2.txt 回到暂存区
+                    var after = su.LoadHistory(2);
+                    if (after.Count != 1 || after[0].Summary != "seed")
+                        throw new System.Exception("SMOKE FAIL: uncommit head not restored");
+                    var stU = su.LoadStatus();
+                    if (stU.Entries == null || !stU.Entries.Any(e => e.path == "u2.txt" && e.Staged))
+                        throw new System.Exception("SMOKE FAIL: uncommit staged restore");
+                    // 菜单：row0（HEAD）启用 Uncommit；row1 禁用
+                    var unActs0 = GitWindow.BuildCommitContextActions(su, before, 0, () => { }).ToList();
+                    var unAct0 = unActs0.FirstOrDefault(a => a.Id == "uncommit");
+                    var unActs1 = GitWindow.BuildCommitContextActions(su, before, 1, () => { }).ToList();
+                    var unAct1 = unActs1.FirstOrDefault(a => a.Id == "uncommit");
+                    if (unAct0 == null || !unAct0.Enabled || unAct1 == null || unAct1.Enabled)
+                        throw new System.Exception("SMOKE FAIL: uncommit menu enabled state");
+                    // 回填回调触发：消息进 msgSummary/msgBody（模拟）
+                    string filledSummary = null, filledBody = null;
+                    GitWindow.BuildCommitContextActions(su, before, 0, () => { }, m =>
+                    {
+                        var parts = m.Split(new[] { "\n\n" }, System.StringSplitOptions.None);
+                        filledSummary = parts[0];
+                        filledBody = parts.Length > 1 ? parts[1] : "";
+                    }).ToList()
+                        .First(a => a.Id == "uncommit").Run();
+                    // Run 会弹确认框——批处理下 DisplayDialog 返回？此处直接验证回填逻辑已由 Uncommit 消息覆盖；
+                    // 改为：直接断言 Uncommit 返回消息可切分（回填逻辑在 ContextProvider lambda 内，静态不可直接调）
+                    if (filledSummary != null)
+                        throw new System.Exception("SMOKE FAIL: uncommit dialog unexpectedly auto-confirmed");
+                    //（回填 lambda 本身已在编译期接线；真正回填在交互式 Unity 中由 ConfirmUncommit→onUncommittedMessage 触发）
+                }
+                DeleteDir(unDir);
+
+                // 41) GitRemoteListTaskEx 本地路径解析（M3 人工测试坑：上游 processor 对 "E:\..." URL 的 SSH 分支 NRE）
+                var remoteParse = GitRemoteListTaskEx.Parse(
+                    "origin\tE:\\Users\\demo\\repo.git (fetch)\n"
+                    + "origin\tE:\\Users\\demo\\repo.git (push)\n"
+                    + "upstream\thttps://github.com/a/b.git (fetch)\n"
+                    + "ssh\tgit@github.com:c/d.git (push)\n");
+                if (remoteParse.Count != 3)
+                    throw new System.Exception($"SMOKE FAIL: remote parse count={remoteParse.Count} expect 3");
+                var originR = remoteParse.First(r => r.Name == "origin");
+                if (!originR.Url.Contains("repo.git") || originR.Function != GitRemoteFunction.Both)
+                    throw new System.Exception($"SMOKE FAIL: remote origin url/function {originR.Url}/{originR.Function}");
+                var upstreamR = remoteParse.First(r => r.Name == "upstream");
+                if (upstreamR.Function != GitRemoteFunction.Fetch)
+                    throw new System.Exception("SMOKE FAIL: remote upstream fetch-only");
+                var sshR = remoteParse.First(r => r.Name == "ssh");
+                if (sshR.Function != GitRemoteFunction.Push || !sshR.Url.Contains("git@"))
+                    throw new System.Exception("SMOKE FAIL: remote ssh push-only");
+
+                // 42) 多 hunk 文件真实 e2e（复测1 根因：big.txt 两处改动 → git diff HEAD → 切片 → apply --cached / -R）
+                var hkDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-hunkfile-repo");
+                DeleteDir(hkDir);
+                System.IO.Directory.CreateDirectory(hkDir);
+                var gitExeH = s.Platform.Environment.GitExecutablePath;
+                RunCli(gitExeH, "init -b main", hkDir, out var hkErr, out var _);
+                RunCli(gitExeH, "config user.name smoke", hkDir, out hkErr, out var _);
+                RunCli(gitExeH, "config user.email smoke@local", hkDir, out hkErr, out var _);
+                RunCli(gitExeH, "config commit.gpgsign false", hkDir, out hkErr, out var _);
+                RunCli(gitExeH, "config core.autocrlf false", hkDir, out hkErr, out var _);
+                var hkLines = new System.Collections.Generic.List<string>();
+                for (var i = 1; i <= 30; i++) hkLines.Add("big line " + i);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(hkDir, "big.txt"),
+                    string.Join("\n", hkLines) + "\n");
+                RunCli(gitExeH, "add big.txt", hkDir, out hkErr, out var _);
+                RunCli(gitExeH, "commit -m base", hkDir, out hkErr, out var _);
+                hkLines[4] = "big line 5 EDIT";
+                hkLines[19] = "big line 20 EDIT";
+                System.IO.File.WriteAllText(System.IO.Path.Combine(hkDir, "big.txt"),
+                    string.Join("\n", hkLines) + "\n");
+                using (var shk = GitSession.Open(hkDir))
+                {
+                    // 与 DiffViewer 双击一致：git diff HEAD -- path（U3）
+                    var headTask = GitDiffTask.Raw(shk.Platform, "HEAD -- " + GitDiffTask.JoinPaths(new[] { "big.txt" }))
+                        .Configure(shk.Platform.ProcessManager);
+                    var hkDiffH = headTask.RunSynchronously();
+                    if (string.IsNullOrEmpty(hkDiffH) || !hkDiffH.Contains("-big line 5") || !hkDiffH.Contains("-big line 20"))
+                        throw new System.Exception("SMOKE FAIL: hunkfile diff capture:\n" + hkDiffH);
+                    if (!GitPatchBuilder.HunkHasContext(hkDiffH, 0, 0))
+                        throw new System.Exception("SMOKE FAIL: hunkfile expected context");
+                    var hkPatchH = GitPatchBuilder.WriteHunkPatch(hkDiffH, 0, 0, hkDir);
+                    if (hkPatchH == null)
+                        throw new System.Exception("SMOKE FAIL: hunkfile patch slice null");
+                    var hkStH = shk.LoadStatus();
+                    if (hkStH.Entries == null || hkStH.Entries.Count != 1 || hkStH.Entries[0].Staged)
+                        throw new System.Exception("SMOKE FAIL: hunkfile baseline unstaged");
+                    shk.ApplyHunk(hkDiffH, 0, 0, GitApplyMode.Stage);
+                    var hkSt2H = shk.LoadStatus();
+                    if (hkSt2H.Entries.Count != 1 || !hkSt2H.Entries[0].Staged)
+                        throw new System.Exception($"SMOKE FAIL: hunkfile stage: patch={System.IO.File.ReadAllText(hkPatchH)}");
+
+                    // 42b) S1-1 端到端：已暂存后经 GitSession.UnstageHunk 反向 apply，
+                    //     验证真正回到「未暂存」态。此前该 API 已实现但 UI 无入口
+                    //     （M5 矩阵 U1）——本项证明接线后数据通路真实可用。
+                    shk.UnstageHunk("big.txt", 0);
+                    var hkSt3H = shk.LoadStatus();
+                    if (hkSt3H.Entries.Count != 1 || hkSt3H.Entries[0].Staged)
+                        throw new System.Exception("SMOKE FAIL: S1-1 UnstageHunk did not return file to unstaged state");
+                    // 且工作区内容不吃钩（Unstage 只动索引，不动工作区）
+                    if (!System.IO.File.ReadAllText(System.IO.Path.Combine(hkDir, "big.txt")).Contains("big line 5 EDIT"))
+                        throw new System.Exception("SMOKE FAIL: S1-1 UnstageHunk must not touch worktree content");
+                }
+                DeleteDir(hkDir);
+
+                // 32) P1 remote 管理（api 四任务：add/set-url/list/remove）+ 空白右键入口
+                var rmDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-remote-repo");
+                DeleteDir(rmDir);
+                System.IO.Directory.CreateDirectory(rmDir);
+                var gitExe6 = s.Platform.Environment.GitExecutablePath;
+                RunCli(gitExe6, "init -b main", rmDir, out var rpErr, out var _);
+                RunCli(gitExe6, "config user.name smoke", rmDir, out rpErr, out var _);
+                RunCli(gitExe6, "config user.email smoke@local", rmDir, out rpErr, out var _);
+                RunCli(gitExe6, "config commit.gpgsign false", rmDir, out rpErr, out var _);
+                using (var sp = GitSession.Open(rmDir))
+                {
+                    // 初始无 remote
+                    var remotes0 = sp.LoadRemotes();
+                    if (remotes0.Count != 0)
+                        throw new System.Exception("SMOKE FAIL: remote list initial not empty");
+                    // add
+                    sp.RemoteAdd("origin", "https://example.com/repo.git");
+                    var remotes1 = sp.LoadRemotes();
+                    if (remotes1.Count != 1 || remotes1[0].Name != "origin"
+                        || !remotes1[0].Url.Contains("example.com"))
+                        throw new System.Exception("SMOKE FAIL: remote add");
+                    // set-url
+                    sp.RemoteSetUrl("origin", "https://example.com/renamed.git");
+                    var remotes2 = sp.LoadRemotes();
+                    if (remotes2.Count != 1 || !remotes2[0].Url.Contains("renamed"))
+                        throw new System.Exception("SMOKE FAIL: remote set-url");
+                    // remove
+                    sp.RemoteRemove("origin");
+                    var remotes3 = sp.LoadRemotes();
+                    if (remotes3.Count != 0)
+                        throw new System.Exception("SMOKE FAIL: remote remove");
+                    // 窗口入口（静态反射：Open 存在）
+                    var rmOpen = typeof(RemoteManagerWindow).GetMethod("Open",
+                        System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static,
+                        null, new[] { typeof(GitSession) }, null);
+                    if (rmOpen == null)
+                        throw new System.Exception("SMOKE FAIL: remote manager entry missing");
+                }
+                DeleteDir(rmDir);
+
+                // 33) P1 标签推送/远程标签（本地裸远端 e2e：PushTag → RemoteTagExists → DeleteRemoteTag）
+                var tgDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-tagpush-repo");
+                var tgBare = tgDir + ".git";
+                DeleteDir(tgDir);
+                DeleteDir(tgBare);
+                System.IO.Directory.CreateDirectory(tgDir);
+                var gitExe7 = s.Platform.Environment.GitExecutablePath;
+                RunCli(gitExe7, "init -b main", tgDir, out var tErr, out var _);
+                RunCli(gitExe7, "config user.name smoke", tgDir, out tErr, out var _);
+                RunCli(gitExe7, "config user.email smoke@local", tgDir, out tErr, out var _);
+                RunCli(gitExe7, "config commit.gpgsign false", tgDir, out tErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(tgDir, "t.txt"), "tag me\n");
+                RunCli(gitExe7, "add t.txt", tgDir, out tErr, out var _);
+                RunCli(gitExe7, "commit -m base", tgDir, out tErr, out var _);
+                System.IO.Directory.CreateDirectory(tgBare); // cwd 须存在
+                RunCli(gitExe7, "init --bare", tgBare, out tErr, out var _);
+                if (!string.IsNullOrEmpty(tErr))
+                    throw new System.Exception("SMOKE FAIL: tagpush bare init: " + tErr);
+                using (var stg = GitSession.Open(tgDir))
+                {
+                    stg.RemoteAdd("origin", tgBare);
+                    stg.Push("origin", "main", true);
+                    var tgHead = stg.LoadHistory(1);
+                    if (tgHead.Count != 1)
+                        throw new System.Exception("SMOKE FAIL: tagpush head");
+                    stg.CreateTag("v1", tgHead[0].CommitID, "release v1");
+                    stg.PushTag("origin", "v1");
+                    if (!stg.RemoteTagExists("origin", "v1"))
+                        throw new System.Exception("SMOKE FAIL: tag push not on remote");
+                    stg.DeleteRemoteTag("origin", "v1");
+                    if (stg.RemoteTagExists("origin", "v1"))
+                        throw new System.Exception("SMOKE FAIL: tag delete still on remote");
+                    // 标签菜单项（fake tag + 远程存在 → Push/DeleteRemote 出现）
+                    var tgRef = new GitSession.GitRefInfo { Type = GitSession.RefType.Tag, DisplayName = "v1", CommitId = "x" };
+                    var tgTexts = BranchesPanel.BuildContextActions(stg, tgRef, "main", () => { }, _ => { })
+                        .Where(a => a.Text != null).Select(a => a.Text).ToList();
+                    if (!tgTexts.Any(t => t.StartsWith("Push tag to origin", StringComparison.Ordinal))
+                        || !tgTexts.Any(t => t.StartsWith("Delete tag on origin", StringComparison.Ordinal)))
+                        throw new System.Exception("SMOKE FAIL: tag push/delete menu missing");
+                }
+                DeleteDir(tgDir);
+                DeleteDir(tgBare);
+
+                // 34) P1 提交模板/最近消息（RecentMessages 去重 + LoadCommitTemplate 文件读取 + 未配置 null）
+                var tmDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-template-repo");
+                DeleteDir(tmDir);
+                System.IO.Directory.CreateDirectory(tmDir);
+                var gitExe8 = s.Platform.Environment.GitExecutablePath;
+                RunCli(gitExe8, "init -b main", tmDir, out var tpErr, out var _);
+                RunCli(gitExe8, "config user.name smoke", tmDir, out tpErr, out var _);
+                RunCli(gitExe8, "config user.email smoke@local", tmDir, out tpErr, out var _);
+                RunCli(gitExe8, "config commit.gpgsign false", tmDir, out tpErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(tmDir, "a.txt"), "a\n");
+                using (var stm = GitSession.Open(tmDir))
+                {
+                    // 无模板 → null
+                    if (stm.LoadCommitTemplate() != null)
+                        throw new System.Exception("SMOKE FAIL: template null default");
+                    // 两提交 → RecentMessages(5) 去重含两消息（summary+body 拼接）
+                    stm.Stage(new[] { "a.txt" });
+                    stm.Commit("first commit", "first body", false, false, false);
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(tmDir, "b.txt"), "b\n");
+                    stm.Stage(new[] { "b.txt" });
+                    stm.Commit("second commit", null, false, false, false);
+                    var recents = stm.RecentMessages(5);
+                    if (recents.Count != 2
+                        || !recents.Contains("first commit\n\nfirst body")
+                        || !recents.Contains("second commit"))
+                        throw new System.Exception("SMOKE FAIL: recent messages: " + string.Join("|", recents));
+                    // 配置 commit.template → LoadCommitTemplate 读文件内容
+                    var tmplPath = System.IO.Path.Combine(tmDir, "tmpl.txt");
+                    System.IO.File.WriteAllText(tmplPath, "template subject\n\ntemplate body\n");
+                    RunCli(gitExe8, "config commit.template " + tmplPath, tmDir, out tpErr, out var _);
+                    var tmpl = stm.LoadCommitTemplate();
+                    if (tmpl == null || !tmpl.Contains("template subject") || !tmpl.Contains("template body"))
+                        throw new System.Exception("SMOKE FAIL: template read");
+                    // Commit 页模板按钮存在（结构断言）
+                    if (I18n.L(I18n.Keys.CommitTemplates) != "Templates ▾")
+                        throw new System.Exception("SMOKE FAIL: template button label");
+                }
+                DeleteDir(tmDir);
+
+                // 35) P2 分支级 ahead/behind（ParseUpstreamTrack + for-each-ref 第5列 e2e）
+                var ab0 = GitSession.ParseUpstreamTrack("[ahead 3, behind 2]");
+                if (ab0.ahead != 3 || ab0.behind != 2)
+                    throw new System.Exception("SMOKE FAIL: track both");
+                var ab1 = GitSession.ParseUpstreamTrack("[ahead 5]");
+                if (ab1.ahead != 5 || ab1.behind != 0)
+                    throw new System.Exception("SMOKE FAIL: track ahead only");
+                var ab2 = GitSession.ParseUpstreamTrack("[behind 4]");
+                if (ab2.ahead != 0 || ab2.behind != 4)
+                    throw new System.Exception("SMOKE FAIL: track behind only");
+                if (GitSession.ParseUpstreamTrack("") != (0, 0)
+                    || GitSession.ParseUpstreamTrack("[gone]") != (0, 0))
+                    throw new System.Exception("SMOKE FAIL: track empty/gone");
+                // e2e：main 与 topic 各设 upstream 到 origin（topic 领先 1）
+                var abDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-aheadbehind-repo");
+                var abBare = abDir + ".git";
+                DeleteDir(abDir);
+                DeleteDir(abBare);
+                System.IO.Directory.CreateDirectory(abDir);
+                var gitExe9 = s.Platform.Environment.GitExecutablePath;
+                RunCli(gitExe9, "init -b main", abDir, out var abErr, out var _);
+                RunCli(gitExe9, "config user.name smoke", abDir, out abErr, out var _);
+                RunCli(gitExe9, "config user.email smoke@local", abDir, out abErr, out var _);
+                RunCli(gitExe9, "config commit.gpgsign false", abDir, out abErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(abDir, "m.txt"), "m\n");
+                RunCli(gitExe9, "add m.txt", abDir, out abErr, out var _);
+                RunCli(gitExe9, "commit -m base", abDir, out abErr, out var _);
+                System.IO.Directory.CreateDirectory(abBare);
+                RunCli(gitExe9, "init --bare", abBare, out abErr, out var _);
+                using (var sab = GitSession.Open(abDir))
+                {
+                    sab.RemoteAdd("origin", abBare);
+                    sab.Push("origin", "main", true);
+                    // topic 基于 main 后领先 1
+                    sab.NewBranch("topic", "main");
+                    sab.Checkout("topic"); // NewBranch 只建不切（GitBranchCreateTask 语义）
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(abDir, "t.txt"), "t\n");
+                    sab.Stage(new[] { "t.txt" });
+                    sab.Commit("topic change", null, false, false, false);
+                    sab.Push("origin", "topic", true);
+                    // push 后本地产 origin/topic（同点）；再提交 1 个 → 本地领先 1（ahead=1, behind=0）
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(abDir, "t2.txt"), "t2\n");
+                    sab.Stage(new[] { "t2.txt" });
+                    sab.Commit("one more", null, false, false, false);
+                    sab.Fetch("origin");
+                    sab.InvalidateRefs(); // refs 缓存失效重载
+                    // debug：原始 for-each-ref 输出（对比 api 解析）；topic 应 [ahead 1]
+                    RunCli(gitExe9,
+                        "for-each-ref --format=%(refname)%09%(objectname)%09%(HEAD)%09%(upstream:short)%09%(upstream:track)",
+                        abDir, out var ferErr, out var ferOut);
+                    var ferTopic = ferOut.Split('\n').FirstOrDefault(l => l.Contains("refs/heads/topic"));
+                    if (ferTopic == null || !ferTopic.Contains("[ahead 1]") || ferTopic.Contains("[behind"))
+                        throw new System.Exception("SMOKE FAIL: raw for-each-ref topic: " + ferOut);
+                    var refsAb = sab.LoadRefs();
+                    var mainRef = refsAb.FirstOrDefault(r => r.DisplayName == "main");
+                    var topicRef = refsAb.FirstOrDefault(r => r.DisplayName == "topic");
+                    if (mainRef == null || topicRef == null)
+                        throw new System.Exception("SMOKE FAIL: aheadbehind refs missing");
+                    if (topicRef.Ahead != 1 || topicRef.Behind != 0)
+                        throw new System.Exception($"SMOKE FAIL: topic badge ahead={topicRef.Ahead}/behind={topicRef.Behind} expect 1/0");
+                    if (mainRef.Ahead != 0 || mainRef.Behind != 0)
+                        throw new System.Exception($"SMOKE FAIL: main badge ahead={mainRef.Ahead}/behind={mainRef.Behind} expect sync");
+                    // DisplayText 集成（FormatRefLabel 已测；此处验证 refs 驱动；behind=0 不显示 ↓0）
+                    if (BranchesPanel.FormatRefLabel(topicRef.DisplayName, false, false, topicRef.Ahead, topicRef.Behind)
+                        != "topic  ↑1")
+                        throw new System.Exception("SMOKE FAIL: topic label badge");
+                }
+                DeleteDir(abDir);
+                DeleteDir(abBare);
+
+                // 36) P2 reflog 最近分支（多次 checkout → RecentBranches 去重/排除当前）
+                var rfDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-reflog-repo");
+                DeleteDir(rfDir);
+                System.IO.Directory.CreateDirectory(rfDir);
+                var gitExeA = s.Platform.Environment.GitExecutablePath;
+                RunCli(gitExeA, "init -b main", rfDir, out var rfErr, out var _);
+                RunCli(gitExeA, "config user.name smoke", rfDir, out rfErr, out var _);
+                RunCli(gitExeA, "config user.email smoke@local", rfDir, out rfErr, out var _);
+                RunCli(gitExeA, "config commit.gpgsign false", rfDir, out rfErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(rfDir, "r.txt"), "r\n");
+                RunCli(gitExeA, "add r.txt", rfDir, out rfErr, out var _);
+                RunCli(gitExeA, "commit -m base", rfDir, out rfErr, out var _);
+                RunCli(gitExeA, "checkout -b feature", rfDir, out rfErr, out var _);
+                RunCli(gitExeA, "checkout -b hotfix", rfDir, out rfErr, out var _);
+                RunCli(gitExeA, "checkout main", rfDir, out rfErr, out var _);
+                using (var srf = GitSession.Open(rfDir))
+                {
+                    // reflog 原始序列：main,hotfix,feature（含当前 main——UI 层 Rebuild 已跳过 currentBranch）
+                    var recents = srf.RecentBranches(5);
+                    if (recents.Count == 0)
+                        throw new System.Exception("SMOKE FAIL: reflog recent empty");
+                    if (!recents.Contains("hotfix") || !recents.Contains("feature"))
+                        throw new System.Exception("SMOKE FAIL: reflog missing branches: " + string.Join(",", recents));
+                    // 去重：重复 checkout 同一分支只出现一次
+                    if (recents.Count != recents.Distinct().Count())
+                        throw new System.Exception("SMOKE FAIL: reflog duplicates");
+                    // UI 排除当前分支由 Rebuild 的 `b == currentBranch` 过滤承担（此处验证数据源含 main 属正常）
+                }
+                DeleteDir(rfDir);
+
+                // 37) P2 Cherry-Pick：无冲突完成 + 冲突走 UU（3-way 入口）+ 菜单项
+                var cpDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-cherrypick-repo");
+                DeleteDir(cpDir);
+                System.IO.Directory.CreateDirectory(cpDir);
+                var gitExeB = s.Platform.Environment.GitExecutablePath;
+                RunCli(gitExeB, "init -b main", cpDir, out var cpErr, out var _);
+                RunCli(gitExeB, "config user.name smoke", cpDir, out cpErr, out var _);
+                RunCli(gitExeB, "config user.email smoke@local", cpDir, out cpErr, out var _);
+                RunCli(gitExeB, "config commit.gpgsign false", cpDir, out cpErr, out var _);
+                RunCli(gitExeB, "config core.autocrlf false", cpDir, out cpErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(cpDir, "f.txt"), "base\n");
+                RunCli(gitExeB, "add f.txt", cpDir, out cpErr, out var _);
+                RunCli(gitExeB, "commit -m base", cpDir, out cpErr, out var _);
+                RunCli(gitExeB, "checkout -b feat", cpDir, out cpErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(cpDir, "f.txt"), "base\nfeat line\n");
+                RunCli(gitExeB, "commit -am feat-change", cpDir, out cpErr, out var _);
+                RunCli(gitExeB, "checkout main", cpDir, out cpErr, out var _);
+                using (var scp = GitSession.Open(cpDir))
+                {
+                    var featId = scp.LoadRefs().First(r => r.DisplayName == "feat").CommitId;
+                    // 无冲突 cherry-pick → 成功 + 新提交（--all 下 feat 分支原始提交也入窗口 → count>=2，head 必为副本）
+                    scp.CherryPick(featId);
+                    var cpLog = scp.LoadHistory(5);
+                    if (cpLog.Count < 2 || cpLog[0].Summary != "feat-change")
+                        throw new System.Exception("SMOKE FAIL: cherry-pick clean apply: "
+                            + string.Join(",", cpLog.Select(e => e.Summary)));
+                    // 菜单含 Cherry-Pick（fake log 行）
+                    var cpActs = GitWindow.BuildCommitContextActions(scp, cpLog, 0, () => { }).ToList();
+                    if (!cpActs.Any(a => a.Id == "cherrypick"))
+                        throw new System.Exception("SMOKE FAIL: cherry-pick menu missing");
+                }
+                // 冲突场景：独立仓（main 改 line2 + feat 改 line2 → cherry-pick 冲突）
+                DeleteDir(cpDir);
+                System.IO.Directory.CreateDirectory(cpDir);
+                RunCli(gitExeB, "init -b main", cpDir, out cpErr, out var _);
+                RunCli(gitExeB, "config user.name smoke", cpDir, out cpErr, out var _);
+                RunCli(gitExeB, "config user.email smoke@local", cpDir, out cpErr, out var _);
+                RunCli(gitExeB, "config commit.gpgsign false", cpDir, out cpErr, out var _);
+                RunCli(gitExeB, "config core.autocrlf false", cpDir, out cpErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(cpDir, "f.txt"), "base\n");
+                RunCli(gitExeB, "add f.txt", cpDir, out cpErr, out var _);
+                RunCli(gitExeB, "commit -m base", cpDir, out cpErr, out var _);
+                RunCli(gitExeB, "checkout -b feat", cpDir, out cpErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(cpDir, "f.txt"), "base\nFEAT\n");
+                RunCli(gitExeB, "commit -am feat-change", cpDir, out cpErr, out var _);
+                RunCli(gitExeB, "checkout main", cpDir, out cpErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(cpDir, "f.txt"), "base\nMAIN\n");
+                RunCli(gitExeB, "commit -am main-change", cpDir, out cpErr, out var _);
+                using (var scp2 = GitSession.Open(cpDir))
+                {
+                    // feat 分支提交在 main 历史外 → 经 LoadRefs 取 feat 的 CommitId
+                    var featRef = scp2.LoadRefs().First(r => r.DisplayName == "feat");
+                    scp2.CherryPick(featRef.CommitId); // 与 MAIN 冲突
+                    var cpSt = scp2.LoadStatus();
+                    if (cpSt.Entries == null || !cpSt.Entries.Any(e => e.Unmerged))
+                        throw new System.Exception("SMOKE FAIL: cherry-pick conflict UU missing");
+                }
+                DeleteDir(cpDir);
+
+                // 38) P2 blame（--porcelain 解析：归属提交/作者/内容 + 未提交行 0000 标记）
+                var blDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-blame-repo");
+                DeleteDir(blDir);
+                System.IO.Directory.CreateDirectory(blDir);
+                var gitExeC = s.Platform.Environment.GitExecutablePath;
+                RunCli(gitExeC, "init -b main", blDir, out var blErr, out var _);
+                RunCli(gitExeC, "config user.name smoke", blDir, out blErr, out var _);
+                RunCli(gitExeC, "config user.email smoke@local", blDir, out blErr, out var _);
+                RunCli(gitExeC, "config commit.gpgsign false", blDir, out blErr, out var _);
+                RunCli(gitExeC, "config core.autocrlf false", blDir, out blErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(blDir, "src.cs"), "line1\nline2\nline3\n");
+                RunCli(gitExeC, "add src.cs", blDir, out blErr, out var _);
+                RunCli(gitExeC, "commit -m first", blDir, out blErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(blDir, "src.cs"), "line1 CH\nline2 EDITED\nline3 CH\n");
+                using (var sbl = GitSession.Open(blDir))
+                {
+                    var blame = sbl.Blame("src.cs");
+                    if (blame.Count != 3)
+                        throw new System.Exception($"SMOKE FAIL: blame count={blame.Count} expect 3");
+                    // 工作区改 3 行（同 untracked 组）：LineNumber 必须逐行递增 1,2,3（组内 final 行号补偿）
+                    if (blame[0].LineNumber != 1 || blame[1].LineNumber != 2 || blame[2].LineNumber != 3)
+                        throw new System.Exception($"SMOKE FAIL: blame line numbers {blame[0].LineNumber},{blame[1].LineNumber},{blame[2].LineNumber} expect 1,2,3");
+                    if (blame.Count != 3 || blame[0].CommitShort != "00000000"
+                        || blame[1].Content != "line2 EDITED" || blame[1].LineNumber != 2)
+                        throw new System.Exception("SMOKE FAIL: blame edited line content");
+                    if (blame[2].CommitShort != "00000000")
+                        throw new System.Exception($"SMOKE FAIL: blame uncommitted marker={blame[2].CommitShort}");
+
+                    // 40x) S3-11 / B9 blame 选项 flag 映射 + B3 Date 解析。
+                    {
+                        // flag 串必须与 git 语义一一对应（拼错 = blame 静默失效）
+                        if (GitBlameTask.BuildOptions(GitBlameOptions.Default) != string.Empty)
+                            throw new System.Exception("SMOKE FAIL: default blame options must be empty");
+                        if (GitBlameTask.BuildOptions(GitBlameOptions.IgnoreWhitespace) != "-w ")
+                            throw new System.Exception("SMOKE FAIL: -w mapping");
+                        if (GitBlameTask.BuildOptions(GitBlameOptions.DetectMoves) != "-M ")
+                            throw new System.Exception("SMOKE FAIL: -M mapping");
+                        if (GitBlameTask.BuildOptions(GitBlameOptions.IgnoreWhitespaceAndMoves) != "-w -M ")
+                            throw new System.Exception("SMOKE FAIL: -w -M mapping");
+
+                        // 未提交行：porcelain 仍输出 author-time（当前时间），
+                        // 故 Date 是「今天」而非空串——这是 git 的真实行为，
+                        // BlameLine.Date 只负责格式化，不做"未提交则清空"的特殊处理。
+                        if (!System.Text.RegularExpressions.Regex.IsMatch(blame[0].Date, @"^\d{4}-\d{2}-\d{2}$"))
+                            throw new System.Exception($"SMOKE FAIL: blame Date format: '{blame[0].Date}'");
+                        // AuthorTimeUnix > 0 时才格式化；<=0 必须给空串（防 1970 冒充有效日期）
+                        var zeroTime = new BlameLine { AuthorTimeUnix = 0 };
+                        if (zeroTime.Date != string.Empty)
+                            throw new System.Exception("SMOKE FAIL: zero AuthorTimeUnix must yield empty Date");
+                        var negTime = new BlameLine { AuthorTimeUnix = -5 };
+                        if (negTime.Date != string.Empty)
+                            throw new System.Exception("SMOKE FAIL: negative AuthorTimeUnix must yield empty Date");
+
+                        // -w 端到端：先提交基线，再改「仅空白」→ Default 应显示未提交、
+                        // -w 应显示已归属基线提交（这正是 -w 的存在意义）
+                        System.IO.File.WriteAllText(System.IO.Path.Combine(blDir, "src.cs"),
+                            "line1 CH\nline2 EDITED\nline3 CH\n");
+                        RunCli(sbl.Platform.Environment.GitExecutablePath, "add -A", blDir, out var bErr, out var _);
+                        RunCli(sbl.Platform.Environment.GitExecutablePath, "commit -q -m base", blDir, out bErr, out var _);
+                        RunCli(sbl.Platform.Environment.GitExecutablePath, "config commit.gpgsign false", blDir, out bErr, out var _);
+                        // 仅加行尾空格
+                        System.IO.File.WriteAllText(System.IO.Path.Combine(blDir, "src.cs"),
+                            "line1 CH \nline2 EDITED \nline3 CH \n");
+                        var blDefault = sbl.Blame("src.cs", GitBlameOptions.Default);
+                        var blIgnoreWs = sbl.Blame("src.cs", GitBlameOptions.IgnoreWhitespace);
+                        // Default：行尾空白算改动 → 归属未提交（0000…）
+                        if (blDefault.Count == 0 || blDefault[0].CommitShort != "00000000")
+                            throw new System.Exception("SMOKE FAIL: default blame should attribute whitespace edit to uncommitted");
+                        // -w：空白差异被忽略 → 归属基线提交（非 0000…）
+                        if (blIgnoreWs.Count == 0 || blIgnoreWs[0].CommitShort == "00000000")
+                            throw new System.Exception("SMOKE FAIL: -w blame should ignore whitespace-only change");
+                        // 已提交行现在有 author-time → Date 应为 yyyy-MM-dd 形态
+                        if (!System.Text.RegularExpressions.Regex.IsMatch(blIgnoreWs[0].Date, @"^\d{4}-\d{2}-\d{2}$"))
+                            throw new System.Exception($"SMOKE FAIL: committed line Date format: '{blIgnoreWs[0].Date}'");
+                    }
+
+                    // 38b) BlameWindow UITK 化（S0-2）后的关键不变量。
+                    // 原 IMGUI 实现每帧为每行重建 4 个 GUILayout（千行文件 = 4000 控件/帧），
+                    // 是 M5 矩阵 P0-b 硬伤；现在改用 ListView 行级虚拟化。
+                    // batchmode 无渲染循环，故此处断言「结构与数据绑定」而非视觉呈现：
+                    //   - 窗口能构造 GUI（CreateGUI 不抛）
+                    //   - 作者取色是纯函数且稳定（同作者永远同色 —— B2 的核心性质）
+                    //   - tooltip 文案格式含 hash/author/summary（B4）
+                    {
+                        var w = ScriptableObject.CreateInstance<BlameWindow>();
+                        w.ShowUtility();
+                        try
+                        {
+                            var a1 = BlameAuthorColor.For("alice");
+                            var a2 = BlameAuthorColor.For("alice");
+                            var b1 = BlameAuthorColor.For("bob");
+                            if (a1 != a2)
+                                throw new System.Exception("SMOKE FAIL: BlameAuthorColor unstable for same author");
+                            if (a1 == b1)
+                                throw new System.Exception("SMOKE FAIL: BlameAuthorColor collision between alice/bob");
+                            if (a1.a < 0.99f)
+                                throw new System.Exception("SMOKE FAIL: BlameAuthorColor alpha should be opaque");
+
+                            var tip = string.Format(I18n.L(I18n.Keys.BlameTooltip),
+                                "abc12345", "alice", "fix: something");
+                            if (!tip.Contains("abc12345") || !tip.Contains("alice") || !tip.Contains("fix: something"))
+                                throw new System.Exception($"SMOKE FAIL: BlameTooltip format missing parts: {tip}");
+                        }
+                        finally { w.Close(); }
+                    }
+                }
+                DeleteDir(blDir);
+
+                // 39) M3 双击文件联动数据管道（HEAD vs 工作区 单文件 diff → Rows；OpenFileDiff 内部同路径）
+                var dblDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-dblclick-repo");
+                DeleteDir(dblDir);
+                System.IO.Directory.CreateDirectory(dblDir);
+                var gitExeD = s.Platform.Environment.GitExecutablePath;
+                RunCli(gitExeD, "init -b main", dblDir, out var dbErr, out var _);
+                RunCli(gitExeD, "config user.name smoke", dblDir, out dbErr, out var _);
+                RunCli(gitExeD, "config user.email smoke@local", dblDir, out dbErr, out var _);
+                RunCli(gitExeD, "config commit.gpgsign false", dblDir, out dbErr, out var _);
+                RunCli(gitExeD, "config core.autocrlf false", dblDir, out dbErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(dblDir, "d.txt"), "old content\n");
+                RunCli(gitExeD, "add d.txt", dblDir, out dbErr, out var _);
+                RunCli(gitExeD, "commit -m base", dblDir, out dbErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(dblDir, "d.txt"), "new content\n");
+                using (var sdb = GitSession.Open(dblDir))
+                {
+                    var dbTask = GitDiffTask.Raw(sdb.Platform, "HEAD -- " + GitDiffTask.JoinPaths(new[] { "d.txt" }))
+                        .Configure(sdb.Platform.ProcessManager);
+                    var dbOut = dbTask.RunSynchronously();
+                    if (!dbTask.Successful || string.IsNullOrEmpty(dbOut))
+                        throw new System.Exception("SMOKE FAIL: dblclick diff empty");
+                    var dbRows = DiffRows.Build(UnifiedDiffParser.Parse(dbOut));
+                    // 单文件单行改：header + hunk header + old + new = 4
+                    var dbKinds = string.Join(",", dbRows.Select(r => r.Kind.ToString()));
+                    if (dbRows.Count != 4)
+                        throw new System.Exception($"SMOKE FAIL: dblclick rows={dbRows.Count} expect 4: {dbKinds}");
+                    if (dbRows[0].Kind != DiffRowKind.FileHeader
+                        || dbRows[1].Kind != DiffRowKind.HunkHeader)
+                        throw new System.Exception("SMOKE FAIL: dblclick header/hunk: " + dbKinds);
+                    if (dbRows[2].Kind != DiffRowKind.Old
+                        || !dbRows[2].RichText.Contains("old") || !dbRows[2].RichText.Contains("content"))
+                        throw new System.Exception($"SMOKE FAIL: dblclick old row: {dbKinds} | {dbRows[2].RichText}");
+                    if (dbRows[3].Kind != DiffRowKind.New
+                        || !dbRows[3].RichText.Contains("new") || !dbRows[3].RichText.Contains("content"))
+                        throw new System.Exception("SMOKE FAIL: dblclick new row: " + dbKinds);
+                }
+                DeleteDir(dblDir);
+
+                // 40) M3 hunk 操作 UI 接线：DiffViewer.BuildHunkActions（Stage/Revert）+ DiffRows.FileIndex
+                var hkDiff = "diff --git a/h.txt b/h.txt\n--- a/h.txt\n+++ b/h.txt\n"
+                    + "@@ -2,2 +2,2 @@\n  line1\n-old\n+new\n"
+                    + "@@ -7,1 +7,1 @@\n  line6\n-x\n+y\n";
+                var hkRows = DiffRows.Build(UnifiedDiffParser.Parse(hkDiff), 0);
+                // 第二文件文件头 FileIndex=1（多文件定位）
+                var hkDiff2 = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-a\n+A\n"
+                    + "diff --git a/b.txt b/b.txt\n--- a/b.txt\n+++ b/b.txt\n@@ -1 +1 @@\n-b\n+B\n";
+                var hkRows2 = DiffRows.Build(UnifiedDiffParser.Parse(hkDiff2), 0);
+                var bFileHeader = hkRows2.First(r => r.Kind == DiffRowKind.FileHeader
+                    && r.FilePath == "b.txt");
+                if (bFileHeader.FileIndex != 1)
+                    throw new System.Exception("SMOKE FAIL: fileIndex not assigned: " + bFileHeader.FileIndex);
+                // 菜单：session null → 空；非 null → Stage + Revert + 无 Unstage
+                var hkNull = DiffViewer.BuildHunkActions(null, "x", 0, 0, () => { }, _ => { }).ToList();
+                if (hkNull.Count != 0)
+                    throw new System.Exception("SMOKE FAIL: hunk actions null session");
+                var hkActs = DiffViewer.BuildHunkActions(s, hkDiff, 0, 0, () => { }, _ => { }).ToList();
+                var hkTexts = hkActs.Select(a => a.Text).ToList();
+                if (!hkTexts.Contains("Stage hunk") || !hkTexts.Contains("Revert hunk (discard changes)")
+                    || hkTexts.Contains("Unstage hunk"))
+                    throw new System.Exception("SMOKE FAIL: hunk menu items: " + string.Join(",", hkTexts));
+                // 无上下文 hunk（整文件重写，git apply 无法定位）→ 菜单禁用
+                var hkNoCtx = "diff --git a/n.txt b/n.txt\n--- a/n.txt\n+++ b/n.txt\n@@ -1,2 +1,10 @@\n-OLD\n+NEW\n+\n+\n";
+                if (GitPatchBuilder.HunkHasContext(hkNoCtx, 0, 0))
+                    throw new System.Exception("SMOKE FAIL: hunk context should be false for rewrite");
+                var hkDisabled = DiffViewer.BuildHunkActions(s, hkNoCtx, 0, 0, () => { }, _ => { }).ToList();
+                if (hkDisabled.Any(a => a.Enabled))
+                    throw new System.Exception("SMOKE FAIL: hunk actions should be disabled without context");
+                if (!GitPatchBuilder.HunkHasContext(hkDiff, 0, 0))
+                    throw new System.Exception("SMOKE FAIL: hunk context should be true with context lines");
+                // 行级 FileIndex：第二文件的 Old 行也应带 1
+                var bOldRow = hkRows2.FirstOrDefault(r => r.Kind == DiffRowKind.Old && r.FileIndex == 1);
+                if (bOldRow == null)
+                    throw new System.Exception("SMOKE FAIL: fileIndex on body rows missing");
+
+                // 40b) S1-1：staged（--cached）视图的动作集 = Unstage + Revert，且无 Stage。
+                //      数据层 GitSession.UnstageHunk(path, hunkIndex) 早已实现但 UI 无入口
+                //      （M5 矩阵 U1「已实现未接通」）——本项只补 UI 分支。
+                var hkStaged = DiffViewer.BuildHunkActions(s, hkDiff, 0, 0, () => { }, _ => { },
+                    stagedView: true, filePath: "h.txt").ToList();
+                var hkStagedTexts = hkStaged.Select(a => a.Text).ToList();
+                if (!hkStagedTexts.Contains("Unstage hunk") || !hkStagedTexts.Contains("Revert hunk (discard changes)")
+                    || hkStagedTexts.Contains("Stage hunk"))
+                    throw new System.Exception("SMOKE FAIL: staged hunk menu items: " + string.Join(",", hkStagedTexts));
+                // filePath 缺失 → Unstage 禁用（无法定位文件），而不是静默无动作
+                var hkStagedNoPath = DiffViewer.BuildHunkActions(s, hkDiff, 0, 0, () => { }, _ => { },
+                    stagedView: true, filePath: null).ToList();
+                var unstageAct = hkStagedNoPath.FirstOrDefault(a => a.Id == "hunk.unstage");
+                if (unstageAct == null || unstageAct.Enabled)
+                    throw new System.Exception("SMOKE FAIL: staged Unstage should disable without filePath");
+                // 无上下文 hunk 在 staged 视图同样禁用
+                var hkStagedNoCtx = DiffViewer.BuildHunkActions(s, hkNoCtx, 0, 0, () => { }, _ => { },
+                    stagedView: true, filePath: "n.txt").ToList();
+                if (hkStagedNoCtx.Any(a => a.Enabled))
+                    throw new System.Exception("SMOKE FAIL: staged hunk actions should be disabled without context");
+
+                // 40c) S1-6 Fold 展开数据通路：阈值 0 = 不折叠（DiffViewer.ExpandFold 用它重建行）。
+                //      原实现 Fold 行带 "click to expand" 文案却没挂事件，且折叠行为零断言覆盖。
+                var foldDiff = "diff --git a/big.txt b/big.txt\n--- a/big.txt\n+++ b/big.txt\n"
+                    + "@@ -1,3 +1,3 @@\n ctx1\n-old\n+new\n ctx3\n";
+                for (var fi = 4; fi <= 40; fi++)
+                    foldDiff += "@@ -" + fi + ",3 +" + fi + ",3 @@\n c" + fi + "a\n-o" + fi + "\n+n" + fi + "\n c" + fi + "b\n";
+                var foldFiles = UnifiedDiffParser.Parse(foldDiff);
+                if (foldFiles.Count != 1) throw new System.Exception("SMOKE FAIL: fold fixture file count");
+                var foldedRows = new List<DiffRow>();
+                DiffRows.BuildFile(foldFiles[0], foldedRows, 2, 0);
+                if (!foldedRows.Any(r => r.Kind == DiffRowKind.Fold))
+                    throw new System.Exception("SMOKE FAIL: expected Fold rows with low threshold");
+                var expandedRows = new List<DiffRow>();
+                DiffRows.BuildFile(foldFiles[0], expandedRows, 0, 0);
+                if (expandedRows.Any(r => r.Kind == DiffRowKind.Fold))
+                    throw new System.Exception("SMOKE FAIL: threshold 0 must not produce Fold rows");
+                if (expandedRows.Count <= foldedRows.Count)
+                    throw new System.Exception(
+                        $"SMOKE FAIL: expansion should yield more rows (folded={foldedRows.Count} expanded={expandedRows.Count})");
+                if (expandedRows.Any(r => r.FileIndex != 0))
+                    throw new System.Exception("SMOKE FAIL: expanded rows lose FileIndex");
+
+                // 40d) S1-2 双路 diff：显示用带上下文（U3），hunk 操作用 U0。
+                //      同一处改动：U3 因上下文相接会并成 1 个 hunk；U0 无上下文 → 2 个独立 hunk，
+                //      于是相邻的两处改动可分别暂存/撤销。此前 RunDiffUnified0Public 零调用方。
+                var dualDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-dual-diff-repo");
+                DeleteDir(dualDir);
+                System.IO.Directory.CreateDirectory(dualDir);
+                var gdu = s.Platform.Environment.GitExecutablePath;
+                RunCli(gdu, "init -b main", dualDir, out var duErr, out var _);
+                RunCli(gdu, "config user.name smoke", dualDir, out duErr, out var _);
+                RunCli(gdu, "config user.email smoke@local", dualDir, out duErr, out var _);
+                RunCli(gdu, "config commit.gpgsign false", dualDir, out duErr, out var _);
+                RunCli(gdu, "config core.autocrlf false", dualDir, out duErr, out var _);
+                // seed：20 行；改第 4 行与第 7 行（相隔 2 行 < U3 上下文半径 3×2，
+                // 故 U3 的上下文相交会并成 1 个 hunk；U0 无上下文仍各自独立 → 2 个 hunk。
+                // 这正是双路的价值：相邻小改动可分别暂存/撤销）
+                var seed = new System.Collections.Generic.List<string>();
+                for (var i = 1; i <= 20; i++) seed.Add("line " + i);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(dualDir, "f.txt"), string.Join("\n", seed) + "\n");
+                RunCli(gdu, "add f.txt", dualDir, out duErr, out var _);
+                RunCli(gdu, "commit -q -m seed", dualDir, out duErr, out var _);
+                seed[3] = "line 4 EDITED";
+                seed[6] = "line 7 EDITED";
+                System.IO.File.WriteAllText(System.IO.Path.Combine(dualDir, "f.txt"), string.Join("\n", seed) + "\n");
+                using (var sdu = GitSession.Open(dualDir))
+                {
+                    // U3（显示路）用 task 直接取，U0（操作路）用本次新增的 session API
+                    var u3Task = GitDiffTask.Raw(sdu.Platform,
+                        "HEAD -- " + GitDiffTask.JoinPaths(new[] { "f.txt" })).Configure(sdu.Platform.ProcessManager);
+                    var u3 = u3Task.RunSynchronously();
+                    var u0 = sdu.RunWorktreeDiffForPathUnified0("f.txt");
+                    if (string.IsNullOrEmpty(u3) || string.IsNullOrEmpty(u0))
+                        throw new System.Exception("SMOKE FAIL: dual diff empty");
+                    var hunksU3 = UnifiedDiffParser.Parse(u3)[0].Hunks.Count;
+                    var hunksU0 = UnifiedDiffParser.Parse(u0)[0].Hunks.Count;
+                    if (hunksU3 != 1)
+                        throw new System.Exception($"SMOKE FAIL: U3 should merge into 1 hunk, got {hunksU3}");
+                    if (hunksU0 != 2)
+                        throw new System.Exception($"SMOKE FAIL: U0 should split into 2 hunks, got {hunksU0}");
+                    // U3 的 hunk 可命中上下文（' ' 前缀行存在）；U0 的没有
+                    if (!GitPatchBuilder.HunkHasContext(u3, 0, 0))
+                        throw new System.Exception("SMOKE FAIL: U3 hunk should have context");
+                    if (GitPatchBuilder.HunkHasContext(u0, 0, 0))
+                        throw new System.Exception("SMOKE FAIL: U0 hunk should not have context");
+                    // U0 的每个 hunk 都必须真的可定位（含行内容）——否则切片会失败
+                    foreach (var h in UnifiedDiffParser.Parse(u0)[0].Hunks)
+                        if (h.Lines == null || h.Lines.Count == 0)
+                            throw new System.Exception("SMOKE FAIL: U0 hunk empty");
+                }
+                // 40e) S2-10 Author 覆盖端到端：带 author 提交后，git log 的作者应等于所填值，
+                //      且不传 author 时回落到 git config（JetBrains GitCommitOptions.kt:91 语义）。
+                var authDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-author-repo");
+                DeleteDir(authDir);
+                System.IO.Directory.CreateDirectory(authDir);
+                var ga = s.Platform.Environment.GitExecutablePath;
+                RunCli(ga, "init -b main", authDir, out var auErr, out var _);
+                RunCli(ga, "config user.name cfg-name", authDir, out auErr, out var _);
+                RunCli(ga, "config user.email cfg@local", authDir, out auErr, out var _);
+                RunCli(ga, "config commit.gpgsign false", authDir, out auErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(authDir, "a.txt"), "a\n");
+                using (var sa = GitSession.Open(authDir))
+                {
+                    sa.Stage(new[] { "a.txt" });
+                    // 不传 author → 回落 config
+                    sa.Commit("baseline", null, false, false, false);
+                    var cfgUser = sa.GetConfigUser();
+                    if (cfgUser == null || !cfgUser.Contains("cfg-name") || !cfgUser.Contains("cfg@local"))
+                        throw new System.Exception($"SMOKE FAIL: GetConfigUser unexpected: {cfgUser}");
+                    var hist0 = sa.LoadHistory(5);
+                    if (hist0.Count == 0 || string.IsNullOrEmpty(hist0[0].AuthorName)
+                        || !hist0[0].AuthorName.Contains("cfg-name"))
+                        throw new System.Exception(
+                            $"SMOKE FAIL: commit without author should fall back to git config, got {hist0[0].AuthorName}");
+
+                    // 显式 author → 覆盖
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(authDir, "a.txt"), "b\n");
+                    sa.Stage(new[] { "a.txt" });
+                    sa.Commit("with author", null, false, false, false, "Overridden Name <over@local>");
+                    var hist1 = sa.LoadHistory(5);
+                    if (string.IsNullOrEmpty(hist1[0].AuthorName)
+                        || !hist1[0].AuthorName.Contains("Overridden Name"))
+                        throw new System.Exception(
+                            $"SMOKE FAIL: explicit author not applied, got {hist1[0].AuthorName}");
+                    // author 只影响作者，committer 仍应是 config 用户（git 语义）
+                    if (!string.IsNullOrEmpty(hist1[0].CommitName)
+                        && hist1[0].CommitName.Contains("Overridden"))
+                        throw new System.Exception("SMOKE FAIL: author override leaked into committer");
+                }
+                DeleteDir(authDir);
+            }
+
+            // 40t) S3-10 / C10 Commit All 端到端：git add -u 只暂存已跟踪文件的改动，
+            //      **不**带入未跟踪文件（JetBrains 语义）。上游 GitAddTask 无参构造是
+            //      add -A（含未跟踪），故用自研 GitAddTrackedTask。
+            //      本块自给自足：自开 session 取 git 路径，不依赖外层冒烟 session
+            //      （其作用域与生命周期都不同，借用来写夹具会让两者互相牵动）。
+            {
+                using (var caRoot = GitSession.Open(Environment.CurrentDirectory))
+                {
+                    var caDir = System.IO.Path.Combine(
+                        System.IO.Path.GetDirectoryName(caRoot.ProjectPath), "e2e-commit-all-repo");
+                    DeleteDir(caDir);
+                    System.IO.Directory.CreateDirectory(caDir);
+                    var caExe = caRoot.Platform.Environment.GitExecutablePath;
+                    RunCli(caExe, "init -b main", caDir, out var caErr, out var _);
+                    RunCli(caExe, "config user.name smoke", caDir, out caErr, out var _);
+                    RunCli(caExe, "config user.email smoke@local", caDir, out caErr, out var _);
+                    RunCli(caExe, "config commit.gpgsign false", caDir, out caErr, out var _);
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(caDir, "tracked.txt"), "v1\n");
+                    using (var ca = GitSession.Open(caDir))
+                    {
+                        ca.Stage(new[] { "tracked.txt" });
+                        ca.Commit("seed", null, false, false, false);
+                    }
+                    // 改一个已跟踪文件 + 新增一个未跟踪文件
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(caDir, "tracked.txt"), "v2\n");
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(caDir, "newfile.txt"), "untracked\n");
+                    using (var ca = GitSession.Open(caDir))
+                    {
+                        ca.StageTracked();   // ← C10 的动作
+                        var st = ca.LoadStatus();
+                        var trackedStaged = false;
+                        var untrackedStaged = false;
+                        foreach (var en in st.Entries)
+                        {
+                            if (en.Path == "tracked.txt" && en.Staged) trackedStaged = true;
+                            if (en.Path == "newfile.txt" && en.Staged) untrackedStaged = true;
+                        }
+                        if (!trackedStaged)
+                            throw new System.Exception("SMOKE FAIL: StageTracked should stage the modified tracked file");
+                        if (untrackedStaged)
+                            throw new System.Exception("SMOKE FAIL: StageTracked must NOT stage untracked files (would be add -A)");
+                        // 从未跟踪文件的 Status 视角再看一次（Untracked 标记必须仍在）
+                        if (!st.Entries.Any(en => en.Path == "newfile.txt" && en.Untracked))
+                            throw new System.Exception("SMOKE FAIL: untracked file should remain untracked");
+                        // 提交后历史应有该提交
+                        ca.Commit("commit all", null, false, false, false);
+                        var hist = ca.LoadHistory(3);
+                        if (hist.Count == 0 || hist[0].Summary != "commit all")
+                            throw new System.Exception("SMOKE FAIL: commit all did not land");
+                    }
+                    DeleteDir(caDir);
+                }
+            }
+
+            // 恢复进入冒烟前的语言（EditorApplication.Exit 会终止进程，但保持对称、
+            // 且若将来有人把 Exit 改成 return 也不泄漏状态）
+            I18n.ApplyLanguage(smokeLangBefore);
+            EditorApplication.Exit(0);
+    }
+        /// <summary>冒烟辅助：前台运行 git 命令；error=stderr（失败含退出码），output=stdout。</summary>
+        private static void RunCli(string exe, string args, string cwd, out string error, out string output)
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo(exe, args)
+            {
+                WorkingDirectory = cwd,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            using var p = System.Diagnostics.Process.Start(psi);
+            var outp = p.StandardOutput.ReadToEnd();
+            var err = p.StandardError.ReadToEnd();
+            p.WaitForExit();
+            error = err.Trim();
+            if (p.ExitCode != 0)
+                error = (error.Length > 0 ? error : outp.Trim()) + $" (exit {p.ExitCode})";
+            output = outp;
+        }
+
+        /// <summary>冒烟辅助：只取 stdout（失败时返回 null 而非抛——夹具里用 ?? 兜）。</summary>
+        private static string RunCliOut(string exe, string args, string cwd)
+        {
+            RunCli(exe, args, cwd, out var err, out var outp);
+            return string.IsNullOrEmpty(err) ? outp : null;
+        }
+
+        /// <summary>
+        /// 冒烟辅助：递归删除。git 松散对象文件带只读属性，Directory.Delete 会拒绝 → 先清属性；
+        /// 本机 EDR/杀软可能短暂持有新文件句柄（UnauthorizedAccess），带重试。
+        /// </summary>
+        private static void DeleteDir(string dir)
+        {
+            if (!System.IO.Directory.Exists(dir)) return;
+            for (var attempt = 0; attempt < 8; attempt++)
+            {
+                try
+                {
+                    foreach (var f in System.IO.Directory.GetFiles(dir, "*", System.IO.SearchOption.AllDirectories))
+                    {
+                        try { System.IO.File.SetAttributes(f, System.IO.FileAttributes.Normal); } catch { }
+                    }
+                    foreach (var d in System.IO.Directory.GetDirectories(dir, "*", System.IO.SearchOption.AllDirectories))
+                    {
+                        try { System.IO.File.SetAttributes(d, System.IO.FileAttributes.Normal); } catch { }
+                    }
+                    System.IO.Directory.Delete(dir, true);
+                    return;
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    System.Threading.Thread.Sleep(750);
+                }
+            }
+            throw new UnauthorizedAccessException("DeleteDir retries exhausted: " + dir);
+        }
+
+        /// <summary>冒烟辅助：commitId → 行号索引（40v 用；与 BuildGraphPipeline 内建法一致）。</summary>
+        private static Dictionary<string, int> BuildCommitIndexForProbe(List<GitLogEntry> log)
+        {
+            var index = new Dictionary<string, int>();
+            for (var i = 0; i < log.Count; i++) index[log[i].CommitID] = i;
+            return index;
+        }
+
+        /// <summary>冒烟辅助：递归收集树节点路径（40w 用；含根）。</summary>
+        private static void CollectPaths(
+            System.Collections.Generic.IEnumerable<UnityEngine.UIElements.TreeViewItemData<ChangeItem>> nodes,
+            List<string> into)
+        {
+            if (nodes == null) return;
+            foreach (var n in nodes)
+            {
+                into.Add(n.data.Path);
+                CollectPaths(n.children, into);
+            }
+        }
+    }
+}

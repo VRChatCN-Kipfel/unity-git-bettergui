@@ -64,15 +64,18 @@ namespace KF.GitUI
         /// 命中区当前条目数（仅供冒烟测试断言泄漏回归）。
         /// 该值应在每次重绘后与「本次绘制的箭头数」相等，不随重绘次数增长。
         /// </summary>
-        internal int ArrowHitCount => arrowHits.Count;
+        /// <summary>命中区当前条目数（public 供 Tests/GitSmokeTest 断言泄漏回归）。
+        /// 该值应在每次重绘后与「本次绘制的箭头数」相等，不随重绘次数增长。</summary>
+        public int ArrowHitCount => arrowHits.Count;
 
         /// <summary>
         /// 重建命中区（不依赖绘制上下文，可被冒烟测试直接调用）。
         /// 生产路径由 PaintGraph 在每次重绘开头调用；测试用它验证
         /// 「命中区随重绘重建、不累积」这一生命周期，而不必依赖渲染循环时序
         /// （batchmode 下 MarkDirtyRepaint 只入调度队列，不会同步执行 generateVisualContent）。
+        /// public 供 Tests/GitSmokeTest 调用。
         /// </summary>
-        internal void RebuildArrowHits()
+        public void RebuildArrowHits()
         {
             arrowHits.Clear();
             if (printer == null) return;
@@ -92,10 +95,10 @@ namespace KF.GitUI
         }
 
         /// <summary>
-        /// 触发一次命中区重建（仅供冒烟测试断言命中区生命周期）。
+        /// 触发一次命中区重建（public 供 Tests/GitSmokeTest 断言命中区生命周期）。
         /// 生产路径不调用此方法：生产由 PaintGraph 开头调 RebuildArrowHits()。
         /// </summary>
-        internal void RepaintForTest() => RebuildArrowHits();
+        public void RepaintForTest() => RebuildArrowHits();
 
         public GraphTable()
         {

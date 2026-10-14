@@ -1,0 +1,22 @@
+{
+  "name": "com.kf.gitui.Editor.Tests",
+  "rootNamespace": "KF.GitUI.Tests",
+  "references": [
+    "com.kf.gitui.editor",
+    "com.spoiledcat.git",
+    "Unity.Editor.Tasks",
+    "UnityEngine.UIElementsModule",
+    "UnityEditor.UIElementsModule"
+  ],
+  "includePlatforms": [
+    "Editor"
+  ],
+  "excludePlatforms": [],
+  "allowUnsafeCode": false,
+  "overrideReferences": false,
+  "precompiledReferences": [],
+  "autoReferenced": true,
+  "defineConstraints": [],
+  "versionDefines": [],
+  "noEngineReferences": false
+}

@@ -15,5 +15,8 @@
     "name": "VRChatCN-Kipfel",
     "url": "https://github.com/VRChatCN-Kipfel"
   },
-  "dependencies": {}
+  "dependencies": {},
+  "testables": [
+    "Editor"
+  ]
 }

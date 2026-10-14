@@ -419,8 +419,9 @@ namespace KF.GitUI
     /// <summary>
     /// 作者 → 稳定颜色（B2）。用名字哈希取色相，保证同一作者永远同色；
     /// 固定饱和度/明度以在深浅两种编辑器主题下都可读。
+    /// public 供 Tests/GitSmokeTest 断言同一作者同色。
     /// </summary>
-    internal static class BlameAuthorColor
+    public static class BlameAuthorColor
     {
         public static Color For(string author)
         {
