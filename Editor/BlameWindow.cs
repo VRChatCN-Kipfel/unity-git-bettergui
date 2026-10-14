@@ -27,6 +27,52 @@ namespace KF.GitUI
         private ListView list;
         private Label statusLabel;
         private Label errorLabel;
+        private GitSession session;
+
+        // ---- S3-11 / B3+B9：选项与 aspect 持久化 ----
+        private const string PrefBlameIgnoreWhitespace = "kf.gitui.blame.ignoreWhitespace";
+        private const string PrefBlameDetectMoves = "kf.gitui.blame.detectMoves";
+        private const string PrefBlameShowDate = "kf.gitui.blame.showDate";
+        private const string PrefBlameShowAuthor = "kf.gitui.blame.showAuthor";
+
+        private GitBlameOptions CurrentBlameOptions
+        {
+            get
+            {
+                var ws = EditorPrefs.GetBool(PrefBlameIgnoreWhitespace, false);
+                var mv = EditorPrefs.GetBool(PrefBlameDetectMoves, false);
+                if (ws && mv) return GitBlameOptions.IgnoreWhitespaceAndMoves;
+                if (ws) return GitBlameOptions.IgnoreWhitespace;
+                if (mv) return GitBlameOptions.DetectMoves;
+                return GitBlameOptions.Default;
+            }
+        }
+
+        /// <summary>选项变更后重取 blame（-w / -M 影响归属判定，必须重跑 git）。</summary>
+        private void Reload()
+        {
+            if (session == null || string.IsNullOrEmpty(pathText)) return;
+            Load(session, pathText);
+        }
+
+        /// <summary>
+        /// aspect 显隐（B3）：只切列可见性，不重取数据——Date/Author 是纯展示维度。
+        /// 关掉的列 display=None，让 content 吃掉空间（而非留空白）。
+        /// </summary>
+        private void ApplyAspects()
+        {
+            if (list == null) return;
+            var showDate = EditorPrefs.GetBool(PrefBlameShowDate, true);
+            var showAuthor = EditorPrefs.GetBool(PrefBlameShowAuthor, true);
+            // ListView 复用 element：逐行改样式（重建 itemsSource 会丢滚动位置）
+            foreach (var child in list.Children())
+            {
+                var author = child.Q<Label>("author");
+                if (author != null) author.style.display = showAuthor ? DisplayStyle.Flex : DisplayStyle.None;
+                var date = child.Q<Label>("date");
+                if (date != null) date.style.display = showDate ? DisplayStyle.Flex : DisplayStyle.None;
+            }
+        }
 
         public static void Open(GitSession session, string path)
         {
@@ -64,6 +110,59 @@ namespace KF.GitUI
             header.Add(statusLabel);
             rootCtrl.Add(header);
 
+            // 选项条（S3-11 / B3+B9）：aspect 显隐 + blame 选项。
+            // 均经 EditorPrefs 持久化（照开关总则），变更即重取 blame。
+            var options = new VisualElement();
+            options.style.flexDirection = FlexDirection.Row;
+            options.style.alignItems = Align.Center;
+            options.style.paddingLeft = 6;
+            options.style.paddingTop = 2;
+            options.style.paddingBottom = 2;
+            options.style.borderBottomWidth = 1;
+            options.style.borderBottomColor = new Color(0.25f, 0.25f, 0.25f, 1f);
+
+            var wsToggle = new Toggle(I18n.L(I18n.Keys.BlameIgnoreWhitespace))
+            { value = EditorPrefs.GetBool(PrefBlameIgnoreWhitespace, false) };
+            wsToggle.style.marginRight = 10;
+            wsToggle.RegisterValueChangedCallback(v =>
+            {
+                EditorPrefs.SetBool(PrefBlameIgnoreWhitespace, v.newValue);
+                Reload();
+            });
+            options.Add(wsToggle);
+
+            var mvToggle = new Toggle(I18n.L(I18n.Keys.BlameDetectMoves))
+            { value = EditorPrefs.GetBool(PrefBlameDetectMoves, false) };
+            mvToggle.style.marginRight = 10;
+            mvToggle.RegisterValueChangedCallback(v =>
+            {
+                EditorPrefs.SetBool(PrefBlameDetectMoves, v.newValue);
+                Reload();
+            });
+            options.Add(mvToggle);
+
+            var dateToggle = new Toggle(I18n.L(I18n.Keys.BlameShowDate))
+            { value = EditorPrefs.GetBool(PrefBlameShowDate, true) };
+            dateToggle.style.marginRight = 10;
+            dateToggle.RegisterValueChangedCallback(v =>
+            {
+                EditorPrefs.SetBool(PrefBlameShowDate, v.newValue);
+                ApplyAspects();
+            });
+            options.Add(dateToggle);
+
+            var authorToggle = new Toggle(I18n.L(I18n.Keys.BlameShowAuthor))
+            { value = EditorPrefs.GetBool(PrefBlameShowAuthor, true) };
+            authorToggle.style.marginRight = 10;
+            authorToggle.RegisterValueChangedCallback(v =>
+            {
+                EditorPrefs.SetBool(PrefBlameShowAuthor, v.newValue);
+                ApplyAspects();
+            });
+            options.Add(authorToggle);
+
+            rootCtrl.Add(options);
+
             // 错误条（默认隐藏）
             errorLabel = new Label { style = { display = DisplayStyle.None } };
             errorLabel.style.color = new Color(0.88f, 0.32f, 0.32f);
@@ -97,6 +196,7 @@ namespace KF.GitUI
 
             row.Add(new Label { name = "line" });
             row.Add(new Label { name = "commit" });
+            row.Add(new Label { name = "date" });
             row.Add(new Label { name = "author" });
             row.Add(new Label { name = "content" });
 
@@ -108,6 +208,10 @@ namespace KF.GitUI
             var commit = row.Q<Label>("commit");
             commit.style.width = 68;
             commit.style.unityFontStyleAndWeight = FontStyle.Normal;
+
+            // S3-11 / B3：Date 列（aspect 可隐）
+            var date = row.Q<Label>("date");
+            date.style.width = 88;
 
             var author = row.Q<Label>("author");
             author.style.width = 130;
@@ -139,6 +243,7 @@ namespace KF.GitUI
 
             element.Q<Label>("line").text = l.LineNumber.ToString();
             element.Q<Label>("commit").text = l.CommitShort;
+            element.Q<Label>("date").text = l.Date;
 
             var author = element.Q<Label>("author");
             author.text = l.Author;
@@ -164,6 +269,7 @@ namespace KF.GitUI
         {
             error = string.Empty;
             ShowError(string.Empty);
+            this.session = session; // 供 Reload 重取用（选项变更时）
 
             var me = this;
             var ctx = System.Threading.SynchronizationContext.Current;
@@ -171,7 +277,8 @@ namespace KF.GitUI
             {
                 try
                 {
-                    var result = session.Blame(path);
+                    // S3-11 / B9：按当前选项（-w / -M）跑 blame
+                    var result = session.Blame(path, CurrentBlameOptions);
                     ctx?.Post(_ =>
                     {
                         me.lines = result ?? new List<BlameLine>();
@@ -192,6 +299,7 @@ namespace KF.GitUI
             list.Rebuild();
             if (statusLabel != null)
                 statusLabel.text = lines.Count.ToString();
+            ApplyAspects(); // S3-11 / B3：新行也按当前 aspect 显隐
         }
 
         private void ShowError(string msg)

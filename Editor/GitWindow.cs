@@ -2290,6 +2290,54 @@ namespace KF.GitUI
                     if (blame[2].CommitShort != "00000000")
                         throw new System.Exception($"SMOKE FAIL: blame uncommitted marker={blame[2].CommitShort}");
 
+                    // 40x) S3-11 / B9 blame 选项 flag 映射 + B3 Date 解析。
+                    {
+                        // flag 串必须与 git 语义一一对应（拼错 = blame 静默失效）
+                        if (GitBlameTask.BuildOptions(GitBlameOptions.Default) != string.Empty)
+                            throw new System.Exception("SMOKE FAIL: default blame options must be empty");
+                        if (GitBlameTask.BuildOptions(GitBlameOptions.IgnoreWhitespace) != "-w ")
+                            throw new System.Exception("SMOKE FAIL: -w mapping");
+                        if (GitBlameTask.BuildOptions(GitBlameOptions.DetectMoves) != "-M ")
+                            throw new System.Exception("SMOKE FAIL: -M mapping");
+                        if (GitBlameTask.BuildOptions(GitBlameOptions.IgnoreWhitespaceAndMoves) != "-w -M ")
+                            throw new System.Exception("SMOKE FAIL: -w -M mapping");
+
+                        // 未提交行：porcelain 仍输出 author-time（当前时间），
+                        // 故 Date 是「今天」而非空串——这是 git 的真实行为，
+                        // BlameLine.Date 只负责格式化，不做"未提交则清空"的特殊处理。
+                        if (!System.Text.RegularExpressions.Regex.IsMatch(blame[0].Date, @"^\d{4}-\d{2}-\d{2}$"))
+                            throw new System.Exception($"SMOKE FAIL: blame Date format: '{blame[0].Date}'");
+                        // AuthorTimeUnix > 0 时才格式化；<=0 必须给空串（防 1970 冒充有效日期）
+                        var zeroTime = new BlameLine { AuthorTimeUnix = 0 };
+                        if (zeroTime.Date != string.Empty)
+                            throw new System.Exception("SMOKE FAIL: zero AuthorTimeUnix must yield empty Date");
+                        var negTime = new BlameLine { AuthorTimeUnix = -5 };
+                        if (negTime.Date != string.Empty)
+                            throw new System.Exception("SMOKE FAIL: negative AuthorTimeUnix must yield empty Date");
+
+                        // -w 端到端：先提交基线，再改「仅空白」→ Default 应显示未提交、
+                        // -w 应显示已归属基线提交（这正是 -w 的存在意义）
+                        System.IO.File.WriteAllText(System.IO.Path.Combine(blDir, "src.cs"),
+                            "line1 CH\nline2 EDITED\nline3 CH\n");
+                        RunCli(sbl.Platform.Environment.GitExecutablePath, "add -A", blDir, out var bErr, out var _);
+                        RunCli(sbl.Platform.Environment.GitExecutablePath, "commit -q -m base", blDir, out bErr, out var _);
+                        RunCli(sbl.Platform.Environment.GitExecutablePath, "config commit.gpgsign false", blDir, out bErr, out var _);
+                        // 仅加行尾空格
+                        System.IO.File.WriteAllText(System.IO.Path.Combine(blDir, "src.cs"),
+                            "line1 CH \nline2 EDITED \nline3 CH \n");
+                        var blDefault = sbl.Blame("src.cs", GitBlameOptions.Default);
+                        var blIgnoreWs = sbl.Blame("src.cs", GitBlameOptions.IgnoreWhitespace);
+                        // Default：行尾空白算改动 → 归属未提交（0000…）
+                        if (blDefault.Count == 0 || blDefault[0].CommitShort != "00000000")
+                            throw new System.Exception("SMOKE FAIL: default blame should attribute whitespace edit to uncommitted");
+                        // -w：空白差异被忽略 → 归属基线提交（非 0000…）
+                        if (blIgnoreWs.Count == 0 || blIgnoreWs[0].CommitShort == "00000000")
+                            throw new System.Exception("SMOKE FAIL: -w blame should ignore whitespace-only change");
+                        // 已提交行现在有 author-time → Date 应为 yyyy-MM-dd 形态
+                        if (!System.Text.RegularExpressions.Regex.IsMatch(blIgnoreWs[0].Date, @"^\d{4}-\d{2}-\d{2}$"))
+                            throw new System.Exception($"SMOKE FAIL: committed line Date format: '{blIgnoreWs[0].Date}'");
+                    }
+
                     // 38b) BlameWindow UITK 化（S0-2）后的关键不变量。
                     // 原 IMGUI 实现每帧为每行重建 4 个 GUILayout（千行文件 = 4000 控件/帧），
                     // 是 M5 矩阵 P0-b 硬伤；现在改用 ListView 行级虚拟化。

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 namespace KF.GitUI
@@ -17,6 +18,21 @@ namespace KF.GitUI
         public int LineNumber;
         /// <summary>行内容（去 \t 前缀）。</summary>
         public string Content;
+        /// <summary>作者时间（porcelain author-time 的 unix 秒；S3-11 / B3 Date 列用）。</summary>
+        public long AuthorTimeUnix;
+        /// <summary>格式化的作者时间（本地时区 yyyy-MM-dd；AuthorTimeUnix<=0 = 空串）。</summary>
+        public string Date
+        {
+            get
+            {
+                if (AuthorTimeUnix <= 0) return string.Empty;
+                try
+                {
+                    return DateTimeOffset.FromUnixTimeSeconds(AuthorTimeUnix).ToLocalTime().ToString("yyyy-MM-dd");
+                }
+                catch { return string.Empty; }
+            }
+        }
     }
 
     /// <summary>
@@ -34,6 +50,7 @@ namespace KF.GitUI
             string curSha = null;
             string curAuthor = null;
             string curSummary = null;
+            long curAuthorTime = 0;
             var curLineNo = 0;
 
             foreach (var rawLine in output.Split(new[] { '\r', '\n' }, System.StringSplitOptions.None))
@@ -52,6 +69,7 @@ namespace KF.GitUI
                             Summary = curSummary ?? string.Empty,
                             LineNumber = curLineNo++,
                             Content = rawLine.Substring(1),
+                            AuthorTimeUnix = curAuthorTime,
                         });
                     }
                     continue;
@@ -67,6 +85,7 @@ namespace KF.GitUI
                     curSha = key;
                     curAuthor = null;
                     curSummary = null;
+                    curAuthorTime = 0;
                     var parts = value.Split(' ');
                     // porcelain 组头：<sha> <orig-line> <final-line> <group-size>
                     // final-line（当前文件行号）为第 2 列；group-size 是第 4 列（可能省略）
@@ -78,7 +97,9 @@ namespace KF.GitUI
                     curAuthor = value;
                 else if (key == "summary")
                     curSummary = value;
-                // author-mail/author-time/filename/previous 等忽略
+                else if (key == "author-time")
+                    long.TryParse(value, out curAuthorTime);
+                // author-mail/filename/previous 等忽略
             }
             return result;
         }

@@ -947,7 +947,13 @@ namespace KF.GitUI
         /// <summary>blame 文件（git blame --porcelain；按行解析归属提交/作者/内容）。</summary>
         public List<BlameLine> Blame(string path)
         {
-            var task = new GitBlameTask(platform, path).Configure(platform.ProcessManager);
+            return Blame(path, GitBlameOptions.Default);
+        }
+
+        /// <summary>blame 文件（可指定 -w / -M 选项；S3-11 / 矩阵 B9）。</summary>
+        public List<BlameLine> Blame(string path, GitBlameOptions options)
+        {
+            var task = new GitBlameTask(platform, path, options).Configure(platform.ProcessManager);
             Prepare(task);
             var output = task.RunSynchronously();
             if (!task.Successful || output == null)
