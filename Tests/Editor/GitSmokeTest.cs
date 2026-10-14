@@ -1806,99 +1806,69 @@ namespace KF.GitUI.Tests
 
                 // 30) 3-way 冲突数据层（M3-SOLUTION §1.1/§3.4）：merge 冲突 → 三 stage + 整侧接受 + 解决
                 var m3Dir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-merge3-repo");
-                DeleteDir(m3Dir);
-                System.IO.Directory.CreateDirectory(m3Dir);
-                var gitExe4 = s.Platform.Environment.GitExecutablePath;
-                RunCli(gitExe4, "init -b main", m3Dir, out var mErr, out var _);
-                RunCli(gitExe4, "config user.name smoke", m3Dir, out mErr, out var _);
-                RunCli(gitExe4, "config user.email smoke@local", m3Dir, out mErr, out var _);
-                RunCli(gitExe4, "config commit.gpgsign false", m3Dir, out mErr, out var _);
-                RunCli(gitExe4, "config core.autocrlf false", m3Dir, out mErr, out var _);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(m3Dir, "c.txt"), "x\nshared\nz\n");
-                RunCli(gitExe4, "add c.txt", m3Dir, out mErr, out var _);
-                RunCli(gitExe4, "commit -m base", m3Dir, out mErr, out var _);
-                RunCli(gitExe4, "checkout -b side", m3Dir, out mErr, out var _);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(m3Dir, "c.txt"), "x\nSIDE\nz\n");
-                RunCli(gitExe4, "commit -am side-change", m3Dir, out mErr, out var _);
-                RunCli(gitExe4, "checkout main", m3Dir, out mErr, out var _);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(m3Dir, "c.txt"), "x\nMAIN\nz\n");
-                RunCli(gitExe4, "commit -am main-change", m3Dir, out mErr, out var _);
-                using (var sm = GitSession.Open(m3Dir))
+                using (var mf = MergeConflictFixture.Create(m3Dir, s.Platform.Environment.GitExecutablePath,
+                    ConflictKind.ModifyModify, "c.txt"))
                 {
-                    // merge 冲突（新语义：冲突不抛，状态由 status 判定——M3 3-way 入口）
-                    sm.Merge("side");
-                    var mst = sm.LoadStatus();
-                    if (mst.Entries == null || !mst.Entries.Any(e => e.Unmerged))
-                        throw new System.Exception("SMOKE FAIL: merge3 UU missing after merge");
-                    if (GitSession.AnalyzeRebaseState(mst, out var mRebase, out var mUu) || mUu < 1)
-                        throw new System.Exception("SMOKE FAIL: merge3 should NOT be rebase mode");
-                    if (sm.IsRebaseInProgressQuiet())
-                        throw new System.Exception("SMOKE FAIL: merge3 rebase flag false positive");
-                    // 三 stage 内容：base=shared ours=MAIN theirs=SIDE
-                    var blobs = sm.LoadConflictBlobs("c.txt", out var hasO, out var hasT);
-                    if (!hasO || !hasT || blobs.Ours == null || blobs.Theirs == null || blobs.Base == null)
-                        throw new System.Exception("SMOKE FAIL: merge3 blobs missing side");
-                    if (!blobs.Ours.Contains("MAIN") || !blobs.Theirs.Contains("SIDE") || !blobs.Base.Contains("shared"))
-                        throw new System.Exception("SMOKE FAIL: merge3 blob contents");
-                    // 整侧接受 ours → add 标记解决 → UU 清零
-                    sm.AcceptConflictSide("c.txt", GitCheckoutSide.Ours);
-                    var mst2 = sm.LoadStatus();
-                    if (mst2.Entries == null || mst2.Entries.Any(e => e.Unmerged))
-                        throw new System.Exception("SMOKE FAIL: merge3 accept ours should clear UU");
-                    var cContent = System.IO.File.ReadAllText(System.IO.Path.Combine(m3Dir, "c.txt"));
-                    if (!cContent.Contains("MAIN") || cContent.Contains("SIDE"))
-                        throw new System.Exception("SMOKE FAIL: merge3 accept ours content");
-                    // 冲突列表加载（下次冲突前清空现状——此处无 UU）
-                    if (sm.LoadConflictPaths().Count != 0)
-                        throw new System.Exception("SMOKE FAIL: merge3 conflict paths not empty after resolve");
+                    using (var sm = GitSession.Open(mf.Dir))
+                    {
+                        // merge 冲突（新语义：冲突不抛，状态由 status 判定——M3 3-way 入口）
+                        sm.Merge("side");
+                        var mst = sm.LoadStatus();
+                        if (mst.Entries == null || !mst.Entries.Any(e => e.Unmerged))
+                            throw new System.Exception("SMOKE FAIL: merge3 UU missing after merge");
+                        if (GitSession.AnalyzeRebaseState(mst, out var mRebase, out var mUu) || mUu < 1)
+                            throw new System.Exception("SMOKE FAIL: merge3 should NOT be rebase mode");
+                        if (sm.IsRebaseInProgressQuiet())
+                            throw new System.Exception("SMOKE FAIL: merge3 rebase flag false positive");
+                        // 三 stage 内容：base=shared ours=MAIN theirs=SIDE
+                        var blobs = sm.LoadConflictBlobs("c.txt", out var hasO, out var hasT);
+                        if (!hasO || !hasT || blobs.Ours == null || blobs.Theirs == null || blobs.Base == null)
+                            throw new System.Exception("SMOKE FAIL: merge3 blobs missing side");
+                        if (!blobs.Ours.Contains("MAIN") || !blobs.Theirs.Contains("SIDE") || !blobs.Base.Contains("shared"))
+                            throw new System.Exception("SMOKE FAIL: merge3 blob contents");
+                        // 整侧接受 ours → add 标记解决 → UU 清零
+                        sm.AcceptConflictSide("c.txt", GitCheckoutSide.Ours);
+                        var mst2 = sm.LoadStatus();
+                        if (mst2.Entries == null || mst2.Entries.Any(e => e.Unmerged))
+                            throw new System.Exception("SMOKE FAIL: merge3 accept ours should clear UU");
+                        var cContent = System.IO.File.ReadAllText(System.IO.Path.Combine(mf.Dir, "c.txt"));
+                        if (!cContent.Contains("MAIN") || cContent.Contains("SIDE"))
+                            throw new System.Exception("SMOKE FAIL: merge3 accept ours content");
+                        // 冲突列表加载（下次冲突前清空现状——此处无 UU）
+                        if (sm.LoadConflictPaths().Count != 0)
+                            throw new System.Exception("SMOKE FAIL: merge3 conflict paths not empty after resolve");
+                    }
                 }
-                DeleteDir(m3Dir);
 
                 // 30b) S1-4 删除侧冲突：一侧改内容、另一侧删文件 → merge 冲突，
                 //      此时被删侧的 stage 不存在（has*=false）。UI 据此呈现「对侧已删除」
                 //      并用正确动作收尾；此前 Merge3Window 用 out _ 把这两个标志丢掉了。
                 {
                     var delDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-conflict-delete-repo");
-                    DeleteDir(delDir);
-                    System.IO.Directory.CreateDirectory(delDir);
-                    var gd = s.Platform.Environment.GitExecutablePath;
-                    RunCli(gd, "init -b main", delDir, out var dErr, out var _);
-                    RunCli(gd, "config user.name smoke", delDir, out dErr, out var _);
-                    RunCli(gd, "config user.email smoke@local", delDir, out dErr, out var _);
-                    RunCli(gd, "config commit.gpgsign false", delDir, out dErr, out var _);
-                    RunCli(gd, "config core.autocrlf false", delDir, out dErr, out var _);
-                    System.IO.File.WriteAllText(System.IO.Path.Combine(delDir, "d.txt"), "base\n");
-                    RunCli(gd, "add d.txt", delDir, out dErr, out var _);
-                    RunCli(gd, "commit -m base", delDir, out dErr, out var _);
-                    // side 分支：删掉该文件
-                    RunCli(gd, "checkout -q -b side", delDir, out dErr, out var _);
-                    RunCli(gd, "rm -q d.txt", delDir, out dErr, out var _);
-                    RunCli(gd, "commit -q -m delete", delDir, out dErr, out var _);
-                    // main：改内容（制造 modify/delete 冲突）
-                    RunCli(gd, "checkout -q main", delDir, out dErr, out var _);
-                    System.IO.File.WriteAllText(System.IO.Path.Combine(delDir, "d.txt"), "main edit\n");
-                    RunCli(gd, "commit -q -am mainedit", delDir, out dErr, out var _);
-                    RunCli(gd, "merge side", delDir, out dErr, out var _); // 预期冲突
-                    using (var sd = GitSession.Open(delDir))
+                    using (var df = MergeConflictFixture.Create(delDir, s.Platform.Environment.GitExecutablePath,
+                        ConflictKind.ModifyDelete, "d.txt"))
                     {
-                        var paths = sd.LoadConflictPaths();
-                        if (paths.Count != 1 || paths[0] != "d.txt")
-                            throw new System.Exception($"SMOKE FAIL: modify/delete conflict paths=[{string.Join(",", paths)}]");
-                        // side 已删除 → theirs stage 不存在；main 有改动 → ours stage 存在
-                        var b = sd.LoadConflictBlobs("d.txt", out var hO, out var hT);
-                        if (hO && hT)
-                            throw new System.Exception("SMOKE FAIL: modify/delete should not have both stages");
-                        if (!hO)
-                            throw new System.Exception("SMOKE FAIL: modify/delete ours stage should exist (main edited it)");
-                        if (b.Ours == null || !b.Ours.Contains("main edit"))
-                            throw new System.Exception("SMOKE FAIL: modify/delete ours content unexpected");
-                        // 用保留侧（ours）解决：git add 后 UU 清零
-                        sd.AcceptConflictSide("d.txt", GitCheckoutSide.Ours);
-                        var st = sd.LoadStatus();
-                        if (st.Entries != null && st.Entries.Any(e => e.Unmerged))
-                            throw new System.Exception("SMOKE FAIL: modify/delete accept-ours should clear UU");
+                        df.MergeSideExpectConflict(); // 预期冲突
+                        using (var sd = GitSession.Open(df.Dir))
+                        {
+                            var paths = sd.LoadConflictPaths();
+                            if (paths.Count != 1 || paths[0] != "d.txt")
+                                throw new System.Exception($"SMOKE FAIL: modify/delete conflict paths=[{string.Join(",", paths)}]");
+                            // side 已删除 → theirs stage 不存在；main 有改动 → ours stage 存在
+                            var b = sd.LoadConflictBlobs("d.txt", out var hO, out var hT);
+                            if (hO && hT)
+                                throw new System.Exception("SMOKE FAIL: modify/delete should not have both stages");
+                            if (!hO)
+                                throw new System.Exception("SMOKE FAIL: modify/delete ours stage should exist (main edited it)");
+                            if (b.Ours == null || !b.Ours.Contains("main edit"))
+                                throw new System.Exception("SMOKE FAIL: modify/delete ours content unexpected");
+                            // 用保留侧（ours）解决：git add 后 UU 清零
+                            sd.AcceptConflictSide("d.txt", GitCheckoutSide.Ours);
+                            var st = sd.LoadStatus();
+                            if (st.Entries != null && st.Entries.Any(e => e.Unmerged))
+                                throw new System.Exception("SMOKE FAIL: modify/delete accept-ours should clear UU");
+                        }
                     }
-                    DeleteDir(delDir);
                 }
 
                 // 30c) S1-3 Base 栏文本决策（Merge3Window.BuildBaseText，static）。

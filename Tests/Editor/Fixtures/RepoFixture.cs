@@ -24,27 +24,5 @@ namespace KF.GitUI.Tests
             f.Run("config commit.gpgsign false");
             return f;
         }
-
-        /// <summary>写文件（public：调用方在 seed 提交后继续造工作区改动）。</summary>
-        public void WriteFile(string relPath, string content) => Write(relPath, content);
-
-        /// <summary>写文件并提交（一步到位）。</summary>
-        public bool WriteAndCommit(string relPath, string content, string message)
-        {
-            Write(relPath, content);
-            return CommitAll(message);
-        }
-
-        /// <summary>切分支（git checkout -b）。</summary>
-        public bool NewBranch(string name)
-        {
-            return Run("checkout -q -b " + name);
-        }
-
-        /// <summary>切到既有分支。</summary>
-        public bool Checkout(string name)
-        {
-            return Run("checkout -q " + name);
-        }
     }
 }

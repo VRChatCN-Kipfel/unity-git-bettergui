@@ -43,6 +43,19 @@ namespace KF.GitUI.Tests
             return string.IsNullOrEmpty(err);
         }
 
+        /// <summary>
+        /// 跑一条 git 命令，失败即抛（建仓阶段用）。
+        /// 为何需要：git config 在非仓目录也返回空 stderr（"成功"），
+        /// 若建仓漏了 init，错误会一路静默到 GitSession.Open 才暴露，
+        /// 且报的是"不是 git 仓"这种离现场很远的消息。
+        /// </summary>
+        protected void Require(string args)
+        {
+            if (!Run(args))
+                throw new System.InvalidOperationException(
+                    "fixture git command failed: git " + args + "\n  cwd=" + Dir + "\n  stderr=" + LastError);
+        }
+
         /// <summary>最近一次 git 调用的 stderr（失败诊断用）。</summary>
         public string LastError { get; private set; } = string.Empty;
 
@@ -61,6 +74,28 @@ namespace KF.GitUI.Tests
             Run("add -A");
             return Run("commit -q -m " + Quote(message));
         }
+
+        /// <summary>写文件并提交（public：所有夹具建仓都要用）。</summary>
+        public bool WriteAndCommit(string relPath, string content, string message)
+        {
+            Write(relPath, content);
+            return CommitAll(message);
+        }
+
+        /// <summary>新建并切到分支（git checkout -b）。</summary>
+        public bool NewBranch(string name)
+        {
+            return Run("checkout -q -b " + name);
+        }
+
+        /// <summary>切到既有分支。</summary>
+        public bool Checkout(string name)
+        {
+            return Run("checkout -q " + name);
+        }
+
+        /// <summary>写文件（public：调用方在 seed 提交后继续造工作区改动）。</summary>
+        public void WriteFile(string relPath, string content) => Write(relPath, content);
 
         protected static string Quote(string s) => "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
 
