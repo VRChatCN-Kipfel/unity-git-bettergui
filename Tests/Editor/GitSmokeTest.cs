@@ -1986,59 +1986,51 @@ namespace KF.GitUI.Tests
                 if (sshR.Function != GitRemoteFunction.Push || !sshR.Url.Contains("git@"))
                     throw new System.Exception("SMOKE FAIL: remote ssh push-only");
 
-                // 42) 多 hunk 文件真实 e2e（复测1 根因：big.txt 两处改动 → git diff HEAD → 切片 → apply --cached / -R）
                 var hkDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-hunkfile-repo");
-                DeleteDir(hkDir);
-                System.IO.Directory.CreateDirectory(hkDir);
-                var gitExeH = s.Platform.Environment.GitExecutablePath;
-                RunCli(gitExeH, "init -b main", hkDir, out var hkErr, out var _);
-                RunCli(gitExeH, "config user.name smoke", hkDir, out hkErr, out var _);
-                RunCli(gitExeH, "config user.email smoke@local", hkDir, out hkErr, out var _);
-                RunCli(gitExeH, "config commit.gpgsign false", hkDir, out hkErr, out var _);
-                RunCli(gitExeH, "config core.autocrlf false", hkDir, out hkErr, out var _);
-                var hkLines = new System.Collections.Generic.List<string>();
-                for (var i = 1; i <= 30; i++) hkLines.Add("big line " + i);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(hkDir, "big.txt"),
-                    string.Join("\n", hkLines) + "\n");
-                RunCli(gitExeH, "add big.txt", hkDir, out hkErr, out var _);
-                RunCli(gitExeH, "commit -m base", hkDir, out hkErr, out var _);
-                hkLines[4] = "big line 5 EDIT";
-                hkLines[19] = "big line 20 EDIT";
-                System.IO.File.WriteAllText(System.IO.Path.Combine(hkDir, "big.txt"),
-                    string.Join("\n", hkLines) + "\n");
-                using (var shk = GitSession.Open(hkDir))
+                using (var hf = RepoFixture.Create(hkDir, s.Platform.Environment.GitExecutablePath))
                 {
-                    // 与 DiffViewer 双击一致：git diff HEAD -- path（U3）
-                    var headTask = GitDiffTask.Raw(shk.Platform, "HEAD -- " + GitDiffTask.JoinPaths(new[] { "big.txt" }))
-                        .Configure(shk.Platform.ProcessManager);
-                    var hkDiffH = headTask.RunSynchronously();
-                    if (string.IsNullOrEmpty(hkDiffH) || !hkDiffH.Contains("-big line 5") || !hkDiffH.Contains("-big line 20"))
-                        throw new System.Exception("SMOKE FAIL: hunkfile diff capture:\n" + hkDiffH);
-                    if (!GitPatchBuilder.HunkHasContext(hkDiffH, 0, 0))
-                        throw new System.Exception("SMOKE FAIL: hunkfile expected context");
-                    var hkPatchH = GitPatchBuilder.WriteHunkPatch(hkDiffH, 0, 0, hkDir);
-                    if (hkPatchH == null)
-                        throw new System.Exception("SMOKE FAIL: hunkfile patch slice null");
-                    var hkStH = shk.LoadStatus();
-                    if (hkStH.Entries == null || hkStH.Entries.Count != 1 || hkStH.Entries[0].Staged)
-                        throw new System.Exception("SMOKE FAIL: hunkfile baseline unstaged");
-                    shk.ApplyHunk(hkDiffH, 0, 0, GitApplyMode.Stage);
-                    var hkSt2H = shk.LoadStatus();
-                    if (hkSt2H.Entries.Count != 1 || !hkSt2H.Entries[0].Staged)
-                        throw new System.Exception($"SMOKE FAIL: hunkfile stage: patch={System.IO.File.ReadAllText(hkPatchH)}");
+                    hf.Require("config core.autocrlf false");
+                    var hkLines = new System.Collections.Generic.List<string>();
+                    for (var i = 1; i <= 30; i++) hkLines.Add("big line " + i);
+                    hf.WriteAndCommit("big.txt", string.Join("\n", hkLines) + "\n", "base");
+                    hkLines[4] = "big line 5 EDIT";
+                    hkLines[19] = "big line 20 EDIT";
+                    hf.WriteFile("big.txt", string.Join("\n", hkLines) + "\n");
+                    using (var shk = GitSession.Open(hf.Dir))
+                    {
+                        // 与 DiffViewer 双击一致：git diff HEAD -- path（U3）
+                        var headTask = GitDiffTask.Raw(shk.Platform, "HEAD -- " + GitDiffTask.JoinPaths(new[] { "big.txt" }))
+                            .Configure(shk.Platform.ProcessManager);
+                        var hkDiffH = headTask.RunSynchronously();
+                        if (string.IsNullOrEmpty(hkDiffH) || !hkDiffH.Contains("-big line 5") || !hkDiffH.Contains("-big line 20"))
+                            throw new System.Exception("SMOKE FAIL: hunkfile diff capture:\n" + hkDiffH);
+                        if (!GitPatchBuilder.HunkHasContext(hkDiffH, 0, 0))
+                            throw new System.Exception("SMOKE FAIL: hunkfile expected context");
+                        var hkPatchH = GitPatchBuilder.WriteHunkPatch(hkDiffH, 0, 0, hf.Dir);
+                        if (hkPatchH == null)
+                            throw new System.Exception("SMOKE FAIL: hunkfile patch slice null");
+                        var hkStH = shk.LoadStatus();
+                        if (hkStH.Entries == null || hkStH.Entries.Count != 1 || hkStH.Entries[0].Staged)
+                            throw new System.Exception("SMOKE FAIL: hunkfile baseline unstaged");
+                        shk.ApplyHunk(hkDiffH, 0, 0, GitApplyMode.Stage);
+                        var hkSt2H = shk.LoadStatus();
+                        if (hkSt2H.Entries.Count != 1 || !hkSt2H.Entries[0].Staged)
+                            throw new System.Exception($"SMOKE FAIL: hunkfile stage: patch={System.IO.File.ReadAllText(hkPatchH)}");
 
-                    // 42b) S1-1 端到端：已暂存后经 GitSession.UnstageHunk 反向 apply，
-                    //     验证真正回到「未暂存」态。此前该 API 已实现但 UI 无入口
-                    //     （M5 矩阵 U1）——本项证明接线后数据通路真实可用。
-                    shk.UnstageHunk("big.txt", 0);
-                    var hkSt3H = shk.LoadStatus();
-                    if (hkSt3H.Entries.Count != 1 || hkSt3H.Entries[0].Staged)
-                        throw new System.Exception("SMOKE FAIL: S1-1 UnstageHunk did not return file to unstaged state");
-                    // 且工作区内容不吃钩（Unstage 只动索引，不动工作区）
-                    if (!System.IO.File.ReadAllText(System.IO.Path.Combine(hkDir, "big.txt")).Contains("big line 5 EDIT"))
-                        throw new System.Exception("SMOKE FAIL: S1-1 UnstageHunk must not touch worktree content");
+                        // 42b) S1-1 端到端：已暂存后经 GitSession.UnstageHunk 反向 apply，
+                        //     验证真正回到「未暂存」态。此前该 API 已实现但 UI 无入口
+                        //     （M5 矩阵 U1）——本项证明接线后数据通路真实可用。
+                        shk.UnstageHunk("big.txt", 0);
+                        var hkSt3H = shk.LoadStatus();
+                        if (hkSt3H.Entries.Count != 1 || hkSt3H.Entries[0].Staged)
+                            throw new System.Exception("SMOKE FAIL: S1-1 UnstageHunk did not return file to unstaged state");
+                        // 且工作区内容不吃钩（Unstage 只动索引，不动工作区）
+                        if (!System.IO.File.ReadAllText(System.IO.Path.Combine(hf.Dir, "big.txt")).Contains("big line 5 EDIT"))
+                            throw new System.Exception("SMOKE FAIL: S1-1 UnstageHunk must not touch worktree content");
+                    }
                 }
-                DeleteDir(hkDir);
+                // 仓由 RepoFixture 的 Dispose 清理
+
 
                 // 32) P1 remote 管理（api 四任务：add/set-url/list/remove）+ 空白右键入口
                 var rmDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-remote-repo");
@@ -2576,43 +2568,43 @@ namespace KF.GitUI.Tests
                 // 40e) S2-10 Author 覆盖端到端：带 author 提交后，git log 的作者应等于所填值，
                 //      且不传 author 时回落到 git config（JetBrains GitCommitOptions.kt:91 语义）。
                 var authDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-author-repo");
-                DeleteDir(authDir);
-                System.IO.Directory.CreateDirectory(authDir);
-                var ga = s.Platform.Environment.GitExecutablePath;
-                RunCli(ga, "init -b main", authDir, out var auErr, out var _);
-                RunCli(ga, "config user.name cfg-name", authDir, out auErr, out var _);
-                RunCli(ga, "config user.email cfg@local", authDir, out auErr, out var _);
-                RunCli(ga, "config commit.gpgsign false", authDir, out auErr, out var _);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(authDir, "a.txt"), "a\n");
-                using (var sa = GitSession.Open(authDir))
+                using (var af = RepoFixture.Create(authDir, s.Platform.Environment.GitExecutablePath))
                 {
-                    sa.Stage(new[] { "a.txt" });
-                    // 不传 author → 回落 config
-                    sa.Commit("baseline", null, false, false, false);
-                    var cfgUser = sa.GetConfigUser();
-                    if (cfgUser == null || !cfgUser.Contains("cfg-name") || !cfgUser.Contains("cfg@local"))
-                        throw new System.Exception($"SMOKE FAIL: GetConfigUser unexpected: {cfgUser}");
-                    var hist0 = sa.LoadHistory(5);
-                    if (hist0.Count == 0 || string.IsNullOrEmpty(hist0[0].AuthorName)
-                        || !hist0[0].AuthorName.Contains("cfg-name"))
-                        throw new System.Exception(
-                            $"SMOKE FAIL: commit without author should fall back to git config, got {hist0[0].AuthorName}");
+                    // 自定义 config 身份（验证"回落 config"必须能读到它）
+                    af.Require("config user.name cfg-name");
+                    af.Require("config user.email cfg@local");
+                    af.WriteFile("a.txt", "a\n");
+                    using (var sa = GitSession.Open(af.Dir))
+                    {
+                        sa.Stage(new[] { "a.txt" });
+                        // 不传 author → 回落 config
+                        sa.Commit("baseline", null, false, false, false);
+                        var cfgUser = sa.GetConfigUser();
+                        if (cfgUser == null || !cfgUser.Contains("cfg-name") || !cfgUser.Contains("cfg@local"))
+                            throw new System.Exception($"SMOKE FAIL: GetConfigUser unexpected: {cfgUser}");
+                        var hist0 = sa.LoadHistory(5);
+                        if (hist0.Count == 0 || string.IsNullOrEmpty(hist0[0].AuthorName)
+                            || !hist0[0].AuthorName.Contains("cfg-name"))
+                            throw new System.Exception(
+                                $"SMOKE FAIL: commit without author should fall back to git config, got {hist0[0].AuthorName}");
 
-                    // 显式 author → 覆盖
-                    System.IO.File.WriteAllText(System.IO.Path.Combine(authDir, "a.txt"), "b\n");
-                    sa.Stage(new[] { "a.txt" });
-                    sa.Commit("with author", null, false, false, false, "Overridden Name <over@local>");
-                    var hist1 = sa.LoadHistory(5);
-                    if (string.IsNullOrEmpty(hist1[0].AuthorName)
-                        || !hist1[0].AuthorName.Contains("Overridden Name"))
-                        throw new System.Exception(
-                            $"SMOKE FAIL: explicit author not applied, got {hist1[0].AuthorName}");
-                    // author 只影响作者，committer 仍应是 config 用户（git 语义）
-                    if (!string.IsNullOrEmpty(hist1[0].CommitName)
-                        && hist1[0].CommitName.Contains("Overridden"))
-                        throw new System.Exception("SMOKE FAIL: author override leaked into committer");
+                        // 显式 author → 覆盖
+                        af.WriteFile("a.txt", "b\n");
+                        sa.Stage(new[] { "a.txt" });
+                        sa.Commit("with author", null, false, false, false, "Overridden Name <over@local>");
+                        var hist1 = sa.LoadHistory(5);
+                        if (string.IsNullOrEmpty(hist1[0].AuthorName)
+                            || !hist1[0].AuthorName.Contains("Overridden Name"))
+                            throw new System.Exception(
+                                $"SMOKE FAIL: explicit author not applied, got {hist1[0].AuthorName}");
+                        // author 只影响作者，committer 仍应是 config 用户（git 语义）
+                        if (!string.IsNullOrEmpty(hist1[0].CommitName)
+                            && hist1[0].CommitName.Contains("Overridden"))
+                            throw new System.Exception("SMOKE FAIL: author override leaked into committer");
+                    }
                 }
-                DeleteDir(authDir);
+                // 仓由 RepoFixture 的 Dispose 清理
+
             }
 
             // 40t) S3-10 / C10 Commit All 端到端：git add -u 只暂存已跟踪文件的改动，
