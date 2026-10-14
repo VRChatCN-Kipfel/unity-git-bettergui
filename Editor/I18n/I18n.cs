@@ -161,6 +161,8 @@ namespace KF.GitUI
                 [Keys.BlameDetectMoves] = "Detect Moves (-M)",
                 [Keys.BlameShowDate] = "Show Date",
                 [Keys.BlameShowAuthor] = "Show Author",
+                [Keys.BlameInlineDiff] = "── diff vs parent (word-level) ──\n{0}",
+                [Keys.BlameInlineDiffUnavailable] = "── diff vs parent unavailable (file absent in that commit) ──",
                 [Keys.DetailHash] = "Hash",
                 [Keys.DetailAuthor] = "Author",
                 [Keys.DetailCommitter] = "Committer",

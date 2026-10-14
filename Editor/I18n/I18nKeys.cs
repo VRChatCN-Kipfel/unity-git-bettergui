@@ -142,6 +142,8 @@ namespace KF.GitUI
         public const string BlameDetectMoves = "blame.detectMoves";
         public const string BlameShowDate = "blame.showDate";
         public const string BlameShowAuthor = "blame.showAuthor";
+        public const string BlameInlineDiff = "blame.inlineDiff";
+        public const string BlameInlineDiffUnavailable = "blame.inlineDiffUnavailable";
         public const string ChangesFromParentsShow = "changes.showFromParents";
         public const string ChangesFromParentsHidden = "changes.fromParentsHidden";
         public const string ChangesFromParentsLimit = "changes.fromParentsLimit";

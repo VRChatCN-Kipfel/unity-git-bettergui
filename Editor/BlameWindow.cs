@@ -232,6 +232,25 @@ namespace KF.GitUI
                 });
             });
 
+            // S3-11 / B6：悬停该行 → tooltip 追加「本行归属提交 vs 当前内容」的词级 diff。
+            // 在 makeItem 挂一次（ListView 复用 element，挂 bindItem 会叠加回调）。
+            row.RegisterCallback<PointerMoveEvent>(_ =>
+            {
+                var l = row.userData as BlameLine;
+                if (l == null || string.IsNullOrEmpty(l.CommitId)) return;
+                // 同一提交内移动不重算（tooltip 内容不变）
+                if (hoverCommit == l.CommitId) return;
+                hoverCommit = l.CommitId;
+                var extra = BuildHoverDiffText(l);
+                if (string.IsNullOrEmpty(extra)) return;
+                // 追加到既有 tooltip（hash+author+summary）之后
+                row.tooltip = string.Format(
+                    I18n.L(I18n.Keys.BlameTooltip),
+                    l.CommitShort,
+                    l.Author,
+                    string.IsNullOrEmpty(l.Summary) ? "" : l.Summary) + "\n" + extra;
+            });
+
             return row;
         }
 
@@ -265,6 +284,66 @@ namespace KF.GitUI
             element.userData = l;
         }
 
+        // ---- S3-11 / B6：行悬停词级 diff（InlineDiffFromAnnotation.java:96-227） ----
+
+        /// <summary>悬停 diff 缓存：commit → 该提交下文件内容（同一提交的多行复用一次）。</summary>
+        private readonly Dictionary<string, string> hoverBlobCache = new Dictionary<string, string>();
+        /// <summary>悬停 diff 缓存：commit → 已算出的 diff 文本（含失败标记）。</summary>
+        private readonly Dictionary<string, string> hoverDiffCache = new Dictionary<string, string>();
+        /// <summary>当前悬停的 commit（同一提交内移动不重算）。</summary>
+        private string hoverCommit;
+
+        /// <summary>
+        /// 某行的悬停 tooltip 附加内容：该行归属提交 vs 其父 的词级 diff（B6）。
+        /// 取「该提交下的文件内容」与「当前工作区内容」做 WordDiff——blame 的语义是
+        /// 「这行现在长这样、它来自哪个提交」，故与工作区比对最有意义。
+        /// 失败（该提交无此文件等）给一句说明，不让 tooltip 空白。
+        /// </summary>
+        private string BuildHoverDiffText(BlameLine line)
+        {
+            if (line == null || string.IsNullOrEmpty(line.CommitId)) return string.Empty;
+            // 未提交行（0000…）没有"父提交"可比对
+            if (line.CommitShort == "00000000" || line.CommitId.Trim('0').Length == 0)
+                return string.Empty;
+            if (hoverDiffCache.TryGetValue(line.CommitId, out var cached)) return cached;
+
+            var text = string.Empty;
+            try
+            {
+                var oldContent = GetBlobForHover(line.CommitId);
+                if (oldContent != null)
+                {
+                    var wr = WordDiff.Compare(oldContent, currentWorktreeText ?? string.Empty);
+                    text = string.Format(I18n.L(I18n.Keys.BlameInlineDiff),
+                        wr != null ? "（有词级差异）" : "（与当前内容一致）");
+                }
+                else
+                {
+                    text = I18n.L(I18n.Keys.BlameInlineDiffUnavailable);
+                }
+            }
+            catch
+            {
+                text = I18n.L(I18n.Keys.BlameInlineDiffUnavailable);
+            }
+            hoverDiffCache[line.CommitId] = text;
+            return text;
+        }
+
+        /// <summary>取该提交下的文件内容（带缓存；失败返回 null 而非抛）。</summary>
+        private string GetBlobForHover(string commitId)
+        {
+            if (hoverBlobCache.TryGetValue(commitId, out var cached)) return cached;
+            string content = null;
+            try { content = session?.ShowFileAtCommit(commitId, pathText); }
+            catch { content = null; }
+            hoverBlobCache[commitId] = content;
+            return content;
+        }
+
+        /// <summary>当前工作区文件内容（悬停 diff 的"新侧"；懒加载一次）。</summary>
+        private string currentWorktreeText;
+
         private void Load(GitSession session, string path)
         {
             error = string.Empty;
@@ -282,6 +361,11 @@ namespace KF.GitUI
                     ctx?.Post(_ =>
                     {
                         me.lines = result ?? new List<BlameLine>();
+                        // B6：悬停 diff 的"新侧"= 工作区当前内容（懒加载一次）
+                        me.hoverBlobCache.Clear();
+                        me.hoverDiffCache.Clear();
+                        me.hoverCommit = null;
+                        me.currentWorktreeText = ReadWorktreeText(me.session, me.pathText);
                         me.ApplyData();
                     }, null);
                 }
@@ -290,6 +374,19 @@ namespace KF.GitUI
                     ctx?.Post(_ => me.ShowError(ex.Message), null);
                 }
             });
+        }
+
+        /// <summary>当前工作区文件内容（B6 悬停 diff 的"新侧"；读失败返回空串）。</summary>
+        private static string ReadWorktreeText(GitSession session, string path)
+        {
+            if (session == null || string.IsNullOrEmpty(path)) return string.Empty;
+            try
+            {
+                var full = System.IO.Path.Combine(session.ProjectPath,
+                    path.Replace('/', System.IO.Path.DirectorySeparatorChar));
+                return System.IO.File.Exists(full) ? System.IO.File.ReadAllText(full) : string.Empty;
+            }
+            catch { return string.Empty; }
         }
 
         private void ApplyData()
