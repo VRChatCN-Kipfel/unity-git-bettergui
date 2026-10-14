@@ -2072,48 +2072,33 @@ namespace KF.GitUI.Tests
                 }
                 DeleteDir(rmDir);
 
-                // 33) P1 标签推送/远程标签（本地裸远端 e2e：PushTag → RemoteTagExists → DeleteRemoteTag）
                 var tgDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-tagpush-repo");
-                var tgBare = tgDir + ".git";
-                DeleteDir(tgDir);
-                DeleteDir(tgBare);
-                System.IO.Directory.CreateDirectory(tgDir);
-                var gitExe7 = s.Platform.Environment.GitExecutablePath;
-                RunCli(gitExe7, "init -b main", tgDir, out var tErr, out var _);
-                RunCli(gitExe7, "config user.name smoke", tgDir, out tErr, out var _);
-                RunCli(gitExe7, "config user.email smoke@local", tgDir, out tErr, out var _);
-                RunCli(gitExe7, "config commit.gpgsign false", tgDir, out tErr, out var _);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(tgDir, "t.txt"), "tag me\n");
-                RunCli(gitExe7, "add t.txt", tgDir, out tErr, out var _);
-                RunCli(gitExe7, "commit -m base", tgDir, out tErr, out var _);
-                System.IO.Directory.CreateDirectory(tgBare); // cwd 须存在
-                RunCli(gitExe7, "init --bare", tgBare, out tErr, out var _);
-                if (!string.IsNullOrEmpty(tErr))
-                    throw new System.Exception("SMOKE FAIL: tagpush bare init: " + tErr);
-                using (var stg = GitSession.Open(tgDir))
+                using (var rf = RemoteFixture.Create(tgDir, s.Platform.Environment.GitExecutablePath, "main"))
                 {
-                    stg.RemoteAdd("origin", tgBare);
-                    stg.Push("origin", "main", true);
-                    var tgHead = stg.LoadHistory(1);
-                    if (tgHead.Count != 1)
-                        throw new System.Exception("SMOKE FAIL: tagpush head");
-                    stg.CreateTag("v1", tgHead[0].CommitID, "release v1");
-                    stg.PushTag("origin", "v1");
-                    if (!stg.RemoteTagExists("origin", "v1"))
-                        throw new System.Exception("SMOKE FAIL: tag push not on remote");
-                    stg.DeleteRemoteTag("origin", "v1");
-                    if (stg.RemoteTagExists("origin", "v1"))
-                        throw new System.Exception("SMOKE FAIL: tag delete still on remote");
-                    // 标签菜单项（fake tag + 远程存在 → Push/DeleteRemote 出现）
-                    var tgRef = new GitSession.GitRefInfo { Type = GitSession.RefType.Tag, DisplayName = "v1", CommitId = "x" };
-                    var tgTexts = BranchesPanel.BuildContextActions(stg, tgRef, "main", () => { }, _ => { })
-                        .Where(a => a.Text != null).Select(a => a.Text).ToList();
-                    if (!tgTexts.Any(t => t.StartsWith("Push tag to origin", StringComparison.Ordinal))
-                        || !tgTexts.Any(t => t.StartsWith("Delete tag on origin", StringComparison.Ordinal)))
-                        throw new System.Exception("SMOKE FAIL: tag push/delete menu missing");
+                    rf.SeedAndPush("t.txt", "tag me\n", "base");
+                    using (var stg = GitSession.Open(rf.Dir))
+                    {
+                        var tgHead = stg.LoadHistory(1);
+                        if (tgHead.Count != 1)
+                            throw new System.Exception("SMOKE FAIL: tagpush head");
+                        stg.CreateTag("v1", tgHead[0].CommitID, "release v1");
+                        stg.PushTag("origin", "v1");
+                        if (!stg.RemoteTagExists("origin", "v1"))
+                            throw new System.Exception("SMOKE FAIL: tag push not on remote");
+                        stg.DeleteRemoteTag("origin", "v1");
+                        if (stg.RemoteTagExists("origin", "v1"))
+                            throw new System.Exception("SMOKE FAIL: tag delete still on remote");
+                        // 标签菜单项（fake tag + 远程存在 → Push/DeleteRemote 出现）
+                        var tgRef = new GitSession.GitRefInfo { Type = GitSession.RefType.Tag, DisplayName = "v1", CommitId = "x" };
+                        var tgTexts = BranchesPanel.BuildContextActions(stg, tgRef, "main", () => { }, _ => { })
+                            .Where(a => a.Text != null).Select(a => a.Text).ToList();
+                        if (!tgTexts.Any(t => t.StartsWith("Push tag to origin", StringComparison.Ordinal))
+                            || !tgTexts.Any(t => t.StartsWith("Delete tag on origin", StringComparison.Ordinal)))
+                            throw new System.Exception("SMOKE FAIL: tag push/delete menu missing");
+                    }
                 }
-                DeleteDir(tgDir);
-                DeleteDir(tgBare);
+                // 仓与 bare 仓均由 RemoteFixture 的 Dispose 清理
+
 
                 // 34) P1 提交模板/最近消息（RecentMessages 去重 + LoadCommitTemplate 文件读取 + 未配置 null）
                 var tmDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-template-repo");
@@ -2156,60 +2141,49 @@ namespace KF.GitUI.Tests
                     throw new System.Exception("SMOKE FAIL: track empty/gone");
                 // e2e：main 与 topic 各设 upstream 到 origin（topic 领先 1）
                 var abDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-aheadbehind-repo");
-                var abBare = abDir + ".git";
-                DeleteDir(abDir);
-                DeleteDir(abBare);
-                System.IO.Directory.CreateDirectory(abDir);
-                var gitExe9 = s.Platform.Environment.GitExecutablePath;
-                RunCli(gitExe9, "init -b main", abDir, out var abErr, out var _);
-                RunCli(gitExe9, "config user.name smoke", abDir, out abErr, out var _);
-                RunCli(gitExe9, "config user.email smoke@local", abDir, out abErr, out var _);
-                RunCli(gitExe9, "config commit.gpgsign false", abDir, out abErr, out var _);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(abDir, "m.txt"), "m\n");
-                RunCli(gitExe9, "add m.txt", abDir, out abErr, out var _);
-                RunCli(gitExe9, "commit -m base", abDir, out abErr, out var _);
-                System.IO.Directory.CreateDirectory(abBare);
-                RunCli(gitExe9, "init --bare", abBare, out abErr, out var _);
-                using (var sab = GitSession.Open(abDir))
+                using (var abf = RemoteFixture.Create(abDir, s.Platform.Environment.GitExecutablePath, "main"))
                 {
-                    sab.RemoteAdd("origin", abBare);
-                    sab.Push("origin", "main", true);
-                    // topic 基于 main 后领先 1
-                    sab.NewBranch("topic", "main");
-                    sab.Checkout("topic"); // NewBranch 只建不切（GitBranchCreateTask 语义）
-                    System.IO.File.WriteAllText(System.IO.Path.Combine(abDir, "t.txt"), "t\n");
-                    sab.Stage(new[] { "t.txt" });
-                    sab.Commit("topic change", null, false, false, false);
-                    sab.Push("origin", "topic", true);
-                    // push 后本地产 origin/topic（同点）；再提交 1 个 → 本地领先 1（ahead=1, behind=0）
-                    System.IO.File.WriteAllText(System.IO.Path.Combine(abDir, "t2.txt"), "t2\n");
-                    sab.Stage(new[] { "t2.txt" });
-                    sab.Commit("one more", null, false, false, false);
-                    sab.Fetch("origin");
-                    sab.InvalidateRefs(); // refs 缓存失效重载
-                    // debug：原始 for-each-ref 输出（对比 api 解析）；topic 应 [ahead 1]
-                    RunCli(gitExe9,
-                        "for-each-ref --format=%(refname)%09%(objectname)%09%(HEAD)%09%(upstream:short)%09%(upstream:track)",
-                        abDir, out var ferErr, out var ferOut);
-                    var ferTopic = ferOut.Split('\n').FirstOrDefault(l => l.Contains("refs/heads/topic"));
-                    if (ferTopic == null || !ferTopic.Contains("[ahead 1]") || ferTopic.Contains("[behind"))
-                        throw new System.Exception("SMOKE FAIL: raw for-each-ref topic: " + ferOut);
-                    var refsAb = sab.LoadRefs();
-                    var mainRef = refsAb.FirstOrDefault(r => r.DisplayName == "main");
-                    var topicRef = refsAb.FirstOrDefault(r => r.DisplayName == "topic");
-                    if (mainRef == null || topicRef == null)
-                        throw new System.Exception("SMOKE FAIL: aheadbehind refs missing");
-                    if (topicRef.Ahead != 1 || topicRef.Behind != 0)
-                        throw new System.Exception($"SMOKE FAIL: topic badge ahead={topicRef.Ahead}/behind={topicRef.Behind} expect 1/0");
-                    if (mainRef.Ahead != 0 || mainRef.Behind != 0)
-                        throw new System.Exception($"SMOKE FAIL: main badge ahead={mainRef.Ahead}/behind={mainRef.Behind} expect sync");
-                    // DisplayText 集成（FormatRefLabel 已测；此处验证 refs 驱动；behind=0 不显示 ↓0）
-                    if (BranchesPanel.FormatRefLabel(topicRef.DisplayName, false, false, topicRef.Ahead, topicRef.Behind)
-                        != "topic  ↑1")
-                        throw new System.Exception("SMOKE FAIL: topic label badge");
+                    abf.SeedAndPush("m.txt", "m\n", "base");
+                    using (var sab = GitSession.Open(abf.Dir))
+                    {
+                        // topic 基于 main 后领先 1
+                        sab.NewBranch("topic", "main");
+                        sab.Checkout("topic"); // NewBranch 只建不切（GitBranchCreateTask 语义）
+                        abf.WriteFile("t.txt", "t\n");
+                        sab.Stage(new[] { "t.txt" });
+                        sab.Commit("topic change", null, false, false, false);
+                        sab.Push("origin", "topic", true);
+                        // push 后本地产 origin/topic（同点）；再提交 1 个 → 本地领先 1（ahead=1, behind=0）
+                        abf.WriteFile("t2.txt", "t2\n");
+                        sab.Stage(new[] { "t2.txt" });
+                        sab.Commit("one more", null, false, false, false);
+                        sab.Fetch("origin");
+                        sab.InvalidateRefs(); // refs 缓存失效重载
+                        // debug：原始 for-each-ref 输出（对比 api 解析）；topic 应 [ahead 1]
+                        var ferTask = FixtureUtil.RunCliOut(
+                            s.Platform.Environment.GitExecutablePath,
+                            "for-each-ref --format=%(refname)%09%(objectname)%09%(HEAD)%09%(upstream:short)%09%(upstream:track)",
+                            abf.Dir);
+                        var ferTopic = ferTask.Split('\n').FirstOrDefault(l => l.Contains("refs/heads/topic"));
+                        if (ferTopic == null || !ferTopic.Contains("[ahead 1]") || ferTopic.Contains("[behind"))
+                            throw new System.Exception("SMOKE FAIL: raw for-each-ref topic: " + ferTask);
+                        var refsAb = sab.LoadRefs();
+                        var mainRef = refsAb.FirstOrDefault(r => r.DisplayName == "main");
+                        var topicRef = refsAb.FirstOrDefault(r => r.DisplayName == "topic");
+                        if (mainRef == null || topicRef == null)
+                            throw new System.Exception("SMOKE FAIL: aheadbehind refs missing");
+                        if (topicRef.Ahead != 1 || topicRef.Behind != 0)
+                            throw new System.Exception($"SMOKE FAIL: topic badge ahead={topicRef.Ahead}/behind={topicRef.Behind} expect 1/0");
+                        if (mainRef.Ahead != 0 || mainRef.Behind != 0)
+                            throw new System.Exception($"SMOKE FAIL: main badge ahead={mainRef.Ahead}/behind={mainRef.Behind} expect sync");
+                        // DisplayText 集成（FormatRefLabel 已测；此处验证 refs 驱动；behind=0 不显示 ↓0）
+                        if (BranchesPanel.FormatRefLabel(topicRef.DisplayName, false, false, topicRef.Ahead, topicRef.Behind)
+                            != "topic  ↑1")
+                            throw new System.Exception("SMOKE FAIL: topic label badge");
+                    }
                 }
-                DeleteDir(abDir);
-                DeleteDir(abBare);
+                // 仓与 bare 仓均由 RemoteFixture 的 Dispose 清理
+
 
                 // 36) P2 reflog 最近分支（多次 checkout → RecentBranches 去重/排除当前）
                 var rfDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-reflog-repo");
