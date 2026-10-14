@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.UIElements;
@@ -39,6 +40,9 @@ namespace KF.GitUI
         {
             public Rect Area;
             public int TargetRow;
+            /// <summary>命中区所属行（cell 模式下 Area 为行内相对坐标，
+            /// 命中之判定需结合行号；旧全表路径下 Row 仍记录原行）。</summary>
+            public int Row;
         }
 
         private readonly List<ArrowHit> arrowHits = new List<ArrowHit>();
@@ -60,10 +64,6 @@ namespace KF.GitUI
         /// makeItem 需要它来给 cell 容器定宽——Virtualization 前 SetData 已跑过，故有值。</summary>
         public float GraphColumnWidthPx => graphWidthPx;
 
-        /// <summary>
-        /// 命中区当前条目数（仅供冒烟测试断言泄漏回归）。
-        /// 该值应在每次重绘后与「本次绘制的箭头数」相等，不随重绘次数增长。
-        /// </summary>
         /// <summary>命中区当前条目数（public 供 Tests/GitSmokeTest 断言泄漏回归）。
         /// 该值应在每次重绘后与「本次绘制的箭头数」相等，不随重绘次数增长。</summary>
         public int ArrowHitCount => arrowHits.Count;
@@ -77,20 +77,36 @@ namespace KF.GitUI
         /// </summary>
         public void RebuildArrowHits()
         {
+            RebuildArrowHits(0, printer?.Rows ?? 0);
+        }
+
+        /// <summary>
+        /// 按行区间重建命中区（S0-1 / 契约 §4 第 2 条：虚拟化后只生成可见行的命中区）。
+        /// 全表重建仅保留给旧渲染路径与测试；cell 模式走 BuildGraphCell 内的
+        /// EnsureArrowHits(row) 逐行按需生成。
+        /// </summary>
+        public void RebuildArrowHits(int fromRow, int toRow)
+        {
             arrowHits.Clear();
             if (printer == null) return;
-            for (var r = 0; r < printer.Rows; r++)
+            var lo = Math.Max(0, fromRow);
+            var hi = Math.Min(printer.Rows, toRow);
+            for (var r = lo; r < hi; r++)
+                AppendArrowHitsForRow(r);
+        }
+
+        /// <summary>把某一行的长边箭头命中区加入（坐标 = 行内相对，y 以行中心为 0）。</summary>
+        private void AppendArrowHitsForRow(int r)
+        {
+            foreach (var e in printer.GetEdgesInRow(r))
             {
-                foreach (var e in printer.GetEdgesInRow(r))
-                {
-                    if (e.Kind != RowPrinter.RenderKind.ArrowDown && e.Kind != RowPrinter.RenderKind.ArrowUp)
-                        continue;
-                    var fromNode = e.IsDown ? e.UpNode : e.DownNode;
-                    var x1 = LaneWidth * (fromNode == r ? printer.GetNodePosition(r) : e.FromPosition) + LaneWidth / 2f;
-                    var y1 = r * RowHeight + RowHeight / 2f;
-                    var tgt = e.Kind == RowPrinter.RenderKind.ArrowDown ? e.DownNode : e.UpNode;
-                    arrowHits.Add(new ArrowHit { Area = new Rect(x1 - 7f, y1 - 7f, 14f, 14f), TargetRow = tgt });
-                }
+                if (e.Kind != RowPrinter.RenderKind.ArrowDown && e.Kind != RowPrinter.RenderKind.ArrowUp)
+                    continue;
+                var fromNode = e.IsDown ? e.UpNode : e.DownNode;
+                var x1 = LaneWidth * (fromNode == r ? printer.GetNodePosition(r) : e.FromPosition) + LaneWidth / 2f;
+                var y1 = RowHeight / 2f; // 行内相对坐标（cell 模式）
+                var tgt = e.Kind == RowPrinter.RenderKind.ArrowDown ? e.DownNode : e.UpNode;
+                arrowHits.Add(new ArrowHit { Area = new Rect(x1 - 7f, y1 - 7f, 14f, 14f), TargetRow = tgt, Row = r });
             }
         }
 
@@ -117,7 +133,8 @@ namespace KF.GitUI
             Add(messageColumn);
         }
 
-        /// <summary>点击图谱列：先命中长边箭头（跳转对端提交），否则按行高选中该行。</summary>
+        /// <summary>点击图谱列：先命中长边箭头（跳转对端提交），否则按行高选中该行。
+        /// 旧渲染路径用（graphColumn 全表覆盖层）。</summary>
         private void OnGraphClicked(ClickEvent ev)
         {
             var pos = ev.localPosition;
@@ -130,6 +147,26 @@ namespace KF.GitUI
             }
             var row = (int)(pos.y / RowHeight);
             if (row >= 0 && row < (log?.Count ?? 0)) Select(row);
+        }
+
+        /// <summary>
+        /// cell 模式点击（S0-1）：该 cell 自己就是一行，坐标已是行内相对，
+        /// 故先按行号生成本行命中区（虚拟化：只为可见行生成），再命中判定。
+        /// </summary>
+        private void OnGraphCellClicked(ClickEvent ev, int row)
+        {
+            if (row < 0 || row >= (log?.Count ?? 0)) return;
+            // 只为这一行生成命中区（按需，不做全表）
+            arrowHits.RemoveAll(h => h.Row == row);
+            AppendArrowHitsForRow(row);
+            var arrowTarget = HitTestArrow(arrowHits, ev.localPosition);
+            if (arrowTarget >= 0)
+            {
+                Select(arrowTarget);
+                ArrowClicked?.Invoke(arrowTarget);
+                return;
+            }
+            Select(row);
         }
 
         public void SetData(List<GitLogEntry> commits, RowPrinter rowPrinter,
@@ -272,7 +309,7 @@ namespace KF.GitUI
             // 调用方（bindItem）每次都会新建 cell，不跨行复用，故闭包安全。
             var rowIndex = index;
             cell.generateVisualContent += mgc => PaintRow(mgc, rowIndex);
-            cell.RegisterCallback<ClickEvent>(OnGraphClicked);
+            cell.RegisterCallback<ClickEvent>(ev => OnGraphCellClicked(ev, rowIndex));
             return cell;
         }
 
