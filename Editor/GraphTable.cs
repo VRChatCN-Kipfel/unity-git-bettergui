@@ -56,6 +56,10 @@ namespace KF.GitUI
 
         public int SelectedRow => selectedRow;
 
+        /// <summary>图谱列固定宽度（S0-1 / 契约 (a)：= 全表 maxRowWidth）。
+        /// makeItem 需要它来给 cell 容器定宽——Virtualization 前 SetData 已跑过，故有值。</summary>
+        public float GraphColumnWidthPx => graphWidthPx;
+
         /// <summary>
         /// 命中区当前条目数（仅供冒烟测试断言泄漏回归）。
         /// 该值应在每次重绘后与「本次绘制的箭头数」相等，不随重绘次数增长。

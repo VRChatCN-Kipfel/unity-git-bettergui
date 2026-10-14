@@ -944,6 +944,28 @@ namespace KF.GitUI
             RunOp("git fetch", new GitFetchTask(platform, remote).Configure(platform.ProcessManager));
         }
 
+        /// <summary>
+        /// 包含指定提交的分支名列表（git branch --contains；S3-4 / 矩阵 L20）。
+        /// 只含本地+远程分支（--list 语义），一行一个；无分支包含它时返回空列表。
+        /// </summary>
+        public List<string> BranchesContaining(string commitId)
+        {
+            var task = new KF.GitUI.GitExt.GitBranchesContainingTask(platform, commitId)
+                .Configure(platform.ProcessManager);
+            Prepare(task);
+            var output = task.RunSynchronously();
+            if (!task.Successful || output == null)
+                throw new InvalidOperationException("git branch --contains failed: " + task.Errors);
+
+            var result = new List<string>();
+            foreach (var line in output.Split(new[] { '\r', '\n' }, System.StringSplitOptions.RemoveEmptyEntries))
+            {
+                var name = line.Trim();
+                if (name.Length > 0) result.Add(name);
+            }
+            return result;
+        }
+
         /// <summary>blame 文件（git blame --porcelain；按行解析归属提交/作者/内容）。</summary>
         public List<BlameLine> Blame(string path)
         {
@@ -1093,6 +1115,36 @@ namespace KF.GitUI
             try { result.Ours = ShowStage(path, 2); hasOurs = true; } catch { result.Ours = null; }
             try { result.Theirs = ShowStage(path, 3); hasTheirs = true; } catch { result.Theirs = null; }
             return result;
+        }
+
+        /// <summary>
+        /// 取某提交下的文件内容（git show &lt;sha&gt;:&lt;path&gt;；S3-11 / 矩阵 B6 行悬停 diff 用）。
+        /// 文件在该提交不存在 → 抛 InvalidOperationException（调用方据此显示"此提交无此文件"）。
+        /// </summary>
+        public string ShowFileAtCommit(string commitId, string path)
+        {
+            if (string.IsNullOrEmpty(commitId)) throw new ArgumentNullException(nameof(commitId));
+            var task = new GitDiffNameStatusTask(platform,
+                    "show " + SanitizePath(commitId) + ":" + SanitizePath(path))
+                .Configure(platform.ProcessManager);
+            Prepare(task);
+            string output;
+            try
+            {
+                output = task.RunSynchronously();
+            }
+            catch (Exception ex)
+            {
+                // git 对「该提交无此文件」是以进程非零退出 + stderr 报错的
+                // （fatal: path 'x' does not exist in '<sha>'），底层抛的是 ProcessException。
+                // 转成语义化异常：调用方（B6 行悬停）只需知道"此提交没这个文件"。
+                throw new InvalidOperationException(
+                    "git show " + commitId + ":" + path + " failed: " + ex.Message, ex);
+            }
+            if (!task.Successful || output == null)
+                throw new InvalidOperationException(
+                    "git show " + commitId + ":" + path + " failed: " + task.Errors);
+            return output;
         }
 
         private string ShowStage(string path, int stage)

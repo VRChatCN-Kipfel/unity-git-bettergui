@@ -22,6 +22,7 @@ namespace KF.GitUI
         private GitSession session;
         private List<GitLogEntry> logEntries = new List<GitLogEntry>();
         private GraphTable graphTable;
+        private MultiColumnListView graphList; // S0-1：两列虚拟化列表（契约 (a)）
         private Label graphStatus;
         private ChangesTree changesTree;
         private Label detailText;
@@ -159,6 +160,83 @@ namespace KF.GitUI
                             throw new System.Exception($"SMOKE FAIL: paged union={seen.Count} expect 260 (duplicates or gaps)");
                     }
                     DeleteDir(pgDir);
+
+                    // 40z) S3-4 containing branches（git branch --contains 端到端）：
+                    //      只有含该提交的分支才列出；不包含的不得出现（假阳性会让用户
+                    //      误以为某分支有这个改动）。
+                    {
+                        var cbDir = System.IO.Path.Combine(
+                            System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-containing-repo");
+                        DeleteDir(cbDir);
+                        System.IO.Directory.CreateDirectory(cbDir);
+                        var cbExe = s.Platform.Environment.GitExecutablePath;
+                        RunCli(cbExe, "init -q -b main", cbDir, out var cbErr, out var _);
+                        RunCli(cbExe, "config user.name smoke", cbDir, out cbErr, out var _);
+                        RunCli(cbExe, "config user.email smoke@local", cbDir, out cbErr, out var _);
+                        RunCli(cbExe, "config commit.gpgsign false", cbDir, out cbErr, out var _);
+                        System.IO.File.WriteAllText(System.IO.Path.Combine(cbDir, "a.txt"), "v1\n");
+                        RunCli(cbExe, "add -A", cbDir, out cbErr, out var _);
+                        RunCli(cbExe, "commit -q -m base", cbDir, out cbErr, out var _);
+                        // 从 base 拉出 side 分支并提交 → 该提交只在 side 上，main 不含
+                        RunCli(cbExe, "checkout -q -b side", cbDir, out cbErr, out var _);
+                        System.IO.File.WriteAllText(System.IO.Path.Combine(cbDir, "b.txt"), "only-side\n");
+                        RunCli(cbExe, "add -A", cbDir, out cbErr, out var _);
+                        RunCli(cbExe, "commit -q -m side-only", cbDir, out cbErr, out var _);
+                        var sideSha = (RunCliOut(cbExe, "rev-parse HEAD", cbDir) ?? string.Empty).Trim();
+                        if (string.IsNullOrEmpty(sideSha))
+                            throw new System.Exception("SMOKE FAIL: containing fixture sha empty");
+                        RunCli(cbExe, "checkout -q main", cbDir, out cbErr, out var _);
+                        System.IO.File.WriteAllText(System.IO.Path.Combine(cbDir, "c.txt"), "only-main\n");
+                        RunCli(cbExe, "add -A", cbDir, out cbErr, out var _);
+                        RunCli(cbExe, "commit -q -m main-only", cbDir, out cbErr, out var _);
+
+                        using (var cb = GitSession.Open(cbDir))
+                        {
+                            var withSide = cb.BranchesContaining(sideSha);
+                            if (!withSide.Contains("side"))
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: side branch must contain its own commit, got [{string.Join(",", withSide)}]");
+                            if (withSide.Contains("main"))
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: main must NOT contain side-only commit, got [{string.Join(",", withSide)}]");
+                            // main 的最新提交：side 不应包含它
+                            var mainSha = (RunCliOut(cbExe, "rev-parse main", cbDir) ?? string.Empty).Trim();
+                            var withMain = cb.BranchesContaining(mainSha);
+                            if (!withMain.Contains("main"))
+                                throw new System.Exception("SMOKE FAIL: main must contain its own head");
+                            if (withMain.Contains("side"))
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: side must not contain main-only commit, got [{string.Join(",", withMain)}]");
+                            // base 提交：两个分支都包含
+                            var baseSha = (RunCliOut(cbExe, "rev-parse main~1", cbDir) ?? string.Empty).Trim();
+                            var withBase = cb.BranchesContaining(baseSha);
+                            if (!withBase.Contains("main") || !withBase.Contains("side"))
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: base commit should be on both branches, got [{string.Join(",", withBase)}]");
+                            // B6 数据层：git show <sha>:<path> 取该提交下的文件内容
+                            var contentAtSide = cb.ShowFileAtCommit(sideSha, "b.txt");
+                            if (contentAtSide == null || !contentAtSide.Contains("only-side"))
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: ShowFileAtCommit(side, b.txt) = {contentAtSide}");
+                            // side 是从 base 拉的 → a.txt 在 side 也存在（内容仍是 v1）
+                            var aAtSide = cb.ShowFileAtCommit(sideSha, "a.txt");
+                            if (aAtSide == null || !aAtSide.Contains("v1"))
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: a.txt should still be v1 on side, got {aAtSide}");
+                            // 真正不存在的路径必须抛（调用方据此提示"此提交无此文件"）
+                            var threwMissing = false;
+                            try { cb.ShowFileAtCommit(sideSha, "no-such-file.txt"); }
+                            catch (InvalidOperationException) { threwMissing = true; }
+                            if (!threwMissing)
+                                throw new System.Exception(
+                                    "SMOKE FAIL: ShowFileAtCommit for a nonexistent path must throw");
+                            // a.txt 在 base 提交同样存在
+                            var contentAtBase = cb.ShowFileAtCommit(baseSha, "a.txt");
+                            if (contentAtBase == null || !contentAtBase.Contains("v1"))
+                                throw new System.Exception("SMOKE FAIL: ShowFileAtCommit(base, a.txt) should be v1");
+                        }
+                        DeleteDir(cbDir);
+                    }
 
                     // 40v) P2-a 零分配邻接查询：ParentCount/ParentAt/ChildCount 必须与
                     //      GetParentNodes/GetChildNodes 逐一对齐（否则图结构会被悄悄改错）。
@@ -1428,6 +1506,29 @@ namespace KF.GitUI
                             // 空条目（struct default）安全返回空串
                             if (GitWindow.BuildDetailText(default(GitLogEntry)) != string.Empty)
                                 throw new System.Exception("SMOKE FAIL: default entry detail");
+
+                            // 40r2) S3-4 containing branches 三态语义：
+                            //   null = 未取到 → 不显示该行（不得用 "(none)" 冒充"无分支包含"）；
+                            //   空列表 = 真的无分支包含 → 显示 (none)；
+                            //   非空 = 逗号连接列出。
+                            {
+                                var d3 = new GitLogEntry(
+                                    "ccc", "N", "n@x", "N", "n@x", "S", "",
+                                    System.DateTimeOffset.UnixEpoch, System.DateTimeOffset.UnixEpoch,
+                                    new List<GitStatusEntry>(),
+                                    string.Empty, string.Empty, new List<string> { "p" });
+                                var noBranches = GitWindow.BuildDetailText(d3, null);
+                                if (noBranches.Contains(I18n.L(I18n.Keys.DetailContainedIn)))
+                                    throw new System.Exception(
+                                        "SMOKE FAIL: null branches must NOT render the Contained-in row");
+                                var emptyBranches = GitWindow.BuildDetailText(d3, new List<string>());
+                                if (!emptyBranches.Contains(I18n.L(I18n.Keys.DetailContainedNone)))
+                                    throw new System.Exception("SMOKE FAIL: empty branches must render (none)");
+                                var twoBranches = GitWindow.BuildDetailText(d3, new List<string> { "main", "feature/x" });
+                                if (!twoBranches.Contains("main, feature/x"))
+                                    throw new System.Exception(
+                                        $"SMOKE FAIL: branches should be comma-joined, got: {twoBranches}");
+                            }
                         }
 
                     // 40q) S3-1 refs 分组与名称截断（RefGrouping 纯函数）：
@@ -3506,6 +3607,13 @@ namespace KF.GitUI
             output = outp;
         }
 
+        /// <summary>冒烟辅助：只取 stdout（失败时返回 null 而非抛——夹具里用 ?? 兜）。</summary>
+        private static string RunCliOut(string exe, string args, string cwd)
+        {
+            RunCli(exe, args, cwd, out var err, out var outp);
+            return string.IsNullOrEmpty(err) ? outp : null;
+        }
+
         /// <summary>
         /// 冒烟辅助：递归删除。git 松散对象文件带只读属性，Directory.Delete 会拒绝 → 先清属性；
         /// 本机 EDR/杀软可能短暂持有新文件句柄（UnauthorizedAccess），带重试。
@@ -3584,7 +3692,14 @@ namespace KF.GitUI
 
             if (keepCommit != null)
                 for (var i = 0; i < logEntries.Count; i++)
-                    if (logEntries[i].CommitID == keepCommit) { graphTable.Select(i); break; }
+                    if (logEntries[i].CommitID == keepCommit)
+                    {
+                        graphTable.Select(i);
+                        // S0-1：列表选区也要跟上（否则 VisualElement 选中了、列表高亮没动）
+                        if (graphList != null)
+                            graphList.SetSelectionWithoutNotify(new[] { i });
+                        break;
+                    }
         }
 
         /// <summary>单页提交数（P2-b）。原为硬编码 200：超过就看不到更早历史。</summary>
@@ -3845,6 +3960,12 @@ namespace KF.GitUI
             }
 
             graphTable.SetData(logEntries, printer, refsByCommit);
+            // S0-1：把数据源喂给虚拟化列表（itemsSource 变化会触发 makeItem/bindItem 重建可见行）
+            if (graphList != null)
+            {
+                graphList.itemsSource = logEntries;
+                graphList.Rebuild();
+            }
             graphStatus.text = logEntries.Count > 0
                 ? I18n.L(I18n.Keys.GraphStatusFormat, logEntries.Count, layout.LaneCount,
                     refs?.Count ?? 0, logEntries[0].ShortID, logEntries[0].Summary)
@@ -3887,7 +4008,33 @@ namespace KF.GitUI
                 });
             }
 
+            // 先渲染不含 branches 的版本（立即可见），再异步补 containing branches
+            // （git branch --contains 是一次进程调用，不应阻塞选中响应）
             detailText.text = BuildDetailText(e);
+            if (session == null) return;
+            var detailRow = row;
+            var detailCommit = e.CommitID;
+            var detailCtx = System.Threading.SynchronizationContext.Current;
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                try
+                {
+                    var branches = session.BranchesContaining(detailCommit);
+                    detailCtx?.Post(_ =>
+                    {
+                        // 过期结果丢弃：用户已切到别的行
+                        if (graphTable.SelectedRow != detailRow) return;
+                        if (detailRow < 0 || detailRow >= logEntries.Count) return;
+                        if (logEntries[detailRow].CommitID != detailCommit) return;
+                        detailText.text = BuildDetailText(logEntries[detailRow], branches);
+                    }, null);
+                }
+                catch (Exception ex)
+                {
+                    // 取 branches 失败不该让详情空白：保留已渲染的无 branches 版本
+                    Debug.LogWarning("[gitui] containing branches failed: " + ex.Message);
+                }
+            });
         }
 
         /// <summary>
@@ -3897,7 +4044,7 @@ namespace KF.GitUI
         /// 只放不依赖额外 git 调用的字段（hash/author/dates/refs）；
         /// containing branches 需 git branch --contains，待数据层补齐后再加。
         /// </summary>
-        public static string BuildDetailText(GitLogEntry e)
+        public static string BuildDetailText(GitLogEntry e, List<string> containingBranches = null)
         {
             // GitLogEntry 是 struct：default 即「空条目」，等价于调用方传 GitLogEntry.Default
             if (string.IsNullOrEmpty(e.CommitID)) return string.Empty;
@@ -3927,6 +4074,17 @@ namespace KF.GitUI
             }
             if (e.Parents != null && e.Parents.Count > 1)
                 sb.Append(I18n.L(I18n.Keys.DetailParents)).Append(": ").Append(e.Parents.Count).Append('\n');
+            // S3-4 / L20：containing branches（git branch --contains）。
+            // 传 null = 调用方还没取到（不显示该行，别用「(none)」冒充"无分支包含"）；
+            // 传空列表 = 真的没有分支包含它（如游离提交）。
+            if (containingBranches != null)
+            {
+                sb.Append(I18n.L(I18n.Keys.DetailContainedIn)).Append(": ");
+                sb.Append(containingBranches.Count > 0
+                    ? string.Join(", ", containingBranches)
+                    : I18n.L(I18n.Keys.DetailContainedNone));
+                sb.Append('\n');
+            }
             sb.Append('\n').Append(e.Summary ?? string.Empty);
             if (!string.IsNullOrEmpty(e.Description))
                 sb.Append("\n\n").Append(e.Description);
@@ -4305,15 +4463,79 @@ namespace KF.GitUI
             var outer = new TwoPaneSplitView(0, 420, TwoPaneSplitViewOrientation.Horizontal);
             outer.name = "outer-split";
 
-            // 左：图谱表格（图谱 + 消息同行同格）
+            // 左：图谱表格（S0-1：MultiColumnListView 两列 —— 契约 (a) 固定宽度图谱列 + 消息列）
             var graphPane = new VisualElement();
             graphStatus = new Label(I18n.L(I18n.Keys.GraphLoading));
             graphPane.Add(graphStatus);
-            var graphScroll = new ScrollView(ScrollViewMode.Vertical);
+            // GraphTable 仍作数据/几何提供者（SetData/BuildGraphCell/BuildMessageCell/Select），
+            // 不再作为 VisualElement 挂进 ScrollView——行由 MultiColumnListView 虚拟化创建
             graphTable = new GraphTable();
             graphTable.RowSelected += ShowCommitDetail;
-            graphScroll.Add(graphTable);
-            graphPane.Add(graphScroll);
+
+            // S0-1 / 契约 (a)：图谱列固定宽 + 消息列弹性。
+            // 注意 API 事实（2026-10-14 探针实证）：MultiColumnListView 自身**不接受**
+            // makeItem/bindItem（赋值抛 UnityException "moved to ListView and TreeView"）——
+            // 单元格工厂在 Column 上（makeCell/bindCell），外层只管 columns/选区。
+            // 契约 §1「makeItem/bindItem 全部可用」的表述据此修正。
+            var graphColumns = new Columns();
+            var graphCol = new Column
+            {
+                name = "graph-col",
+                title = I18n.L(I18n.Keys.GraphColumnTitle),
+                stretchable = false,   // 固定宽（= 全表 maxRowWidth）
+                resizable = false,
+            };
+            var messageCol = new Column
+            {
+                name = "message-col",
+                title = I18n.L(I18n.Keys.MessageColumnTitle),
+                stretchable = true,    // 弹性吃掉剩余宽度
+                resizable = true,
+            };
+            graphColumns.Add(graphCol);
+            graphColumns.Add(messageCol);
+
+            graphList = new MultiColumnListView(graphColumns)
+            {
+                fixedItemHeight = GraphTable.RowHeight,
+                virtualizationMethod = CollectionVirtualizationMethod.FixedHeight,
+                selectionType = SelectionType.Single,
+                showAlternatingRowBackgrounds = AlternatingRowBackground.None,
+            };
+            graphList.name = "graph-list";
+            graphList.style.flexGrow = 1f;
+
+            // 建结构放 makeCell、填数据放 bindCell（契约 §6 风险缓解：
+            // 若在 bindCell 重建整个 cell，滚动的虚拟化收益会大打折扣）
+            graphCol.makeCell = () => new VisualElement { name = "graph-cell" };
+            graphCol.bindCell = (element, row) =>
+            {
+                // 清掉上一行复用残留再填本行；列宽在 bind 时设（此时 SetData 必已完成）
+                element.style.width = graphTable.GraphColumnWidthPx;
+                element.style.height = GraphTable.RowHeight;
+                element.Clear();
+                var content = graphTable.BuildGraphCell(row);
+                for (var i = 0; i < content.childCount; i++) element.Add(content[i]);
+            };
+
+            messageCol.makeCell = () => new VisualElement { name = "message-cell" };
+            messageCol.bindCell = (element, row) =>
+            {
+                element.style.height = GraphTable.RowHeight;
+                element.Clear();
+                var content = graphTable.BuildMessageCell(row);
+                for (var i = 0; i < content.childCount; i++) element.Add(content[i]);
+            };
+
+            // 选中：同步 GraphTable 选中态（cell 级只改旧/新两行）+ 详情面板
+            graphList.selectedIndicesChanged += indices =>
+            {
+                var first = System.Linq.Enumerable.FirstOrDefault(indices);
+                if (first < 0) return;
+                graphTable.Select(first);
+                ShowCommitDetail(first);
+            };
+            graphPane.Add(graphList);
             // P2-b：加载更早历史（无更多时隐藏——不给无意义的常驻按钮）
             loadMoreBtn = new Button(LoadMoreHistory) { text = I18n.L(I18n.Keys.GraphLoadMore) };
             loadMoreBtn.name = "btn-load-more";

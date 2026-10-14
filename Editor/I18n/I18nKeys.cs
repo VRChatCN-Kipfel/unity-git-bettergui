@@ -134,6 +134,10 @@ namespace KF.GitUI
         public const string CommitAllToggle = "commit.allToggle";
         public const string CommitAllHint = "commit.allHint";
         public const string GraphLoadMore = "graph.loadMore";
+        public const string GraphColumnTitle = "graph.columnTitle";
+        public const string MessageColumnTitle = "graph.messageColumnTitle";
+        public const string DetailContainedIn = "detail.containedIn";
+        public const string DetailContainedNone = "detail.containedNone";
         public const string BlameIgnoreWhitespace = "blame.ignoreWhitespace";
         public const string BlameDetectMoves = "blame.detectMoves";
         public const string BlameShowDate = "blame.showDate";
