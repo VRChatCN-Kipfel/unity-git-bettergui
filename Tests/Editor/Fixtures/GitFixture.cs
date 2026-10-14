@@ -1,0 +1,134 @@
+// 冒烟测试夹具基建（从 Editor/GitWindow.cs 拆出，2026-10-14）。
+// 每个夹具负责「建一个特定形状的 git 仓」，断言留在测试主体里。
+// 抽取动机：测试主体 2790 行中大部分是 git init/commit 样板，
+// 抽走后只剩断言，夹具也可被多个测试复用。
+using System;
+using System.IO;
+using UnityEngine;
+
+namespace KF.GitUI.Tests
+{
+    /// <summary>git 仓夹具基类：负责建仓/清理，提供 RunCli 便捷方法。</summary>
+    public abstract class GitFixture : System.IDisposable
+    {
+        /// <summary>仓路径（调用方负责在使用完后 Dispose）。</summary>
+        public string Dir { get; protected set; }
+
+        /// <summary>git 可执行路径（宿主工程环境）。</summary>
+        protected string GitExe { get; private set; }
+
+        /// <summary>建仓（幂等：已存在则先清）。</summary>
+        protected void Create(string dir, string gitExe)
+        {
+            Dir = dir;
+            GitExe = gitExe;
+            FixtureUtil.DeleteDir(dir);
+            System.IO.Directory.CreateDirectory(dir);
+        }
+
+        /// <summary>git init -b main + 关 gpgsign（测试仓不签名）。</summary>
+        protected void InitMain()
+        {
+            Run("init -q -b main");
+            Run("config user.name smoke");
+            Run("config user.email smoke@local");
+            Run("config commit.gpgsign false");
+        }
+
+        /// <summary>跑一条 git 命令；失败时返回 false（stderr 可从 LastError 读）。</summary>
+        protected bool Run(string args)
+        {
+            FixtureUtil.RunCli(GitExe, args, Dir, out var err, out _);
+            LastError = err;
+            return string.IsNullOrEmpty(err);
+        }
+
+        /// <summary>最近一次 git 调用的 stderr（失败诊断用）。</summary>
+        public string LastError { get; private set; } = string.Empty;
+
+        /// <summary>写文件（相对仓路径）。</summary>
+        protected void Write(string relPath, string content)
+        {
+            var full = Path.Combine(Dir, relPath.Replace('/', Path.DirectorySeparatorChar));
+            var parent = Path.GetDirectoryName(full);
+            if (!string.IsNullOrEmpty(parent)) System.IO.Directory.CreateDirectory(parent);
+            File.WriteAllText(full, content);
+        }
+
+        /// <summary>提交全部改动（git add -A + commit -q -m）。</summary>
+        protected bool CommitAll(string message)
+        {
+            Run("add -A");
+            return Run("commit -q -m " + Quote(message));
+        }
+
+        protected static string Quote(string s) => "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+
+        public void Dispose()
+        {
+            if (!string.IsNullOrEmpty(Dir)) FixtureUtil.DeleteDir(Dir);
+        }
+    }
+
+    /// <summary>夹具公共工具（删除/跑命令；与 GitSmokeTest 内同名方法同实现）。</summary>
+    public static class FixtureUtil
+    {
+        /// <summary>前台跑 git；error=stderr（失败含退出码），output=stdout。</summary>
+        public static void RunCli(string exe, string args, string cwd, out string error, out string output)
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo(exe, args)
+            {
+                WorkingDirectory = cwd,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+                CreateNoWindow = true,
+            };
+            using var p = System.Diagnostics.Process.Start(psi);
+            var outp = p.StandardOutput.ReadToEnd();
+            var err = p.StandardError.ReadToEnd();
+            p.WaitForExit();
+            error = err.Trim();
+            if (p.ExitCode != 0)
+                error = (error.Length > 0 ? error : outp.Trim()) + $" (exit {p.ExitCode})";
+            output = outp;
+        }
+
+        /// <summary>只取 stdout（失败返回 null）。</summary>
+        public static string RunCliOut(string exe, string args, string cwd)
+        {
+            RunCli(exe, args, cwd, out var err, out var outp);
+            return string.IsNullOrEmpty(err) ? outp : null;
+        }
+
+        /// <summary>
+        /// 递归删除。git 松散对象文件带只读属性，Directory.Delete 会拒绝 → 先清属性；
+        /// 本机 EDR/杀软可能短暂持有新文件句柄（UnauthorizedAccess），带重试。
+        /// </summary>
+        public static void DeleteDir(string dir)
+        {
+            if (!System.IO.Directory.Exists(dir)) return;
+            for (var attempt = 0; attempt < 8; attempt++)
+            {
+                try
+                {
+                    foreach (var f in System.IO.Directory.GetFiles(dir, "*", System.IO.SearchOption.AllDirectories))
+                    {
+                        try { System.IO.File.SetAttributes(f, System.IO.FileAttributes.Normal); } catch { }
+                    }
+                    foreach (var d in System.IO.Directory.GetDirectories(dir, "*", System.IO.SearchOption.AllDirectories))
+                    {
+                        try { System.IO.File.SetAttributes(d, System.IO.FileAttributes.Normal); } catch { }
+                    }
+                    System.IO.Directory.Delete(dir, true);
+                    return;
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    System.Threading.Thread.Sleep(750);
+                }
+            }
+            throw new UnauthorizedAccessException("DeleteDir retries exhausted: " + dir);
+        }
+    }
+}

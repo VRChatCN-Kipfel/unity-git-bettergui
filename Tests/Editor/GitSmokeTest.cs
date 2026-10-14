@@ -57,46 +57,35 @@ namespace KF.GitUI.Tests
 
                 // 40u) P2-b 分页加载（LoadHistoryPaged）：原实现硬编码 200 窗口，
                 //      >200 提交的仓库里更早历史永远看不到（实测 260 提交只到第 61 新）。
-                //      本断言用一个 260 提交的临时仓复现并验证修复。
+                //      夹具抽取到 PagingFixture（原 39 行内联建仓样板）。
                 {
                     var pgDir = System.IO.Path.Combine(
                         System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-paging-repo");
-                    DeleteDir(pgDir);
-                    System.IO.Directory.CreateDirectory(pgDir);
-                    var pgExe = s.Platform.Environment.GitExecutablePath;
-                    RunCli(pgExe, "init -q -b main", pgDir, out var pgErr, out var _);
-                    RunCli(pgExe, "config user.name smoke", pgDir, out pgErr, out var _);
-                    RunCli(pgExe, "config user.email smoke@local", pgDir, out pgErr, out var _);
-                    RunCli(pgExe, "config commit.gpgsign false", pgDir, out pgErr, out var _);
-                    for (var i = 1; i <= 260; i++)
+                    using (var pgf = PagingFixture.Create(pgDir, s.Platform.Environment.GitExecutablePath, 260))
                     {
-                        System.IO.File.WriteAllText(System.IO.Path.Combine(pgDir, "t.txt"), "line " + i + "\n");
-                        RunCli(pgExe, "add -A", pgDir, out pgErr, out var _);
-                        RunCli(pgExe, "commit -q -m p" + i, pgDir, out pgErr, out var _);
+                        using (var pg = GitSession.Open(pgf.Dir))
+                        {
+                            var p1 = pg.LoadHistoryPaged(200, 0, null);
+                            if (p1.Items.Count != 200)
+                                throw new System.Exception($"SMOKE FAIL: page1 count={p1.Items.Count} expect 200");
+                            if (!p1.HasMore)
+                                throw new System.Exception("SMOKE FAIL: page1 must report HasMore (260 commits exist)");
+                            // 关键修复点：第二页必须真的拿到第 201 条（p60），而不是重复第一页内容
+                            var p2 = pg.LoadHistoryPaged(200, 1, null);
+                            if (p2.Items.Count != 60)
+                                throw new System.Exception($"SMOKE FAIL: page2 count={p2.Items.Count} expect 60");
+                            if (p2.HasMore)
+                                throw new System.Exception("SMOKE FAIL: page2 must be last (260 total)");
+                            if (p2.Items[0].Summary != "p60")
+                                throw new System.Exception($"SMOKE FAIL: page2 should start at p60, got {p2.Items[0].Summary}");
+                            // 无重叠：两页合起来必须是 260 条且无重复
+                            var seen = new HashSet<string>();
+                            foreach (var e in p1.Items) seen.Add(e.CommitID);
+                            foreach (var e in p2.Items) seen.Add(e.CommitID);
+                            if (seen.Count != 260)
+                                throw new System.Exception($"SMOKE FAIL: paged union={seen.Count} expect 260 (duplicates or gaps)");
+                        }
                     }
-                    using (var pg = GitSession.Open(pgDir))
-                    {
-                        var p1 = pg.LoadHistoryPaged(200, 0, null);
-                        if (p1.Items.Count != 200)
-                            throw new System.Exception($"SMOKE FAIL: page1 count={p1.Items.Count} expect 200");
-                        if (!p1.HasMore)
-                            throw new System.Exception("SMOKE FAIL: page1 must report HasMore (260 commits exist)");
-                        // 关键修复点：第二页必须真的拿到第 201 条（p60），而不是重复第一页内容
-                        var p2 = pg.LoadHistoryPaged(200, 1, null);
-                        if (p2.Items.Count != 60)
-                            throw new System.Exception($"SMOKE FAIL: page2 count={p2.Items.Count} expect 60");
-                        if (p2.HasMore)
-                            throw new System.Exception("SMOKE FAIL: page2 must be last (260 total)");
-                        if (p2.Items[0].Summary != "p60")
-                            throw new System.Exception($"SMOKE FAIL: page2 should start at p60, got {p2.Items[0].Summary}");
-                        // 无重叠：两页合起来必须是 260 条且无重复
-                        var seen = new HashSet<string>();
-                        foreach (var e in p1.Items) seen.Add(e.CommitID);
-                        foreach (var e in p2.Items) seen.Add(e.CommitID);
-                        if (seen.Count != 260)
-                            throw new System.Exception($"SMOKE FAIL: paged union={seen.Count} expect 260 (duplicates or gaps)");
-                    }
-                    DeleteDir(pgDir);
 
                     // 40z) S3-4 containing branches（git branch --contains 端到端）：
                     //      只有含该提交的分支才列出；不包含的不得出现（假阳性会让用户
