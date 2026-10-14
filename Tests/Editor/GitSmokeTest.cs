@@ -57,35 +57,46 @@ namespace KF.GitUI.Tests
 
                 // 40u) P2-b 分页加载（LoadHistoryPaged）：原实现硬编码 200 窗口，
                 //      >200 提交的仓库里更早历史永远看不到（实测 260 提交只到第 61 新）。
-                //      夹具抽取到 PagingFixture（原 39 行内联建仓样板）。
+                //      本断言用一个 260 提交的临时仓复现并验证修复。
                 {
                     var pgDir = System.IO.Path.Combine(
                         System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-paging-repo");
-                    using (var pgf = PagingFixture.Create(pgDir, s.Platform.Environment.GitExecutablePath, 260))
+                    DeleteDir(pgDir);
+                    System.IO.Directory.CreateDirectory(pgDir);
+                    var pgExe = s.Platform.Environment.GitExecutablePath;
+                    RunCli(pgExe, "init -q -b main", pgDir, out var pgErr, out var _);
+                    RunCli(pgExe, "config user.name smoke", pgDir, out pgErr, out var _);
+                    RunCli(pgExe, "config user.email smoke@local", pgDir, out pgErr, out var _);
+                    RunCli(pgExe, "config commit.gpgsign false", pgDir, out pgErr, out var _);
+                    for (var i = 1; i <= 260; i++)
                     {
-                        using (var pg = GitSession.Open(pgf.Dir))
-                        {
-                            var p1 = pg.LoadHistoryPaged(200, 0, null);
-                            if (p1.Items.Count != 200)
-                                throw new System.Exception($"SMOKE FAIL: page1 count={p1.Items.Count} expect 200");
-                            if (!p1.HasMore)
-                                throw new System.Exception("SMOKE FAIL: page1 must report HasMore (260 commits exist)");
-                            // 关键修复点：第二页必须真的拿到第 201 条（p60），而不是重复第一页内容
-                            var p2 = pg.LoadHistoryPaged(200, 1, null);
-                            if (p2.Items.Count != 60)
-                                throw new System.Exception($"SMOKE FAIL: page2 count={p2.Items.Count} expect 60");
-                            if (p2.HasMore)
-                                throw new System.Exception("SMOKE FAIL: page2 must be last (260 total)");
-                            if (p2.Items[0].Summary != "p60")
-                                throw new System.Exception($"SMOKE FAIL: page2 should start at p60, got {p2.Items[0].Summary}");
-                            // 无重叠：两页合起来必须是 260 条且无重复
-                            var seen = new HashSet<string>();
-                            foreach (var e in p1.Items) seen.Add(e.CommitID);
-                            foreach (var e in p2.Items) seen.Add(e.CommitID);
-                            if (seen.Count != 260)
-                                throw new System.Exception($"SMOKE FAIL: paged union={seen.Count} expect 260 (duplicates or gaps)");
-                        }
+                        System.IO.File.WriteAllText(System.IO.Path.Combine(pgDir, "t.txt"), "line " + i + "\n");
+                        RunCli(pgExe, "add -A", pgDir, out pgErr, out var _);
+                        RunCli(pgExe, "commit -q -m p" + i, pgDir, out pgErr, out var _);
                     }
+                    using (var pg = GitSession.Open(pgDir))
+                    {
+                        var p1 = pg.LoadHistoryPaged(200, 0, null);
+                        if (p1.Items.Count != 200)
+                            throw new System.Exception($"SMOKE FAIL: page1 count={p1.Items.Count} expect 200");
+                        if (!p1.HasMore)
+                            throw new System.Exception("SMOKE FAIL: page1 must report HasMore (260 commits exist)");
+                        // 关键修复点：第二页必须真的拿到第 201 条（p60），而不是重复第一页内容
+                        var p2 = pg.LoadHistoryPaged(200, 1, null);
+                        if (p2.Items.Count != 60)
+                            throw new System.Exception($"SMOKE FAIL: page2 count={p2.Items.Count} expect 60");
+                        if (p2.HasMore)
+                            throw new System.Exception("SMOKE FAIL: page2 must be last (260 total)");
+                        if (p2.Items[0].Summary != "p60")
+                            throw new System.Exception($"SMOKE FAIL: page2 should start at p60, got {p2.Items[0].Summary}");
+                        // 无重叠：两页合起来必须是 260 条且无重复
+                        var seen = new HashSet<string>();
+                        foreach (var e in p1.Items) seen.Add(e.CommitID);
+                        foreach (var e in p2.Items) seen.Add(e.CommitID);
+                        if (seen.Count != 260)
+                            throw new System.Exception($"SMOKE FAIL: paged union={seen.Count} expect 260 (duplicates or gaps)");
+                    }
+                    DeleteDir(pgDir);
 
                     // 40z) S3-4 containing branches（git branch --contains 端到端）：
                     //      只有含该提交的分支才列出；不包含的不得出现（假阳性会让用户
@@ -1806,69 +1817,99 @@ namespace KF.GitUI.Tests
 
                 // 30) 3-way 冲突数据层（M3-SOLUTION §1.1/§3.4）：merge 冲突 → 三 stage + 整侧接受 + 解决
                 var m3Dir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-merge3-repo");
-                using (var mf = MergeConflictFixture.Create(m3Dir, s.Platform.Environment.GitExecutablePath,
-                    ConflictKind.ModifyModify, "c.txt"))
+                DeleteDir(m3Dir);
+                System.IO.Directory.CreateDirectory(m3Dir);
+                var gitExe4 = s.Platform.Environment.GitExecutablePath;
+                RunCli(gitExe4, "init -b main", m3Dir, out var mErr, out var _);
+                RunCli(gitExe4, "config user.name smoke", m3Dir, out mErr, out var _);
+                RunCli(gitExe4, "config user.email smoke@local", m3Dir, out mErr, out var _);
+                RunCli(gitExe4, "config commit.gpgsign false", m3Dir, out mErr, out var _);
+                RunCli(gitExe4, "config core.autocrlf false", m3Dir, out mErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(m3Dir, "c.txt"), "x\nshared\nz\n");
+                RunCli(gitExe4, "add c.txt", m3Dir, out mErr, out var _);
+                RunCli(gitExe4, "commit -m base", m3Dir, out mErr, out var _);
+                RunCli(gitExe4, "checkout -b side", m3Dir, out mErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(m3Dir, "c.txt"), "x\nSIDE\nz\n");
+                RunCli(gitExe4, "commit -am side-change", m3Dir, out mErr, out var _);
+                RunCli(gitExe4, "checkout main", m3Dir, out mErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(m3Dir, "c.txt"), "x\nMAIN\nz\n");
+                RunCli(gitExe4, "commit -am main-change", m3Dir, out mErr, out var _);
+                using (var sm = GitSession.Open(m3Dir))
                 {
-                    using (var sm = GitSession.Open(mf.Dir))
-                    {
-                        // merge 冲突（新语义：冲突不抛，状态由 status 判定——M3 3-way 入口）
-                        sm.Merge("side");
-                        var mst = sm.LoadStatus();
-                        if (mst.Entries == null || !mst.Entries.Any(e => e.Unmerged))
-                            throw new System.Exception("SMOKE FAIL: merge3 UU missing after merge");
-                        if (GitSession.AnalyzeRebaseState(mst, out var mRebase, out var mUu) || mUu < 1)
-                            throw new System.Exception("SMOKE FAIL: merge3 should NOT be rebase mode");
-                        if (sm.IsRebaseInProgressQuiet())
-                            throw new System.Exception("SMOKE FAIL: merge3 rebase flag false positive");
-                        // 三 stage 内容：base=shared ours=MAIN theirs=SIDE
-                        var blobs = sm.LoadConflictBlobs("c.txt", out var hasO, out var hasT);
-                        if (!hasO || !hasT || blobs.Ours == null || blobs.Theirs == null || blobs.Base == null)
-                            throw new System.Exception("SMOKE FAIL: merge3 blobs missing side");
-                        if (!blobs.Ours.Contains("MAIN") || !blobs.Theirs.Contains("SIDE") || !blobs.Base.Contains("shared"))
-                            throw new System.Exception("SMOKE FAIL: merge3 blob contents");
-                        // 整侧接受 ours → add 标记解决 → UU 清零
-                        sm.AcceptConflictSide("c.txt", GitCheckoutSide.Ours);
-                        var mst2 = sm.LoadStatus();
-                        if (mst2.Entries == null || mst2.Entries.Any(e => e.Unmerged))
-                            throw new System.Exception("SMOKE FAIL: merge3 accept ours should clear UU");
-                        var cContent = System.IO.File.ReadAllText(System.IO.Path.Combine(mf.Dir, "c.txt"));
-                        if (!cContent.Contains("MAIN") || cContent.Contains("SIDE"))
-                            throw new System.Exception("SMOKE FAIL: merge3 accept ours content");
-                        // 冲突列表加载（下次冲突前清空现状——此处无 UU）
-                        if (sm.LoadConflictPaths().Count != 0)
-                            throw new System.Exception("SMOKE FAIL: merge3 conflict paths not empty after resolve");
-                    }
+                    // merge 冲突（新语义：冲突不抛，状态由 status 判定——M3 3-way 入口）
+                    sm.Merge("side");
+                    var mst = sm.LoadStatus();
+                    if (mst.Entries == null || !mst.Entries.Any(e => e.Unmerged))
+                        throw new System.Exception("SMOKE FAIL: merge3 UU missing after merge");
+                    if (GitSession.AnalyzeRebaseState(mst, out var mRebase, out var mUu) || mUu < 1)
+                        throw new System.Exception("SMOKE FAIL: merge3 should NOT be rebase mode");
+                    if (sm.IsRebaseInProgressQuiet())
+                        throw new System.Exception("SMOKE FAIL: merge3 rebase flag false positive");
+                    // 三 stage 内容：base=shared ours=MAIN theirs=SIDE
+                    var blobs = sm.LoadConflictBlobs("c.txt", out var hasO, out var hasT);
+                    if (!hasO || !hasT || blobs.Ours == null || blobs.Theirs == null || blobs.Base == null)
+                        throw new System.Exception("SMOKE FAIL: merge3 blobs missing side");
+                    if (!blobs.Ours.Contains("MAIN") || !blobs.Theirs.Contains("SIDE") || !blobs.Base.Contains("shared"))
+                        throw new System.Exception("SMOKE FAIL: merge3 blob contents");
+                    // 整侧接受 ours → add 标记解决 → UU 清零
+                    sm.AcceptConflictSide("c.txt", GitCheckoutSide.Ours);
+                    var mst2 = sm.LoadStatus();
+                    if (mst2.Entries == null || mst2.Entries.Any(e => e.Unmerged))
+                        throw new System.Exception("SMOKE FAIL: merge3 accept ours should clear UU");
+                    var cContent = System.IO.File.ReadAllText(System.IO.Path.Combine(m3Dir, "c.txt"));
+                    if (!cContent.Contains("MAIN") || cContent.Contains("SIDE"))
+                        throw new System.Exception("SMOKE FAIL: merge3 accept ours content");
+                    // 冲突列表加载（下次冲突前清空现状——此处无 UU）
+                    if (sm.LoadConflictPaths().Count != 0)
+                        throw new System.Exception("SMOKE FAIL: merge3 conflict paths not empty after resolve");
                 }
+                DeleteDir(m3Dir);
 
                 // 30b) S1-4 删除侧冲突：一侧改内容、另一侧删文件 → merge 冲突，
                 //      此时被删侧的 stage 不存在（has*=false）。UI 据此呈现「对侧已删除」
                 //      并用正确动作收尾；此前 Merge3Window 用 out _ 把这两个标志丢掉了。
                 {
                     var delDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-conflict-delete-repo");
-                    using (var df = MergeConflictFixture.Create(delDir, s.Platform.Environment.GitExecutablePath,
-                        ConflictKind.ModifyDelete, "d.txt"))
+                    DeleteDir(delDir);
+                    System.IO.Directory.CreateDirectory(delDir);
+                    var gd = s.Platform.Environment.GitExecutablePath;
+                    RunCli(gd, "init -b main", delDir, out var dErr, out var _);
+                    RunCli(gd, "config user.name smoke", delDir, out dErr, out var _);
+                    RunCli(gd, "config user.email smoke@local", delDir, out dErr, out var _);
+                    RunCli(gd, "config commit.gpgsign false", delDir, out dErr, out var _);
+                    RunCli(gd, "config core.autocrlf false", delDir, out dErr, out var _);
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(delDir, "d.txt"), "base\n");
+                    RunCli(gd, "add d.txt", delDir, out dErr, out var _);
+                    RunCli(gd, "commit -m base", delDir, out dErr, out var _);
+                    // side 分支：删掉该文件
+                    RunCli(gd, "checkout -q -b side", delDir, out dErr, out var _);
+                    RunCli(gd, "rm -q d.txt", delDir, out dErr, out var _);
+                    RunCli(gd, "commit -q -m delete", delDir, out dErr, out var _);
+                    // main：改内容（制造 modify/delete 冲突）
+                    RunCli(gd, "checkout -q main", delDir, out dErr, out var _);
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(delDir, "d.txt"), "main edit\n");
+                    RunCli(gd, "commit -q -am mainedit", delDir, out dErr, out var _);
+                    RunCli(gd, "merge side", delDir, out dErr, out var _); // 预期冲突
+                    using (var sd = GitSession.Open(delDir))
                     {
-                        df.MergeSideExpectConflict(); // 预期冲突
-                        using (var sd = GitSession.Open(df.Dir))
-                        {
-                            var paths = sd.LoadConflictPaths();
-                            if (paths.Count != 1 || paths[0] != "d.txt")
-                                throw new System.Exception($"SMOKE FAIL: modify/delete conflict paths=[{string.Join(",", paths)}]");
-                            // side 已删除 → theirs stage 不存在；main 有改动 → ours stage 存在
-                            var b = sd.LoadConflictBlobs("d.txt", out var hO, out var hT);
-                            if (hO && hT)
-                                throw new System.Exception("SMOKE FAIL: modify/delete should not have both stages");
-                            if (!hO)
-                                throw new System.Exception("SMOKE FAIL: modify/delete ours stage should exist (main edited it)");
-                            if (b.Ours == null || !b.Ours.Contains("main edit"))
-                                throw new System.Exception("SMOKE FAIL: modify/delete ours content unexpected");
-                            // 用保留侧（ours）解决：git add 后 UU 清零
-                            sd.AcceptConflictSide("d.txt", GitCheckoutSide.Ours);
-                            var st = sd.LoadStatus();
-                            if (st.Entries != null && st.Entries.Any(e => e.Unmerged))
-                                throw new System.Exception("SMOKE FAIL: modify/delete accept-ours should clear UU");
-                        }
+                        var paths = sd.LoadConflictPaths();
+                        if (paths.Count != 1 || paths[0] != "d.txt")
+                            throw new System.Exception($"SMOKE FAIL: modify/delete conflict paths=[{string.Join(",", paths)}]");
+                        // side 已删除 → theirs stage 不存在；main 有改动 → ours stage 存在
+                        var b = sd.LoadConflictBlobs("d.txt", out var hO, out var hT);
+                        if (hO && hT)
+                            throw new System.Exception("SMOKE FAIL: modify/delete should not have both stages");
+                        if (!hO)
+                            throw new System.Exception("SMOKE FAIL: modify/delete ours stage should exist (main edited it)");
+                        if (b.Ours == null || !b.Ours.Contains("main edit"))
+                            throw new System.Exception("SMOKE FAIL: modify/delete ours content unexpected");
+                        // 用保留侧（ours）解决：git add 后 UU 清零
+                        sd.AcceptConflictSide("d.txt", GitCheckoutSide.Ours);
+                        var st = sd.LoadStatus();
+                        if (st.Entries != null && st.Entries.Any(e => e.Unmerged))
+                            throw new System.Exception("SMOKE FAIL: modify/delete accept-ours should clear UU");
                     }
+                    DeleteDir(delDir);
                 }
 
                 // 30c) S1-3 Base 栏文本决策（Merge3Window.BuildBaseText，static）。
@@ -2057,13 +2098,26 @@ namespace KF.GitUI.Tests
                 // 33) P1 标签推送/远程标签（本地裸远端 e2e：PushTag → RemoteTagExists → DeleteRemoteTag）
                 var tgDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-tagpush-repo");
                 var tgBare = tgDir + ".git";
-                using (var tf = RemoteFixture.Create(tgDir, s.Platform.Environment.GitExecutablePath,
-                    "main", tgBare))
+                DeleteDir(tgDir);
+                DeleteDir(tgBare);
+                System.IO.Directory.CreateDirectory(tgDir);
+                var gitExe7 = s.Platform.Environment.GitExecutablePath;
+                RunCli(gitExe7, "init -b main", tgDir, out var tErr, out var _);
+                RunCli(gitExe7, "config user.name smoke", tgDir, out tErr, out var _);
+                RunCli(gitExe7, "config user.email smoke@local", tgDir, out tErr, out var _);
+                RunCli(gitExe7, "config commit.gpgsign false", tgDir, out tErr, out var _);
+                System.IO.File.WriteAllText(System.IO.Path.Combine(tgDir, "t.txt"), "tag me\n");
+                RunCli(gitExe7, "add t.txt", tgDir, out tErr, out var _);
+                RunCli(gitExe7, "commit -m base", tgDir, out tErr, out var _);
+                System.IO.Directory.CreateDirectory(tgBare); // cwd 须存在
+                RunCli(gitExe7, "init --bare", tgBare, out tErr, out var _);
+                if (!string.IsNullOrEmpty(tErr))
+                    throw new System.Exception("SMOKE FAIL: tagpush bare init: " + tErr);
+                using (var stg = GitSession.Open(tgDir))
                 {
-                    tf.SeedAndPush("t.txt", "tag me\n", "base"); // 含 remote add origin + push
-                    using (var stg = GitSession.Open(tf.Dir))
-                    {
-                        var tgHead = stg.LoadHistory(1);
+                    stg.RemoteAdd("origin", tgBare);
+                    stg.Push("origin", "main", true);
+                    var tgHead = stg.LoadHistory(1);
                     if (tgHead.Count != 1)
                         throw new System.Exception("SMOKE FAIL: tagpush head");
                     stg.CreateTag("v1", tgHead[0].CommitID, "release v1");
@@ -2080,9 +2134,9 @@ namespace KF.GitUI.Tests
                     if (!tgTexts.Any(t => t.StartsWith("Push tag to origin", StringComparison.Ordinal))
                         || !tgTexts.Any(t => t.StartsWith("Delete tag on origin", StringComparison.Ordinal)))
                         throw new System.Exception("SMOKE FAIL: tag push/delete menu missing");
-                    }
                 }
-                // 工作仓与 bare 仓均由 RemoteFixture.Dispose 清理
+                DeleteDir(tgDir);
+                DeleteDir(tgBare);
 
                 // 34) P1 提交模板/最近消息（RecentMessages 去重 + LoadCommitTemplate 文件读取 + 未配置 null）
                 var tmDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-template-repo");
@@ -2284,149 +2338,141 @@ namespace KF.GitUI.Tests
 
                 // 38) P2 blame（--porcelain 解析：归属提交/作者/内容 + 未提交行 0000 标记）
                 var blDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-blame-repo");
-                DeleteDir(blDir);
-                System.IO.Directory.CreateDirectory(blDir);
-                var gitExeC = s.Platform.Environment.GitExecutablePath;
-                RunCli(gitExeC, "init -b main", blDir, out var blErr, out var _);
-                RunCli(gitExeC, "config user.name smoke", blDir, out blErr, out var _);
-                RunCli(gitExeC, "config user.email smoke@local", blDir, out blErr, out var _);
-                RunCli(gitExeC, "config commit.gpgsign false", blDir, out blErr, out var _);
-                RunCli(gitExeC, "config core.autocrlf false", blDir, out blErr, out var _);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(blDir, "src.cs"), "line1\nline2\nline3\n");
-                RunCli(gitExeC, "add src.cs", blDir, out blErr, out var _);
-                RunCli(gitExeC, "commit -m first", blDir, out blErr, out var _);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(blDir, "src.cs"), "line1 CH\nline2 EDITED\nline3 CH\n");
-                using (var sbl = GitSession.Open(blDir))
+                using (var bf = RepoFixture.Create(blDir, s.Platform.Environment.GitExecutablePath))
                 {
-                    var blame = sbl.Blame("src.cs");
-                    if (blame.Count != 3)
-                        throw new System.Exception($"SMOKE FAIL: blame count={blame.Count} expect 3");
-                    // 工作区改 3 行（同 untracked 组）：LineNumber 必须逐行递增 1,2,3（组内 final 行号补偿）
-                    if (blame[0].LineNumber != 1 || blame[1].LineNumber != 2 || blame[2].LineNumber != 3)
-                        throw new System.Exception($"SMOKE FAIL: blame line numbers {blame[0].LineNumber},{blame[1].LineNumber},{blame[2].LineNumber} expect 1,2,3");
-                    if (blame.Count != 3 || blame[0].CommitShort != "00000000"
-                        || blame[1].Content != "line2 EDITED" || blame[1].LineNumber != 2)
-                        throw new System.Exception("SMOKE FAIL: blame edited line content");
-                    if (blame[2].CommitShort != "00000000")
-                        throw new System.Exception($"SMOKE FAIL: blame uncommitted marker={blame[2].CommitShort}");
-
-                    // 40x) S3-11 / B9 blame 选项 flag 映射 + B3 Date 解析。
+                    bf.Require("config core.autocrlf false");
+                    bf.WriteAndCommit("src.cs", "line1\nline2\nline3\n", "first");
+                    // 工作区改 3 行（不提交 → blame 应归未提交 0000…）
+                    bf.WriteFile("src.cs", "line1 CH\nline2 EDITED\nline3 CH\n");
+                    using (var sbl = GitSession.Open(bf.Dir))
                     {
-                        // flag 串必须与 git 语义一一对应（拼错 = blame 静默失效）
-                        if (GitBlameTask.BuildOptions(GitBlameOptions.Default) != string.Empty)
-                            throw new System.Exception("SMOKE FAIL: default blame options must be empty");
-                        if (GitBlameTask.BuildOptions(GitBlameOptions.IgnoreWhitespace) != "-w ")
-                            throw new System.Exception("SMOKE FAIL: -w mapping");
-                        if (GitBlameTask.BuildOptions(GitBlameOptions.DetectMoves) != "-M ")
-                            throw new System.Exception("SMOKE FAIL: -M mapping");
-                        if (GitBlameTask.BuildOptions(GitBlameOptions.IgnoreWhitespaceAndMoves) != "-w -M ")
-                            throw new System.Exception("SMOKE FAIL: -w -M mapping");
+                        var blame = sbl.Blame("src.cs");
+                        if (blame.Count != 3)
+                            throw new System.Exception($"SMOKE FAIL: blame count={blame.Count} expect 3");
+                        // 工作区改 3 行（同 untracked 组）：LineNumber 必须逐行递增 1,2,3（组内 final 行号补偿）
+                        if (blame[0].LineNumber != 1 || blame[1].LineNumber != 2 || blame[2].LineNumber != 3)
+                            throw new System.Exception($"SMOKE FAIL: blame line numbers {blame[0].LineNumber},{blame[1].LineNumber},{blame[2].LineNumber} expect 1,2,3");
+                        if (blame.Count != 3 || blame[0].CommitShort != "00000000"
+                            || blame[1].Content != "line2 EDITED" || blame[1].LineNumber != 2)
+                            throw new System.Exception("SMOKE FAIL: blame edited line content");
+                        if (blame[2].CommitShort != "00000000")
+                            throw new System.Exception($"SMOKE FAIL: blame uncommitted marker={blame[2].CommitShort}");
 
-                        // 未提交行：porcelain 仍输出 author-time（当前时间），
-                        // 故 Date 是「今天」而非空串——这是 git 的真实行为，
-                        // BlameLine.Date 只负责格式化，不做"未提交则清空"的特殊处理。
-                        if (!System.Text.RegularExpressions.Regex.IsMatch(blame[0].Date, @"^\d{4}-\d{2}-\d{2}$"))
-                            throw new System.Exception($"SMOKE FAIL: blame Date format: '{blame[0].Date}'");
-                        // AuthorTimeUnix > 0 时才格式化；<=0 必须给空串（防 1970 冒充有效日期）
-                        var zeroTime = new BlameLine { AuthorTimeUnix = 0 };
-                        if (zeroTime.Date != string.Empty)
-                            throw new System.Exception("SMOKE FAIL: zero AuthorTimeUnix must yield empty Date");
-                        var negTime = new BlameLine { AuthorTimeUnix = -5 };
-                        if (negTime.Date != string.Empty)
-                            throw new System.Exception("SMOKE FAIL: negative AuthorTimeUnix must yield empty Date");
-
-                        // -w 端到端：先提交基线，再改「仅空白」→ Default 应显示未提交、
-                        // -w 应显示已归属基线提交（这正是 -w 的存在意义）
-                        System.IO.File.WriteAllText(System.IO.Path.Combine(blDir, "src.cs"),
-                            "line1 CH\nline2 EDITED\nline3 CH\n");
-                        RunCli(sbl.Platform.Environment.GitExecutablePath, "add -A", blDir, out var bErr, out var _);
-                        RunCli(sbl.Platform.Environment.GitExecutablePath, "commit -q -m base", blDir, out bErr, out var _);
-                        RunCli(sbl.Platform.Environment.GitExecutablePath, "config commit.gpgsign false", blDir, out bErr, out var _);
-                        // 仅加行尾空格
-                        System.IO.File.WriteAllText(System.IO.Path.Combine(blDir, "src.cs"),
-                            "line1 CH \nline2 EDITED \nline3 CH \n");
-                        var blDefault = sbl.Blame("src.cs", GitBlameOptions.Default);
-                        var blIgnoreWs = sbl.Blame("src.cs", GitBlameOptions.IgnoreWhitespace);
-                        // Default：行尾空白算改动 → 归属未提交（0000…）
-                        if (blDefault.Count == 0 || blDefault[0].CommitShort != "00000000")
-                            throw new System.Exception("SMOKE FAIL: default blame should attribute whitespace edit to uncommitted");
-                        // -w：空白差异被忽略 → 归属基线提交（非 0000…）
-                        if (blIgnoreWs.Count == 0 || blIgnoreWs[0].CommitShort == "00000000")
-                            throw new System.Exception("SMOKE FAIL: -w blame should ignore whitespace-only change");
-                        // 已提交行现在有 author-time → Date 应为 yyyy-MM-dd 形态
-                        if (!System.Text.RegularExpressions.Regex.IsMatch(blIgnoreWs[0].Date, @"^\d{4}-\d{2}-\d{2}$"))
-                            throw new System.Exception($"SMOKE FAIL: committed line Date format: '{blIgnoreWs[0].Date}'");
-                    }
-
-                    // 38b) BlameWindow UITK 化（S0-2）后的关键不变量。
-                    // 原 IMGUI 实现每帧为每行重建 4 个 GUILayout（千行文件 = 4000 控件/帧），
-                    // 是 M5 矩阵 P0-b 硬伤；现在改用 ListView 行级虚拟化。
-                    // batchmode 无渲染循环，故此处断言「结构与数据绑定」而非视觉呈现：
-                    //   - 窗口能构造 GUI（CreateGUI 不抛）
-                    //   - 作者取色是纯函数且稳定（同作者永远同色 —— B2 的核心性质）
-                    //   - tooltip 文案格式含 hash/author/summary（B4）
-                    {
-                        var w = ScriptableObject.CreateInstance<BlameWindow>();
-                        w.ShowUtility();
-                        try
+                        // 40x) S3-11 / B9 blame 选项 flag 映射 + B3 Date 解析。
                         {
-                            var a1 = BlameAuthorColor.For("alice");
-                            var a2 = BlameAuthorColor.For("alice");
-                            var b1 = BlameAuthorColor.For("bob");
-                            if (a1 != a2)
-                                throw new System.Exception("SMOKE FAIL: BlameAuthorColor unstable for same author");
-                            if (a1 == b1)
-                                throw new System.Exception("SMOKE FAIL: BlameAuthorColor collision between alice/bob");
-                            if (a1.a < 0.99f)
-                                throw new System.Exception("SMOKE FAIL: BlameAuthorColor alpha should be opaque");
+                            // flag 串必须与 git 语义一一对应（拼错 = blame 静默失效）
+                            if (GitBlameTask.BuildOptions(GitBlameOptions.Default) != string.Empty)
+                                throw new System.Exception("SMOKE FAIL: default blame options must be empty");
+                            if (GitBlameTask.BuildOptions(GitBlameOptions.IgnoreWhitespace) != "-w ")
+                                throw new System.Exception("SMOKE FAIL: -w mapping");
+                            if (GitBlameTask.BuildOptions(GitBlameOptions.DetectMoves) != "-M ")
+                                throw new System.Exception("SMOKE FAIL: -M mapping");
+                            if (GitBlameTask.BuildOptions(GitBlameOptions.IgnoreWhitespaceAndMoves) != "-w -M ")
+                                throw new System.Exception("SMOKE FAIL: -w -M mapping");
 
-                            var tip = string.Format(I18n.L(I18n.Keys.BlameTooltip),
-                                "abc12345", "alice", "fix: something");
-                            if (!tip.Contains("abc12345") || !tip.Contains("alice") || !tip.Contains("fix: something"))
-                                throw new System.Exception($"SMOKE FAIL: BlameTooltip format missing parts: {tip}");
+                            // 未提交行：porcelain 仍输出 author-time（当前时间），
+                            // 故 Date 是「今天」而非空串——这是 git 的真实行为，
+                            // BlameLine.Date 只负责格式化，不做"未提交则清空"的特殊处理。
+                            if (!System.Text.RegularExpressions.Regex.IsMatch(blame[0].Date, @"^\d{4}-\d{2}-\d{2}$"))
+                                throw new System.Exception($"SMOKE FAIL: blame Date format: '{blame[0].Date}'");
+                            // AuthorTimeUnix > 0 时才格式化；<=0 必须给空串（防 1970 冒充有效日期）
+                            var zeroTime = new BlameLine { AuthorTimeUnix = 0 };
+                            if (zeroTime.Date != string.Empty)
+                                throw new System.Exception("SMOKE FAIL: zero AuthorTimeUnix must yield empty Date");
+                            var negTime = new BlameLine { AuthorTimeUnix = -5 };
+                            if (negTime.Date != string.Empty)
+                                throw new System.Exception("SMOKE FAIL: negative AuthorTimeUnix must yield empty Date");
+
+                            // -w 端到端：先提交基线，再改「仅空白」→ Default 应显示未提交、
+                            // -w 应显示已归属基线提交（这正是 -w 的存在意义）
+                            bf.WriteAndCommit("src.cs", "line1 CH\nline2 EDITED\nline3 CH\n", "base");
+                            // 仅加行尾空格
+                            bf.WriteFile("src.cs", "line1 CH \nline2 EDITED \nline3 CH \n");
+                            var blDefault = sbl.Blame("src.cs", GitBlameOptions.Default);
+                            var blIgnoreWs = sbl.Blame("src.cs", GitBlameOptions.IgnoreWhitespace);
+                            // Default：行尾空白算改动 → 归属未提交（0000…）
+                            if (blDefault.Count == 0 || blDefault[0].CommitShort != "00000000")
+                                throw new System.Exception("SMOKE FAIL: default blame should attribute whitespace edit to uncommitted");
+                            // -w：空白差异被忽略 → 归属基线提交（非 0000…）
+                            if (blIgnoreWs.Count == 0 || blIgnoreWs[0].CommitShort == "00000000")
+                                throw new System.Exception("SMOKE FAIL: -w blame should ignore whitespace-only change");
+                            // 已提交行现在有 author-time → Date 应为 yyyy-MM-dd 形态
+                            if (!System.Text.RegularExpressions.Regex.IsMatch(blIgnoreWs[0].Date, @"^\d{4}-\d{2}-\d{2}$"))
+                                throw new System.Exception($"SMOKE FAIL: committed line Date format: '{blIgnoreWs[0].Date}'");
                         }
-                        finally { w.Close(); }
+
+                        // 38b) BlameWindow UITK 化（S0-2）后的关键不变量。
+                        // 原 IMGUI 实现每帧为每行重建 4 个 GUILayout（千行文件 = 4000 控件/帧），
+                        // 是 M5 矩阵 P0-b 硬伤；现在改用 ListView 行级虚拟化。
+                        {
+                            var w = ScriptableObject.CreateInstance<BlameWindow>();
+                            w.ShowUtility();
+                            try
+                            {
+                                // 行模板四列齐全 + 虚拟化参数
+                                var row = w.GetType().GetMethod("MakeRow",
+                                    System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                                if (row == null)
+                                    throw new System.Exception("SMOKE FAIL: BlameWindow.MakeRow missing");
+                                var blameRowEl = row.Invoke(w, null) as VisualElement;
+                                if (blameRowEl == null)
+                                    throw new System.Exception("SMOKE FAIL: MakeRow returned null");
+                                foreach (var want in new[] { "line", "commit", "date", "author", "content" })
+                                    if (blameRowEl.Q<Label>(want) == null)
+                                        throw new System.Exception($"SMOKE FAIL: blame row column missing: {want}");
+                                // 作者取色是纯函数且稳定（同作者永远同色 —— B2 的核心性质）
+                                var a1 = BlameAuthorColor.For("alice");
+                                var a2 = BlameAuthorColor.For("alice");
+                                var b1 = BlameAuthorColor.For("bob");
+                                if (a1 != a2)
+                                    throw new System.Exception("SMOKE FAIL: BlameAuthorColor unstable for same author");
+                                if (a1 == b1)
+                                    throw new System.Exception("SMOKE FAIL: BlameAuthorColor collision between alice/bob");
+                                if (a1.a < 0.99f)
+                                    throw new System.Exception("SMOKE FAIL: BlameAuthorColor alpha should be opaque");
+                                // tooltip 文案格式含 hash/author/summary（B4）
+                                var tip = string.Format(I18n.L(I18n.Keys.BlameTooltip),
+                                    "abc12345", "alice", "fix: something");
+                                if (!tip.Contains("abc12345") || !tip.Contains("alice") || !tip.Contains("fix: something"))
+                                    throw new System.Exception($"SMOKE FAIL: BlameTooltip format missing parts: {tip}");
+                            }
+                            finally { w.Close(); }
+                        }
                     }
                 }
-                DeleteDir(blDir);
+                // 仓由 RepoFixture 的 Dispose 清理
 
                 // 39) M3 双击文件联动数据管道（HEAD vs 工作区 单文件 diff → Rows；OpenFileDiff 内部同路径）
                 var dblDir = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-dblclick-repo");
-                DeleteDir(dblDir);
-                System.IO.Directory.CreateDirectory(dblDir);
-                var gitExeD = s.Platform.Environment.GitExecutablePath;
-                RunCli(gitExeD, "init -b main", dblDir, out var dbErr, out var _);
-                RunCli(gitExeD, "config user.name smoke", dblDir, out dbErr, out var _);
-                RunCli(gitExeD, "config user.email smoke@local", dblDir, out dbErr, out var _);
-                RunCli(gitExeD, "config commit.gpgsign false", dblDir, out dbErr, out var _);
-                RunCli(gitExeD, "config core.autocrlf false", dblDir, out dbErr, out var _);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(dblDir, "d.txt"), "old content\n");
-                RunCli(gitExeD, "add d.txt", dblDir, out dbErr, out var _);
-                RunCli(gitExeD, "commit -m base", dblDir, out dbErr, out var _);
-                System.IO.File.WriteAllText(System.IO.Path.Combine(dblDir, "d.txt"), "new content\n");
-                using (var sdb = GitSession.Open(dblDir))
+                using (var dbf = RepoFixture.Create(dblDir, s.Platform.Environment.GitExecutablePath))
                 {
-                    var dbTask = GitDiffTask.Raw(sdb.Platform, "HEAD -- " + GitDiffTask.JoinPaths(new[] { "d.txt" }))
-                        .Configure(sdb.Platform.ProcessManager);
-                    var dbOut = dbTask.RunSynchronously();
-                    if (!dbTask.Successful || string.IsNullOrEmpty(dbOut))
-                        throw new System.Exception("SMOKE FAIL: dblclick diff empty");
-                    var dbRows = DiffRows.Build(UnifiedDiffParser.Parse(dbOut));
-                    // 单文件单行改：header + hunk header + old + new = 4
-                    var dbKinds = string.Join(",", dbRows.Select(r => r.Kind.ToString()));
-                    if (dbRows.Count != 4)
-                        throw new System.Exception($"SMOKE FAIL: dblclick rows={dbRows.Count} expect 4: {dbKinds}");
-                    if (dbRows[0].Kind != DiffRowKind.FileHeader
-                        || dbRows[1].Kind != DiffRowKind.HunkHeader)
-                        throw new System.Exception("SMOKE FAIL: dblclick header/hunk: " + dbKinds);
-                    if (dbRows[2].Kind != DiffRowKind.Old
-                        || !dbRows[2].RichText.Contains("old") || !dbRows[2].RichText.Contains("content"))
-                        throw new System.Exception($"SMOKE FAIL: dblclick old row: {dbKinds} | {dbRows[2].RichText}");
-                    if (dbRows[3].Kind != DiffRowKind.New
-                        || !dbRows[3].RichText.Contains("new") || !dbRows[3].RichText.Contains("content"))
-                        throw new System.Exception("SMOKE FAIL: dblclick new row: " + dbKinds);
+                    dbf.Require("config core.autocrlf false");
+                    dbf.WriteAndCommit("d.txt", "old content\n", "base");
+                    dbf.WriteFile("d.txt", "new content\n");
+                    using (var sdb = GitSession.Open(dbf.Dir))
+                    {
+                        var dbTask = GitDiffTask.Raw(sdb.Platform, "HEAD -- " + GitDiffTask.JoinPaths(new[] { "d.txt" }))
+                            .Configure(sdb.Platform.ProcessManager);
+                        var dbOut = dbTask.RunSynchronously();
+                        if (!dbTask.Successful || string.IsNullOrEmpty(dbOut))
+                            throw new System.Exception("SMOKE FAIL: dblclick diff empty");
+                        var dbRows = DiffRows.Build(UnifiedDiffParser.Parse(dbOut));
+                        // 单文件单行改：header + hunk header + old + new = 4
+                        var dbKinds = string.Join(",", dbRows.Select(r => r.Kind.ToString()));
+                        if (dbRows.Count != 4)
+                            throw new System.Exception($"SMOKE FAIL: dblclick rows={dbRows.Count} expect 4: {dbKinds}");
+                        if (dbRows[0].Kind != DiffRowKind.FileHeader
+                            || dbRows[1].Kind != DiffRowKind.HunkHeader)
+                            throw new System.Exception("SMOKE FAIL: dblclick header/hunk: " + dbKinds);
+                        if (dbRows[2].Kind != DiffRowKind.Old
+                            || !dbRows[2].RichText.Contains("old") || !dbRows[2].RichText.Contains("content"))
+                            throw new System.Exception($"SMOKE FAIL: dblclick old row: {dbKinds} | {dbRows[2].RichText}");
+                        if (dbRows[3].Kind != DiffRowKind.New
+                            || !dbRows[3].RichText.Contains("new") || !dbRows[3].RichText.Contains("content"))
+                            throw new System.Exception("SMOKE FAIL: dblclick new row: " + dbKinds);
+                    }
                 }
-                DeleteDir(dblDir);
+                // 仓由 RepoFixture 的 Dispose 清理
 
                 // 40) M3 hunk 操作 UI 接线：DiffViewer.BuildHunkActions（Stage/Revert）+ DiffRows.FileIndex
                 var hkDiff = "diff --git a/h.txt b/h.txt\n--- a/h.txt\n+++ b/h.txt\n"
@@ -2604,16 +2650,26 @@ namespace KF.GitUI.Tests
             //      （其作用域与生命周期都不同，借用来写夹具会让两者互相牵动）。
             {
                 using (var caRoot = GitSession.Open(Environment.CurrentDirectory))
-                using (var caf = RepoFixture.Create(
-                    System.IO.Path.Combine(
-                        System.IO.Path.GetDirectoryName(caRoot.ProjectPath), "e2e-commit-all-repo"),
-                    caRoot.Platform.Environment.GitExecutablePath))
                 {
-                    caf.WriteAndCommit("tracked.txt", "v1\n", "seed");
+                    var caDir = System.IO.Path.Combine(
+                        System.IO.Path.GetDirectoryName(caRoot.ProjectPath), "e2e-commit-all-repo");
+                    DeleteDir(caDir);
+                    System.IO.Directory.CreateDirectory(caDir);
+                    var caExe = caRoot.Platform.Environment.GitExecutablePath;
+                    RunCli(caExe, "init -b main", caDir, out var caErr, out var _);
+                    RunCli(caExe, "config user.name smoke", caDir, out caErr, out var _);
+                    RunCli(caExe, "config user.email smoke@local", caDir, out caErr, out var _);
+                    RunCli(caExe, "config commit.gpgsign false", caDir, out caErr, out var _);
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(caDir, "tracked.txt"), "v1\n");
+                    using (var ca = GitSession.Open(caDir))
+                    {
+                        ca.Stage(new[] { "tracked.txt" });
+                        ca.Commit("seed", null, false, false, false);
+                    }
                     // 改一个已跟踪文件 + 新增一个未跟踪文件
-                    caf.WriteFile("tracked.txt", "v2\n");
-                    caf.WriteFile("newfile.txt", "untracked\n");
-                    using (var ca = GitSession.Open(caf.Dir))
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(caDir, "tracked.txt"), "v2\n");
+                    System.IO.File.WriteAllText(System.IO.Path.Combine(caDir, "newfile.txt"), "untracked\n");
+                    using (var ca = GitSession.Open(caDir))
                     {
                         ca.StageTracked();   // ← C10 的动作
                         var st = ca.LoadStatus();
@@ -2637,7 +2693,7 @@ namespace KF.GitUI.Tests
                         if (hist.Count == 0 || hist[0].Summary != "commit all")
                             throw new System.Exception("SMOKE FAIL: commit all did not land");
                     }
-                    // 清理由 RepoFixture 的 Dispose 负责（using 作用域结束即删仓）
+                    DeleteDir(caDir);
                 }
             }
 
