@@ -249,7 +249,8 @@ namespace KF.GitUI
         /// <summary>
         /// 把任意 revision（hash / 短 hash / 分支名 / tag / HEAD~2 …）解析成完整 commit id。
         /// S4-7 Go to hash/ref 用（FindRevisionCommitId 只认 ref 名，覆盖不了这些形态）。
-        /// 失败返回 null（调用方据此提示"找不到"）。
+        /// 失败返回 null（调用方据此提示"找不到"）——走 RunOp 统一失败形态，
+        /// 不自带 try/catch（那会与 RunOp 的约定分叉）。
         /// </summary>
         public string ResolveRevision(string revision)
         {
@@ -262,16 +263,17 @@ namespace KF.GitUI
             {
                 output = task.RunSynchronously();
             }
-            catch (Exception)
+            catch (ProcessException ex)
             {
-                // git 对无效 revision 是进程非零退出 + stderr，底层抛 ProcessException；
-                // 转成语义化 null（调用方只关心"能不能解析"）。
-                return null;
+                // 与 RunOp 同一约定：ProcessException → InvalidOperationException；
+                // 本方法语义是"解析不了返回 null"，故接住后转 null。
+                throw new InvalidOperationException("git rev-parse failed:\n" + ex.Message, ex);
             }
-            if (!task.Successful || output == null) return null;
-            var id = (output.ToString() ?? string.Empty).Trim();
-            // 兜一层形状校验：%H 输出恒为 40 位十六进制（短 hash 场景此处不会被走到）
-            return id.Length >= 7 && id.Length <= 64 ? id : null;
+            if (!task.Successful || output == null)
+                throw new InvalidOperationException("git rev-parse failed"
+                    + (string.IsNullOrEmpty(task.Errors) ? " (exit code non-zero)" : ":\n" + task.Errors));
+            var id = output.ToString()?.Trim();
+            return id != null && id.Length >= 7 && id.Length <= 64 ? id : null;
         }
 
         private string FindRevisionCommitId(string revision)
@@ -1161,11 +1163,12 @@ namespace KF.GitUI
             {
                 output = task.RunSynchronously();
             }
-            catch (Exception ex)
+            catch (ProcessException ex)
             {
                 // git 对「该提交无此文件」是以进程非零退出 + stderr 报错的
                 // （fatal: path 'x' does not exist in '<sha>'），底层抛的是 ProcessException。
-                // 转成语义化异常：调用方（B6 行悬停）只需知道"此提交没这个文件"。
+                // 与 RunOp 同约定转成 InvalidOperationException；调用方（B6 行悬停）
+                // 只需知道"此提交没这个文件"。
                 throw new InvalidOperationException(
                     "git show " + commitId + ":" + path + " failed: " + ex.Message, ex);
             }
