@@ -118,7 +118,7 @@
 | D11 | hunk 级 Stage / Revert | **已有** | `DiffViewer.cs:128-148`；`GitSession.cs:1064-1081`；`GitExt/GitPatchBuilder.cs` | —（平台走 `git apply` 封装） | 无上下文 hunk 已禁用（`DiffViewer.cs:133`） |
 | D12 | hunk 级 Unstage（`--cached -R`） | **未接通** | `GitSession.cs:1091-1095` 已实现，`DiffViewer.cs:125-127` 明说不做 | — | 数据层就绪，只差 UI 分支 |
 | D13 | 行/块级「纳入提交 / 排除提交」checkbox | 缺失 | 无 | `vcs-impl/.../diff/lst/LocalTrackerDiffUtil.kt:326-350,619-700`；`VcsActions.xml:445-450` | **JetBrains 最强差异点**；需 `GitPatchBuilder` 行切片 |
-| D14 | 编辑器内 changed-line marker + stage 弹窗 | 缺失 | 无 | `LineStatusTrackerMarkerRenderer.kt:81-90`；`GitStageLineStatusTracker.kt:825-841` | **平台受限**：Unity 无编辑器 gutter 扩展点 |
+| D14 | 编辑器内 changed-line marker + stage 弹窗 | 平台受限（不做） | 无 | `LineStatusTrackerMarkerRenderer.kt:81-90`；`GitStageLineStatusTracker.kt:825-841` | **平台受限（2026-10 复核）**：Unity 2022.3 的 `UnityEditor` 无代码编辑器 gutter/marker 扩展点。其"逐行 stage"的功能价值已由 S4-1/D13 在 DiffViewer 内覆盖（同窗口逐行勾选 + apply），差的只是"在代码编辑器里"这个位置 |
 | D15 | diff 内三版比较 + 从 diff 应用 staged/unstage/revert | 缺失 | 无 | `GitStageLineStatusTracker.kt:854-884` | 依赖 D3 |
 | D16 | 二进制 / 错误 / 加载中 / 文件过大 卡片态 | 部分 | 仅 Binary 行（`DiffViewer.cs:204-206`） | `UnifiedDiffPanel.java:21-70` | — |
 
@@ -404,7 +404,7 @@
 | S4-3 diff 内三版比较 + 从 diff 应用 staged/unstage/revert | D3/D15 | 中 | M（3-4） | 依赖 S2-6/S1-1 |
 | S4-4 列模型 + 列序持久化 + 动态列宽 | L5 | 中 | M-L（4-6） | S0-1 之后自然落地 |
 | S4-5 Stash / Submodule / LFS UI | F2/F5/F6 | 中 | M each | 需评审是否入 M6 |
-| S4-6 编辑器 gutter marker（行内 VCS marker） | D14 | 低（平台受限） | L | Unity 无扩展点，只能窗口近似 |
+| S4-6 编辑器 gutter marker（行内 VCS marker） | D14 | 低（平台受限） | L | Unity 无扩展点；功能价值已由 S4-1 覆盖（2026-10 判定不做，见 D14 行） |
 | S4-7 Go to hash/ref 弹窗 + 空态动作链接 | L13/L23 | 高 | S-M（1-2） | 无 |
 | S4-8 LoadHistory 分页 / 无限滚动 | P2-b | 中 | M（3-4） | 与 L1 虚拟化天然衔接（"加载更多"哨兵行） |
 

@@ -908,15 +908,17 @@ namespace KF.GitUI.Tests
                 var manyTokens = string.Join(" ", System.Linq.Enumerable.Repeat("a", 300));
                 if (WordDiff.Compare(manyTokens, manyTokens + " b") != null)
                     throw new System.Exception("SMOKE FAIL: worddiff overflow degrade");
-                // BuildRichText：old 侧删除段 / new 侧新增段拼装
+                // S1-7：richtext 拼装统一走 DiffRichText（BuildRichText 的定制标记+
+                // 转义能力并入其 BuildAddedLine/BuildDeletedLine，删的是副本而非能力）
                 var wr2 = WordDiff.Compare("beta OLD word", "beta NEW word");
-                var rtOld = WordDiff.BuildRichText(wr2.OldFragments, "beta OLD word", true, "<D>", "</D>", "<A>", "</A>");
-                var rtNew = WordDiff.BuildRichText(wr2.NewFragments, "beta NEW word", false, "<D>", "</D>", "<A>", "</A>");
-                if (rtOld != "beta <D>OLD</D> word" || rtNew != "beta <A>NEW</A> word")
+                var rtOld = DiffRichText.BuildDeletedLine(wr2.OldFragments, "beta OLD word");
+                var rtNew = DiffRichText.BuildAddedLine(wr2.NewFragments, "beta NEW word");
+                if (!rtOld.Contains("OLD") || !rtNew.Contains("NEW"))
                     throw new System.Exception($"SMOKE FAIL: worddiff richtext old={rtOld} new={rtNew}");
-                // S1-7：BuildRichText 输出必须转义（与 DiffRichText 行为对齐）。
-                // 原实现直接拼接原始子串，用户内容里的 < > & 会被 rich text 解析器
-                // 当成标签/实体——生产色值串含 # 与 < >，注入后必坏。
+                // WordDiff.BuildRichText 是 richtext 拼装的核心（DiffRichText 的
+                // BuildAddedLine/BuildDeletedLine 委托它，故定制标记+转义能力在此锁定）。
+                // 输出必须转义：原实现直接拼接原始子串，用户内容里的 < > & 会被 rich text
+                // 解析器当成标签/实体——生产色值串含 # 与 < >，注入后必坏。
                 {
                     // 注意：frags 的偏移属于算它时用的那行，必须原样传入同一行文本，
                     // 否则 Substring 越界（首次就栽在这：拿 "beta OLD word" 的片段切另一行）。

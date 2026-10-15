@@ -38,31 +38,17 @@ namespace KF.GitUI
         /// <summary>整条旧行（删除侧）→ rich text：按片段拼装，Deleted 段仅套红底。</summary>
         public static string BuildDeletedLine(List<DiffFragment> oldFragments, string oldLine)
         {
-            var sb = new StringBuilder(oldLine.Length + 64);
-            foreach (var f in oldFragments)
-            {
-                var seg = Escape(oldLine.Substring(f.OldStart, f.OldLength));
-                if (f.Kind == DiffFragmentKind.Deleted)
-                    sb.Append("<mark=").Append(DeletedBackground).Append('>').Append(seg).Append("</mark>");
-                else
-                    sb.Append(seg);
-            }
-            return sb.ToString();
+            return WordDiff.BuildRichText(oldFragments, oldLine, true,
+                "<mark=" + DeletedBackground + ">", "</mark>",
+                "<mark=" + AddedBackground + ">", "</mark>");
         }
 
         /// <summary>整条新行（新增侧）→ rich text：Added 段仅套绿底。</summary>
         public static string BuildAddedLine(List<DiffFragment> newFragments, string newLine)
         {
-            var sb = new StringBuilder(newLine.Length + 64);
-            foreach (var f in newFragments)
-            {
-                var seg = Escape(newLine.Substring(f.NewStart, f.NewLength));
-                if (f.Kind == DiffFragmentKind.Added)
-                    sb.Append("<mark=").Append(AddedBackground).Append('>').Append(seg).Append("</mark>");
-                else
-                    sb.Append(seg);
-            }
-            return sb.ToString();
+            return WordDiff.BuildRichText(newFragments, newLine, false,
+                "<mark=" + DeletedBackground + ">", "</mark>",
+                "<mark=" + AddedBackground + ">", "</mark>");
         }
 
         /// <summary>上下文/纯行 → rich text（仅转义，不套标记）。</summary>
