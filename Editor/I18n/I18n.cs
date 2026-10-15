@@ -178,6 +178,11 @@ namespace KF.GitUI
                 [Keys.AuthorColumnTitle] = "Author",
                 [Keys.DateColumnTitle] = "Date",
                 [Keys.GraphColumnsMenu] = "Columns",
+                [Keys.DiffStageSelectedLines] = "Stage selected lines",
+                [Keys.DiffUnstageSelectedLines] = "Unstage selected lines",
+                [Keys.DiffRevertSelectedLines] = "Revert selected lines",
+                // {0} = 勾选的行数
+                [Keys.DiffLineSelectHint] = "{0} line(s) selected.",
                 [Keys.DetailContainedIn] = "Contained in branches",
                 [Keys.DetailContainedNone] = "Contained in branches: (none)",
                 [Keys.BlameIgnoreWhitespace] = "Ignore Whitespace (-w)",

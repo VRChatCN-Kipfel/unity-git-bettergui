@@ -2309,6 +2309,77 @@ namespace KF.GitUI.Tests
                                 if (string.IsNullOrEmpty(workDiff))
                                     throw new System.Exception("SMOKE FAIL: linepatch worktree should still hold SEVEN");
                             }
+
+                    // 52) S4-1 session 入口：ApplyLines（挑行 → 只 stage 该行）
+                    {
+                        var alDir = System.IO.Path.Combine(
+                            System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-applylines-repo");
+                        using (var alf = RepoFixture.Create(alDir, s.Platform.Environment.GitExecutablePath))
+                        {
+                            alf.Require("config core.autocrlf false");
+                            alf.WriteAndCommit("f.txt",
+                                "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n", "seed");
+                            alf.WriteFile("f.txt",
+                                "l1\nl2\nTHREE\nl4\nl5\nl6\nSEVEN\nl8\nl9\nl10\n");
+                            using (var sal = GitSession.Open(alf.Dir))
+                            {
+                                // Stage 基准 = 索引 vs 工作区（不是 HEAD vs 工作区）
+                                var diff = sal.RunUnstagedDiffForPath("f.txt");
+                                if (string.IsNullOrEmpty(diff))
+                                    throw new System.Exception("SMOKE FAIL: applylines unstaged diff empty");
+                                if (!diff.Contains("@@ -") || diff.Contains("@@ -3 +3 @@"))
+                                    throw new System.Exception("SMOKE FAIL: applylines diff must carry context:\n" + diff);
+                                var lines = GitLinePatchBuilder.ParseHunkLines(diff, 0, 0);
+                                var old3 = lines.FirstOrDefault(l =>
+                                    l.Kind == PatchLineKind.Old && l.OldLineNo == 3);
+                                if (old3 == null)
+                                    throw new System.Exception("SMOKE FAIL: applylines line 3 not found");
+                                if (!lines.Any(l => l.Kind == PatchLineKind.Context))
+                                    throw new System.Exception("SMOKE FAIL: applylines diff has no context lines:\n" + diff);
+                                var builtPatch = GitLinePatchBuilder.BuildLinePatch(diff, 0, 0,
+                                    new HashSet<int> { old3.Index });
+                                if (string.IsNullOrEmpty(builtPatch) || !builtPatch.Contains("@@"))
+                                    throw new System.Exception("SMOKE FAIL: applylines built patch has no hunk:\n"
+                                        + builtPatch + "\n--- picked index=" + old3.Index
+                                        + " total lines=" + lines.Count);
+                                // 上下文必须被带进 patch（否则 git apply 无法定位）
+                                if (!builtPatch.Contains(" l1") || !builtPatch.Contains(" l4"))
+                                    throw new System.Exception("SMOKE FAIL: applylines patch must carry context:\n"
+                                        + builtPatch + "\n--- context kinds: "
+                                        + string.Join(",", lines.Select(l => l.Kind + "@" + l.Index)));
+                                // BuildLinePatch 必须确定性（同输入同输出）
+                                var builtAgain = GitLinePatchBuilder.BuildLinePatch(diff, 0, 0,
+                                    new HashSet<int> { old3.Index });
+                                if (!string.Equals(builtPatch, builtAgain, System.StringComparison.Ordinal))
+                                    throw new System.Exception("SMOKE FAIL: applylines BuildLinePatch not deterministic:\n1st:\n"
+                                        + builtPatch + "\n2nd:\n" + builtAgain);
+                                sal.ApplyLines(diff, 0, 0, new HashSet<int> { old3.Index }, GitApplyMode.Stage);
+                                var staged = sal.RunCachedDiffForPathUnified0("f.txt");
+                                if (string.IsNullOrEmpty(staged) || !staged.Contains("THREE") || staged.Contains("SEVEN"))
+                                    throw new System.Exception("SMOKE FAIL: applylines staged wrong:\n" + staged);
+                                var work = sal.RunWorktreeDiffForPathUnified0("f.txt");
+                                if (string.IsNullOrEmpty(work) || !work.Contains("SEVEN"))
+                                    throw new System.Exception("SMOKE FAIL: applylines worktree should still hold SEVEN");
+
+                                // Unstage 反向：把刚 stage 的 THREE 撤出索引。
+                                // 必须用带上下文的 --cached diff：U0 没有 ' ' 行可当上下文，
+                                // 行级 patch 会因无法定位而被 git apply 拒绝。
+                                var cachedDiff = sal.RunCachedDiffForPath("f.txt");
+                                if (string.IsNullOrEmpty(cachedDiff)
+                                    || !GitPatchBuilder.HunkHasContext(cachedDiff, 0, 0))
+                                    throw new System.Exception("SMOKE FAIL: applylines cached diff must carry context:\n" + cachedDiff);
+                                var clines = GitLinePatchBuilder.ParseHunkLines(cachedDiff, 0, 0);
+                                var stagedOld = clines.FirstOrDefault(l => l.Selectable);
+                                if (stagedOld == null)
+                                    throw new System.Exception("SMOKE FAIL: applylines no staged line to unstage");
+                                sal.ApplyLines(cachedDiff, 0, 0,
+                                    new HashSet<int> { stagedOld.Index }, GitApplyMode.Unstage);
+                                var staged2 = sal.RunCachedDiffForPathUnified0("f.txt");
+                                if (!string.IsNullOrEmpty(staged2))
+                                    throw new System.Exception("SMOKE FAIL: applylines unstage should empty the index:\n" + staged2);
+                            }
+                        }
+                    }
                         }
                     }
                             }

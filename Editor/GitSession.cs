@@ -1320,6 +1320,53 @@ namespace KF.GitUI
             }
         }
 
+        /// <summary>
+        /// 行级 selective staging（S4-1 / D13）：挑 hunk 内指定行 → git apply 三态。
+        /// 与 <see cref="ApplyHunk"/> 同形，差别只在切片粒度（行 vs 整块）。
+        /// </summary>
+        /// <param name="diffOutput">git diff 完整输出（基准须与 mode 匹配：
+        /// Stage/Revert 用「索引 vs 工作区」diff；Unstage 用 --cached diff）。
+        /// 且必须是**带上下文**的 diff（默认 unified）：U0 输出没有 ' ' 上下文行，
+        /// 切出的 patch 无法被 git apply 定位。</param>
+        /// <param name="lineIndices">GitLinePatchBuilder.ParseHunkLines 给出的行 Index 集合。</param>
+        /// <exception cref="InvalidOperationException">patch 提取失败或 git apply 失败（RunOp 统一包装）。</exception>
+        public void ApplyLines(string diffOutput, int fileIndex, int hunkIndex,
+            System.Collections.Generic.ICollection<int> lineIndices, GitApplyMode mode)
+        {
+            var patch = GitLinePatchBuilder.BuildLinePatch(diffOutput, fileIndex, hunkIndex, lineIndices);
+            if (patch == null)
+                throw new InvalidOperationException("git apply failed: no selectable line in the picked set");
+            // 行级 patch 无上下文行 → git apply 必失败（无法定位）。根因几乎总是
+            // 调用方传了 U0（--unified=0）diff：其 hunk 没有 ' ' 行可当上下文。
+            // 这里是契约违背，不是 patch 损坏——故在写盘前拦住并说清。
+            if (!GitPatchBuilder.HunkHasContext(diffOutput, fileIndex, hunkIndex))
+                throw new InvalidOperationException(
+                    "git apply failed: line patch needs context lines, but the diff carries none"
+                    + " (a --unified=0 diff cannot feed ApplyLines; use a context-bearing diff)");
+            var patchPath = System.IO.Path.Combine(
+                System.IO.Directory.Exists(System.IO.Path.Combine(projectPath, ".git"))
+                    ? System.IO.Path.Combine(projectPath, ".git")
+                    : System.IO.Path.GetTempPath(),
+                "kf-gitui-line.patch");
+            // LF + 无 BOM（CRLF 会让 git apply 报 corrupt patch——实测）
+            var lf = patch.Replace("\r\n", "\n").Replace('\r', '\n');
+            if (!lf.EndsWith("\n", System.StringComparison.Ordinal)) lf += "\n";
+            System.IO.File.WriteAllText(patchPath, lf, new System.Text.UTF8Encoding(false));
+            try
+            {
+                RunOp("git apply", new GitApplyTask(platform, patchPath, mode).Configure(platform.ProcessManager));
+            }
+            catch (Exception ex)
+            {
+                // 诊断友好：patch 内容附进异常（行级 apply 失败多为上下文漂移）
+                string patchInfo;
+                try { patchInfo = System.IO.File.ReadAllText(patchPath); }
+                catch { patchInfo = "<unreadable>"; }
+                throw new InvalidOperationException(ex.Message + "\n[patch]\n" + patchInfo
+                    + "\n[input diff]\n" + (diffOutput ?? "<null>"), ex);
+            }
+        }
+
         /// <summary>便捷：对工作区单个文件执行 hunk 级 Stage/Revert（内部先取 git diff）。</summary>
         public void ApplyWorktreeHunk(string path, int hunkIndex, GitApplyMode mode)
         {
@@ -1387,6 +1434,17 @@ namespace KF.GitUI
         public string RunCachedDiffForPathUnified0(string path)
         {
             return RunDiffRaw("--cached --unified=0 -- " + GitDiffTask.JoinPaths(new[] { path }));
+        }
+
+        /// <summary>
+        /// 单文件已暂存 diff，带默认上下文（索引 vs HEAD）：行级 patch 的切片来源（S4-1 / D13）。
+        /// <see cref="RunCachedDiffForPathUnified0"/> 的 U0 输出**不能**用于
+        /// <see cref="ApplyLines"/>：U0 的 hunk 无 ' ' 上下文行，BuildLinePatch 无从取上下文，
+        /// 产出的 patch 无法被 git apply 定位（实测 exit=1 "patch does not apply"）。
+        /// </summary>
+        public string RunCachedDiffForPath(string path)
+        {
+            return RunDiffRaw("--cached -- " + GitDiffTask.JoinPaths(new[] { path }));
         }
 
         /// <summary>

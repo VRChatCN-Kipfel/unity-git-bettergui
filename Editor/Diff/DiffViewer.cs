@@ -27,6 +27,10 @@ namespace KF.GitUI
         /// <summary>hunk 操作用的 diff（--unified=0：相邻改动各自成 hunk，切片定位更稳）。
         /// 与 diffOutput（显示用，带上下文）分离：S1-2。为空时回退用 diffOutput。</summary>
         private string hunkDiffOutput;
+        /// <summary>行级勾选/ApplyLines 用的 diff（带上下文；Stage=索引 vs 工作区，
+        /// Unstage=--cached）。与 hunk 级操作的 U0 通道刻意分离：行级 patch 需要
+        /// ' ' 上下文行才能被 git apply 定位（U0 无上下文 → apply 必失败）。</summary>
+        private string lineDiffOutput;
         private bool worktreeMode;
         private bool stagedView;
         internal string currentFilePath; // S2-5：reloader 靠它定位要关闭的旧窗口
@@ -101,6 +105,10 @@ namespace KF.GitUI
             // 而 U0 无上下文。故双路：显示 U3、操作 U0。
             if (!string.IsNullOrEmpty(filePath) && session != null)
                 w.CollectHunkDiff();
+            // S4-1 / D13：行级勾选用带上下文 diff 单独采集（Unstage 的基准是 --cached，
+            // 与 hunk 级操作同源；Stage/Revert 的基准是索引 vs 工作区）。
+            if (!string.IsNullOrEmpty(filePath) && session != null)
+                w.CollectLineDiff();
             w.Show();
             // 双保险：Show 触发 OnEnable（会 RebuildRows）；这里再显式重建一次——
             // 若 OnEnable 恰在赋值前触发（Unity 窗口创建时序不定，M3 实测"所有 diff 空"场景），保证 rows 已在。
@@ -130,6 +138,35 @@ namespace KF.GitUI
                 catch
                 {
                     // 采集失败保持 null，HunkDiff 会回退到 diffOutput
+                }
+            });
+        }
+
+        /// <summary>
+        /// S4-1 / D13：后台采集行级勾选用的**带上下文** diff（基准与 hunk 级操作一致：
+        /// staged 视图取 --cached，工作区视图取索引 vs 工作区）。
+        /// 不能复用 <see cref="hunkDiffOutput"/>：那是 U0，无 ' ' 上下文行，
+        /// 行级 patch 会因无法定位而被 git apply 拒绝。
+        /// </summary>
+        private void CollectLineDiff()
+        {
+            var sessionCopy = session;
+            var pathCopy = currentFilePath;
+            var stagedCopy = stagedView;
+            var me = this;
+            var ctx = System.Threading.SynchronizationContext.Current;
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                try
+                {
+                    var lineDiff = stagedCopy
+                        ? sessionCopy.RunCachedDiffForPath(pathCopy)
+                        : sessionCopy.RunUnstagedDiffForPath(pathCopy);
+                    ctx?.Post(_ => me.lineDiffOutput = lineDiff, null);
+                }
+                catch
+                {
+                    // 采集失败保持 null，LineDiff 会回退用 diffOutput
                 }
             });
         }
@@ -180,6 +217,13 @@ namespace KF.GitUI
         /// <summary>hunk 操作用的 diff：优先 U0（无上下文、改动独立成 hunk），未采集到时回退显示用 diff。</summary>
         private string HunkDiff => string.IsNullOrEmpty(hunkDiffOutput) ? diffOutput : hunkDiffOutput;
 
+        /// <summary>
+        /// 行级勾选/ApplyLines 用的 diff（带上下文）。
+        /// 采集失败时回退用显示用 diffOutput（同样是带上下文的，可兜底）——
+        /// 关键是**勾选与切片必须读同一份文本**，否则 index 与切片基准错配。
+        /// </summary>
+        private string LineDiff => string.IsNullOrEmpty(lineDiffOutput) ? diffOutput : lineDiffOutput;
+
         private void OnEnable()
         {
             rootVisualElement.Clear();
@@ -224,6 +268,33 @@ namespace KF.GitUI
                 viewBar.Add(wsBtn);
             }
             rootVisualElement.Add(viewBar);
+
+            // S4-1 / D13：行级 selective staging 操作栏（有勾选才出现）
+            lineOpsBar = new VisualElement();
+            lineOpsBar.style.flexDirection = FlexDirection.Row;
+            lineOpsBar.style.paddingLeft = 6;
+            lineOpsBar.style.paddingBottom = 2;
+            lineOpsBar.style.display = DisplayStyle.None;
+            lineCountLabel = new Label();
+            lineCountLabel.style.marginRight = 6;
+            lineCountLabel.style.color = new Color(0.6f, 0.75f, 0.9f, 1f);
+            lineOpsBar.Add(lineCountLabel);
+            var stageBtn = new Button(() => ApplySelectedLines(GitApplyMode.Stage))
+            { text = I18n.L(I18n.Keys.DiffStageSelectedLines) };
+            stageBtn.name = "btn-stage-lines";
+            stageBtn.style.marginRight = 4;
+            lineOpsBar.Add(stageBtn);
+            var unstageBtn = new Button(() => ApplySelectedLines(GitApplyMode.Unstage))
+            { text = I18n.L(I18n.Keys.DiffUnstageSelectedLines) };
+            unstageBtn.name = "btn-unstage-lines";
+            unstageBtn.style.marginRight = 4;
+            lineOpsBar.Add(unstageBtn);
+            var revertBtn = new Button(() => ApplySelectedLines(GitApplyMode.Revert))
+            { text = I18n.L(I18n.Keys.DiffRevertSelectedLines) };
+            revertBtn.name = "btn-revert-lines";
+            revertBtn.style.marginRight = 4;
+            lineOpsBar.Add(revertBtn);
+            rootVisualElement.Add(lineOpsBar);
 
             scrollView = new ScrollView(ScrollViewMode.Vertical);
             scrollView.name = "diff-scroll";
@@ -654,6 +725,8 @@ namespace KF.GitUI
                     BuildHunkActions(sessionCopy, diffCopy, fileIndex, hunkIndex,
                         () => { RefreshData(); onWorktreeMutated?.Invoke(); }, ShowError,
                         stagedView, currentFilePath));
+                // S4-1 / D13：变更行 gutter 前加勾选框（选择性暂存入口）
+                AttachLinePicker(element, row);
             }
             // S1-6：Fold 行可点击展开
             if (row.Kind == DiffRowKind.Fold)
@@ -765,6 +838,131 @@ namespace KF.GitUI
             {
                 onError?.Invoke(ex.Message);
             }
+        }
+
+        /// <summary>
+        /// S4-1 / D13：给变更行的行元素最左插一个勾选框。
+        /// DiffRow 只有文件/hunk 序号与两侧行号，没有"hunk 内 index"——
+        /// 故用 PatchLine 的行号反查：Old 行用 OldLineNo 找 Old 类行，
+        /// New 行用 NewLineNo 找 New 类行（两者恰是同一处改动的两侧）。
+        /// </summary>
+        private void AttachLinePicker(VisualElement element, DiffRow row)
+        {
+            if (string.IsNullOrEmpty(LineDiff)) return;
+            var wantOld = row.Kind == DiffRowKind.Old;
+            var lineNo = wantOld ? row.OldLineNo : row.NewLineNo;
+            if (lineNo <= 0) return;
+            var lines = GitLinePatchBuilder.ParseHunkLines(LineDiff, row.FileIndex, row.HunkIndex);
+            PatchLine target = null;
+            foreach (var pl in lines)
+            {
+                if (wantOld && pl.Kind == PatchLineKind.Old && pl.OldLineNo == lineNo) { target = pl; break; }
+                if (!wantOld && pl.Kind == PatchLineKind.New && pl.NewLineNo == lineNo) { target = pl; break; }
+            }
+            if (target == null) return;
+
+            var cb = new Toggle();
+            cb.style.width = 14;
+            cb.style.height = 14;
+            cb.style.marginRight = 3;
+            cb.style.flexShrink = 0;
+            cb.value = selectedLineIndices.Contains(target.Index);
+            var idx = target.Index;
+            cb.RegisterValueChangedCallback(ev => ToggleLineSelected(idx, ev.newValue));
+            element.Insert(0, cb); // 最左：gutter 之前
+        }
+
+        /// <summary>
+        /// S4-1 / D13 行级 selective staging 的用户勾选集（hunk 内行 Index，
+        /// 由 GitLinePatchBuilder.ParseHunkLines 给出）。跨 hunk 不混淆——
+        /// 每次重新采集（hunk 变动后旧的勾选无意义，直接清空）。
+        /// </summary>
+        private readonly System.Collections.Generic.HashSet<int> selectedLineIndices
+            = new System.Collections.Generic.HashSet<int>();
+
+        /// <summary>行勾选开关（S4-1；按 hunk 内 index 记，供 ApplySelectedLines 消费）。</summary>
+        public void ToggleLineSelected(int lineIndex, bool on)
+        {
+            if (on) selectedLineIndices.Add(lineIndex);
+            else selectedLineIndices.Remove(lineIndex);
+            UpdateLineOpsBar();
+        }
+
+        /// <summary>清空勾选（diff 重载 / 视图切换时调）。</summary>
+        public void ClearSelectedLines()
+        {
+            selectedLineIndices.Clear();
+            UpdateLineOpsBar();
+        }
+
+        /// <summary>当前勾选的 hunk 内行 index 集合（只读副本）。</summary>
+        public System.Collections.Generic.IReadOnlyCollection<int> SelectedLineIndices
+            => new System.Collections.Generic.List<int>(selectedLineIndices);
+
+        /// <summary>行级操作栏（勾选数 > 0 才出现）的可用态同步。</summary>
+        private void UpdateLineOpsBar()
+        {
+            if (lineOpsBar == null) return;
+            var any = selectedLineIndices.Count > 0;
+            lineOpsBar.style.display = any ? DisplayStyle.Flex : DisplayStyle.None;
+            if (lineCountLabel != null)
+                lineCountLabel.text = any ? string.Format(I18n.L(I18n.Keys.DiffLineSelectHint), selectedLineIndices.Count) : string.Empty;
+        }
+
+        private VisualElement lineOpsBar;
+        private Label lineCountLabel;
+
+        /// <summary>
+        /// S4-1 / D13：把勾选的行 apply 到索引 / 从索引撤销 / 从工作区撤销。
+        /// diff 基准由 <see cref="CollectLineDiff"/> 决定（staged 视图=--cached，
+        /// 工作区视图=索引 vs 工作区），勾选与切片共用同一份 <see cref="LineDiff"/>。
+        /// </summary>
+        private void ApplySelectedLines(GitApplyMode mode)
+        {
+            if (session == null || string.IsNullOrEmpty(currentFilePath)) return;
+            if (selectedLineIndices.Count == 0) return;
+            var sessionCopy = session;
+            var picked = new System.Collections.Generic.List<int>(selectedLineIndices);
+            var ctx = System.Threading.SynchronizationContext.Current;
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                try
+                {
+                    // 必须与勾选时读的是同一份 diff（LineDiff），否则行 index 与切片
+                    // 基准错配；且必须是带上下文的 diff——U0 没有 ' ' 行可当上下文，
+                    // 行级 patch 无法被 git apply 定位。
+                    var diff = LineDiff;
+                    // 勾选是按 hunk 记的；此处定位第一个含可勾选行的 hunk
+                    var hunkIndexOfFirst = FirstHunkWithPickableLines(diff);
+                    if (hunkIndexOfFirst < 0) throw new InvalidOperationException("no pickable line in the current diff");
+                    sessionCopy.ApplyLines(diff, 0, hunkIndexOfFirst, picked, mode);
+                    ctx?.Post(_ =>
+                    {
+                        ClearSelectedLines();
+                        RefreshData();
+                        onWorktreeMutated?.Invoke();
+                    }, null);
+                }
+                catch (Exception ex)
+                {
+                    ctx?.Post(_ => ShowError(ex.Message), null);
+                }
+            });
+        }
+
+        /// <summary>找到第一个含可勾选（变更）行的 hunk 序号；没有返回 -1。</summary>
+        private static int FirstHunkWithPickableLines(string diff)
+        {
+            if (string.IsNullOrEmpty(diff)) return -1;
+            var files = UnifiedDiffParser.Parse(diff);
+            if (files == null || files.Count == 0) return -1;
+            for (var h = 0; h < files[0].Hunks.Count; h++)
+            {
+                var lines = GitLinePatchBuilder.ParseHunkLines(diff, 0, h);
+                foreach (var l in lines)
+                    if (l.Selectable) return h;
+            }
+            return -1;
         }
 
         /// <summary>diff 行高（S2-3：固定行高是 ListView 虚拟化的前提，与 JetBrains diff 一致）。</summary>
