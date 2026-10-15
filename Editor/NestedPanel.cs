@@ -101,6 +101,11 @@ namespace KF.GitUI
         private Button dropBtn;
         private Button clearBtn;
 
+        /// <summary>右侧 diff 宿主（批3：选中 stash 后往里塞 DiffViewer）。</summary>
+        private VisualElement diffHost;
+
+        /// <summary>当前预览的 stash ref（避免重复加载同一行）。</summary>
+        private string previewingRef;
         private GitSession session;
 
         /// <summary>绑会话（窗口 OnEnable 时调）。</summary>
@@ -164,16 +169,58 @@ namespace KF.GitUI
 
             Add(left);
 
-            // ---- 右侧 diff 预览占位（批3 接 DiffViewer.Open）----
-            var right = new ScrollView(ScrollViewMode.Vertical);
-            right.name = "nested-diff";
-            right.style.flexGrow = 1f;
-            var placeholder = new Label(I18n.L(I18n.Keys.NestedStashEmpty));
-            placeholder.style.color = new Color(0.55f, 0.55f, 0.6f, 1f);
-            right.Add(placeholder);
-            Add(right);
+            // ---- 右侧 diff 预览（批3：stash 选中后经 DiffViewer.Open 显示）----
+            diffHost = new VisualElement();
+            diffHost.name = "nested-diff";
+            diffHost.style.flexGrow = 1f;
+            Add(diffHost);
 
+            stashList.selectionChanged += OnStashSelectionChanged;
             UpdateStashButtons();
+        }
+
+        /// <summary>选中变化 → 加载该 stash 的 diff 到右侧（批3）。</summary>
+        private void OnStashSelectionChanged(System.Collections.Generic.IEnumerable<object> _)
+        {
+            UpdateStashButtons();
+            var it = SelectedStash();
+            ItemSelected?.Invoke(it);
+            if (it == null || !it.Actionable) { previewingRef = null; return; }
+            if (it.StashRef == previewingRef) return; // 同一行不重载
+            previewingRef = it.StashRef;
+            LoadStashPreview(it);
+        }
+
+        /// <summary>后台取 stash diff → 主线程 DiffViewer.Open（批3）。</summary>
+        private void LoadStashPreview(NestedItem item)
+        {
+            if (session == null || item == null) return;
+            var sessionCopy = session;
+            var refCopy = item.StashRef;
+            var title = item.Title;
+            if (!string.IsNullOrEmpty(item.Detail)) title += "  " + item.Detail;
+            var ctx = SynchronizationContext.Current;
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                string diff = null;
+                string error = null;
+                try { diff = sessionCopy.ShowStashChanges(refCopy); }
+                catch (Exception ex) { error = ex.Message; }
+                ctx?.Post(_ =>
+                {
+                    if (refCopy != previewingRef) return; // 已切到别的行，丢弃过期结果
+                    diffHost.Clear();
+                    if (error != null)
+                    {
+                        var err = new Label(string.Format(I18n.L(I18n.Keys.NestedLoadFailed), error));
+                        err.style.color = new Color(0.85f, 0.45f, 0.45f, 1f);
+                        diffHost.Add(err);
+                        return;
+                    }
+                    var rows = DiffRows.Build(UnifiedDiffParser.Parse(diff));
+                    DiffViewer.Open(sessionCopy, title, diff, rows, false, null, null);
+                }, null);
+            });
         }
 
         // ---- Stash 行 ----

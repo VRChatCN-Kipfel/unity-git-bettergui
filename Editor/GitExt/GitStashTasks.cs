@@ -205,6 +205,36 @@ namespace KF.GitUI.GitExt
     }
 
     /// <summary>
+    /// git stash show -p [--include-untracked] &lt;ref&gt;（S4-5 批3：stash diff 预览）。
+    /// 为何不用 <c>git diff stash@{n}^ stash@{n}</c>：stash commit 的结构是
+    /// <c>[base, index, untracked?]</c>，<c>^</c> 取的是 base（= 当时的 HEAD），
+    /// 对它做 diff 只覆盖已跟踪改动；而未跟踪文件在第三个父上——实测两者输出不同。
+    /// </summary>
+    public sealed class GitStashShowTask : GitProcessTask<string>
+    {
+        private readonly string arguments;
+
+        /// <param name="includeUntracked">是否含未跟踪文件（默认 true——用户要看的是
+        /// "这个 stash 到底存了什么"）。</param>
+        public GitStashShowTask(IPlatform platform, string stashRef, bool includeUntracked = true,
+            CancellationToken token = default)
+            : base(platform, null, outputProcessor: new StringOutputProcessor(), token: token)
+        {
+            Name = "git stash show";
+            var args = "stash show -p";
+            if (includeUntracked) args += " --include-untracked";
+            args += " " + Quote(stashRef);
+            arguments = args;
+        }
+
+        public override string ProcessArguments => arguments;
+        public override TaskAffinity Affinity { get; set; } = TaskAffinity.Concurrent;
+        public override string Message { get; set; } = "Loading stash changes...";
+
+        internal static string Quote(string s) => "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+    }
+
+    /// <summary>
     /// stash list 输出处理器：每行一份 StashInfo。
     /// 纯字符串解析（与上游 <c>loadStashStack</c> 的 split 语义一致），不碰 git 对象工厂。
     /// </summary>

@@ -2391,6 +2391,63 @@ namespace KF.GitUI.Tests
                             if (npType.GetEvent(e) == null)
                                 throw new System.Exception($"SMOKE FAIL: NestedPanel event {e} missing");
                     }
+
+                    // 58) S4-5 批3 Stash diff 预览：ShowStashChanges 端到端 + 可解析
+                    {
+                        var sdDir = System.IO.Path.Combine(
+                            System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-stashdiff-repo");
+                        using (var sdf = RepoFixture.Create(sdDir, s.Platform.Environment.GitExecutablePath))
+                        {
+                            sdf.Require("config core.autocrlf false");
+                            sdf.WriteAndCommit("a.txt", "l1\nl2\n", "base");
+                            sdf.WriteAndCommit("b.txt", "b1\n", "add b");
+                            using (var ssd = GitSession.Open(sdf.Dir))
+                            {
+                                // 造一个含「改已跟踪 + 新增未跟踪」的 stash
+                                sdf.WriteFile("a.txt", "l1\nl2-edit\n");
+                                sdf.WriteFile("c.txt", "brand new\n");
+                                ssd.StashSave("preview me", includeUntracked: true);
+
+                                var list = ssd.StashList();
+                                if (list.Count != 1)
+                                    throw new System.Exception($"SMOKE FAIL: stashdiff count={list.Count}");
+
+                                // 默认（含未跟踪）：应同时看到 a.txt 的改动与 c.txt 的新增
+                                var diff = ssd.ShowStashChanges(list[0].Ref);
+                                if (string.IsNullOrEmpty(diff))
+                                    throw new System.Exception("SMOKE FAIL: stashdiff empty");
+                                var files = UnifiedDiffParser.Parse(diff);
+                                if (files.Count < 2)
+                                    throw new System.Exception(
+                                        $"SMOKE FAIL: stashdiff should cover 2 files (tracked+untracked), got {files.Count}");
+                                var paths = files.Select(f => f.NewPath).ToList();
+                                if (!paths.Contains("a.txt") || !paths.Contains("c.txt"))
+                                    throw new System.Exception(
+                                        $"SMOKE FAIL: stashdiff paths=[{string.Join(",", paths)}]");
+                                // 能走通 DiffRows（UI 侧的消费路径）
+                                var rows = DiffRows.Build(files);
+                                if (rows.Count == 0)
+                                    throw new System.Exception("SMOKE FAIL: stashdiff DiffRows empty");
+                                // 应有文件头 + hunk 头 + 变更行（不能只有头）
+                                if (!rows.Any(r => r.Kind == DiffRowKind.Old || r.Kind == DiffRowKind.New))
+                                    throw new System.Exception("SMOKE FAIL: stashdiff has no change rows");
+
+                                // 不含未跟踪：只剩 a.txt
+                                var diffNoU = ssd.ShowStashChanges(list[0].Ref, includeUntracked: false);
+                                var filesNoU = UnifiedDiffParser.Parse(diffNoU);
+                                if (filesNoU.Count != 1 || filesNoU[0].NewPath != "a.txt")
+                                    throw new System.Exception(
+                                        $"SMOKE FAIL: stashdiff no-untracked should be a.txt only, got {filesNoU.Count} files");
+
+                                // 无效 ref → 抛（调用方转错误行）
+                                var threw = false;
+                                try { ssd.ShowStashChanges("stash@{99}"); }
+                                catch (InvalidOperationException) { threw = true; }
+                                if (!threw)
+                                    throw new System.Exception("SMOKE FAIL: stashshow invalid ref must throw");
+                            }
+                        }
+                    }
                         }
                         else
                         {

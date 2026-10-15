@@ -986,7 +986,15 @@ namespace KF.GitUI
             var task = new KF.GitUI.GitExt.GitStashListTask(platform, new GitObjectFactory(environment))
                 .Configure(platform.ProcessManager);
             Prepare(task);
-            var list = task.RunSynchronously();
+            List<KF.GitUI.GitExt.StashInfo> list;
+            try
+            {
+                list = task.RunSynchronously();
+            }
+            catch (ProcessException ex)
+            {
+                throw new InvalidOperationException("git stash list failed: " + ex.Message, ex);
+            }
             if (!task.Successful || list == null)
                 throw new InvalidOperationException("git stash list failed: " + task.Errors);
             return list;
@@ -1041,6 +1049,33 @@ namespace KF.GitUI
             RunOp("git stash branch",
                 new KF.GitUI.GitExt.GitStashBranchTask(platform, branchName, stashRef)
                     .Configure(platform.ProcessManager));
+        }
+
+        /// <summary>
+        /// 取某个 stash 的改动 diff（S4-5 批3；矩阵 F2 的"预览"面）。
+        /// 返回 unified diff 文本（可直接喂 UnifiedDiffParser/DiffRows）。
+        /// <paramref name="includeUntracked"/> 默认 true：用户要看的是"这个 stash
+        /// 到底存了什么"，未跟踪文件也是其中一部分。
+        /// </summary>
+        public string ShowStashChanges(string stashRef, bool includeUntracked = true)
+        {
+            var task = new KF.GitUI.GitExt.GitStashShowTask(platform, stashRef, includeUntracked)
+                .Configure(platform.ProcessManager);
+            Prepare(task);
+            string output;
+            try
+            {
+                output = task.RunSynchronously();
+            }
+            catch (ProcessException ex)
+            {
+                // git 对无效 ref 是进程非零退出 → 底层抛 ProcessException；
+                // 与 RunOp 同约定转 InvalidOperationException（调用方只依赖一种失败形态）
+                throw new InvalidOperationException("git stash show failed: " + ex.Message, ex);
+            }
+            if (!task.Successful || output == null)
+                throw new InvalidOperationException("git stash show failed: " + task.Errors);
+            return output;
         }
 
         // ---- Submodule（矩阵 F5 / S4-5 批4；上游社区版无面板，设计自定） ----
