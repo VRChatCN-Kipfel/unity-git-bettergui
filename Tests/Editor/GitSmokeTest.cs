@@ -2079,6 +2079,114 @@ namespace KF.GitUI.Tests
                                 throw new System.Exception(
                                     $"SMOKE FAIL: stash classify [{c.Key}] -> {got}, expect {c.Value}");
                         }
+
+                    // 55) S4-5 批4 Submodule 数据层：status 前缀判定 / gitmodules 解析 / 合并 url
+                    {
+                        // gitmodules 解析纯函数（含多段、注释、扩展段、引号值、无 path 的坏段）
+                        var gm = KF.GitUI.GitExt.GitModulesParser.Parse(
+                            "# comment\n"
+                            + "[submodule \"libs/child\"]\n"
+                            + "\tpath = libs/child\n"
+                            + "\turl = https://example.com/child.git\n"
+                            + "[submodule \"libs/other\"]\n"
+                            + "\tpath = libs/other\n"
+                            + "\turl = \"https://example.com/other.git\"\n"
+                            + "[branch \"libs/child\"]\n"
+                            + "\tignore = untracked\n"
+                            + "[submodule \"broken\"]\n"
+                            + "\turl = https://example.com/no-path.git\n");
+                        if (gm.Count != 2)
+                            throw new System.Exception($"SMOKE FAIL: gitmodules parse count={gm.Count} expect 2");
+                        if (gm[0].Path != "libs/child" || gm[0].Url != "https://example.com/child.git")
+                            throw new System.Exception($"SMOKE FAIL: gitmodules[0]={gm[0].Path}/{gm[0].Url}");
+                        if (gm[1].Path != "libs/other" || gm[1].Url != "https://example.com/other.git")
+                            throw new System.Exception(
+                                $"SMOKE FAIL: gitmodules[1] quoted value not stripped: {gm[1].Url}");
+                        if (KF.GitUI.GitExt.GitModulesParser.Parse("").Count != 0 || KF.GitUI.GitExt.GitModulesParser.Parse(null).Count != 0)
+                            throw new System.Exception("SMOKE FAIL: gitmodules empty/null");
+                        if (KF.GitUI.GitExt.GitModulesParser.Parse("[notsubmodule]\n\tpath = x\n\turl = y\n").Count != 0)
+                            throw new System.Exception("SMOKE FAIL: gitmodules should ignore non-submodule sections");
+
+                        // 真仓：加子模块（一个 init、一个 deinit）+ status 前缀判定
+                        var childDir = System.IO.Path.Combine(
+                            System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-submodule-child");
+                        var parentDir = System.IO.Path.Combine(
+                            System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-submodule-parent");
+                        try
+                        {
+                            using (var cf = RepoFixture.Create(childDir, s.Platform.Environment.GitExecutablePath))
+                            {
+                                cf.Require("config core.autocrlf false");
+                                cf.WriteAndCommit("c.txt", "child v1\n", "child base");
+                            }
+                            using (var pf = RepoFixture.Create(parentDir, s.Platform.Environment.GitExecutablePath))
+                            {
+                                pf.Require("config core.autocrlf false");
+                                pf.WriteAndCommit("root.txt", "root\n", "root base");
+                                // submodule add 需 protocol.file.allow（git 安全策略）。
+                                // 用 RunCli 取 stderr（RunCliOut 失败返回 null，不能判成败）
+                                var childUrl = childDir.Replace("\\", "/");
+                                FixtureUtil.RunCli(
+                                    s.Platform.Environment.GitExecutablePath,
+                                    "-c protocol.file.allow=always submodule add -q \"" + childUrl + "\" libs/child",
+                                    parentDir, out var subAddErr, out var _);
+                                var submoduleAvailable = string.IsNullOrEmpty(subAddErr);
+                                if (submoduleAvailable)
+                                {
+                                    pf.Require("add -A");
+                                    pf.Require("commit -q -m add-submodule");
+                                    // 再加一个不初始化的
+                                    FixtureUtil.RunCli(
+                                        s.Platform.Environment.GitExecutablePath,
+                                        "-c protocol.file.allow=always submodule add -q --name uninit \"" + childUrl + "\" libs/uninit",
+                                        parentDir, out var subAdd2Err, out var _);
+                                    if (!string.IsNullOrEmpty(subAdd2Err))
+                                        throw new System.Exception("SMOKE FAIL: second submodule add failed: " + subAdd2Err);
+                                    pf.Require("add -A");
+                                    pf.Require("commit -q -m add-second-submodule");
+                                    pf.Require("submodule deinit -q libs/uninit");
+
+                                    using (var sp = GitSession.Open(parentDir))
+                                    {
+                                        var list = sp.SubmoduleStatus();
+                                        if (list.Count != 2)
+                                            throw new System.Exception(
+                                                $"SMOKE FAIL: submodule count={list.Count} expect 2");
+                                        var child = list.Find(x => x.Path == "libs/child");
+                                        var uninit = list.Find(x => x.Path == "libs/uninit");
+                                        if (child == null || uninit == null)
+                                            throw new System.Exception("SMOKE FAIL: submodule paths missing");
+                                        // init 的那个 = Clean（或 ShaMismatch），url 应由 .gitmodules 补上
+                                        if (!child.Initialized)
+                                            throw new System.Exception(
+                                                $"SMOKE FAIL: child should be initialized, state={child.State}");
+                                        if (string.IsNullOrEmpty(child.Url) || !child.Url.Contains("child"))
+                                            throw new System.Exception(
+                                                $"SMOKE FAIL: child url not merged from .gitmodules: {child.Url}");
+                                        // 未初始化 = Uninitialized，且 git 不给 describe
+                                        if (uninit.State != KF.GitUI.GitExt.SubmoduleState.Uninitialized)
+                                            throw new System.Exception(
+                                                $"SMOKE FAIL: uninit state={uninit.State} expect Uninitialized");
+                                        if (uninit.Initialized)
+                                            throw new System.Exception("SMOKE FAIL: uninit must not be Initialized");
+                                        // sha 非空（-- 前缀后仍有 sha）
+                                        if (string.IsNullOrEmpty(uninit.Sha) || uninit.Sha.Length < 7)
+                                            throw new System.Exception("SMOKE FAIL: uninit sha missing");
+                                    }
+                                }
+                                else
+                                {
+                                    // submodule add 失败（沙箱/策略限制）不阻断后续用例
+                                    UnityEngine.Debug.Log("[gitui] SMOKE submodule add unavailable, skipping e2e part");
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            FixtureUtil.DeleteDir(childDir);
+                            FixtureUtil.DeleteDir(parentDir);
+                        }
+                    }
                     }
 
                     // 46) S2-11 Ignored 分区：.gitignore 命中的文件必须进 ignored 而非 untracked

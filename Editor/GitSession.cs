@@ -1043,6 +1043,57 @@ namespace KF.GitUI
                     .Configure(platform.ProcessManager));
         }
 
+        // ---- Submodule（矩阵 F5 / S4-5 批4；上游社区版无面板，设计自定） ----
+
+        /// <summary>
+        /// 子模块状态列表：<c>git submodule status</c> 的 state/sha + <c>.gitmodules</c> 的 url。
+        /// 两份数据合并（status 给状态、gitmodules 给 url）——status 输出本身不含 url。
+        /// </summary>
+        public List<KF.GitUI.GitExt.SubmoduleInfo> SubmoduleStatus(bool recursive = false)
+        {
+            var task = new KF.GitUI.GitExt.GitSubmoduleStatusTask(platform, recursive)
+                .Configure(platform.ProcessManager);
+            Prepare(task);
+            var list = task.RunSynchronously();
+            if (!task.Successful || list == null)
+                throw new InvalidOperationException("git submodule status failed: " + task.Errors);
+
+            // .gitmodules 补 url（读不到就留空——未 add 过的异常仓不该让整列表失败）
+            var urlByPath = new Dictionary<string, string>(System.StringComparer.Ordinal);
+            try
+            {
+                var modulesPath = System.IO.Path.Combine(projectPath, ".gitmodules");
+                if (System.IO.File.Exists(modulesPath))
+                {
+                    foreach (var sm in KF.GitUI.GitExt.GitModulesParser.Parse(
+                        System.IO.File.ReadAllText(modulesPath)))
+                    {
+                        if (!string.IsNullOrEmpty(sm.Path) && !string.IsNullOrEmpty(sm.Url))
+                            urlByPath[sm.Path] = sm.Url;
+                    }
+                }
+            }
+            catch
+            {
+                // .gitmodules 读取失败不影响 status 结果（url 留空即可）
+            }
+
+            foreach (var sm in list)
+            {
+                if (sm.Path != null && urlByPath.TryGetValue(sm.Path, out var url)) sm.Url = url;
+            }
+            return list;
+        }
+
+        /// <summary>更新子模块（可 --init / --recursive / 限定路径）。</summary>
+        public void SubmoduleUpdate(bool doInit = false, bool recursive = false,
+            IEnumerable<string> paths = null)
+        {
+            RunOp("git submodule update",
+                new KF.GitUI.GitExt.GitSubmoduleUpdateTask(platform, doInit, recursive, paths)
+                    .Configure(platform.ProcessManager));
+        }
+
         /// <summary>
         /// unstash 失败归因（上游 <c>unstash</c> 的四个 detector 移植：判定顺序即上游顺序）。
         /// </summary>
