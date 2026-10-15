@@ -38,8 +38,10 @@ namespace KF.GitUI
             if (amend) args += " --amend";
             if (signoff) args += " --signoff";
             if (noVerify) args += " --no-verify";
-            if (!string.IsNullOrWhiteSpace(author)) args += " --author=\"" + author + "\"";
-            if (!string.IsNullOrWhiteSpace(authorDate)) args += " --date=\"" + authorDate + "\"";
+            // author/authorDate 来自 UI 文本框（用户可输入引号/反斜杠），
+            // 必须转义后再拼进 args——否则构成 git 参数注入（与 GitAddTask/Quote 同一处理）
+            if (!string.IsNullOrWhiteSpace(author)) args += " --author=" + Quote(author);
+            if (!string.IsNullOrWhiteSpace(authorDate)) args += " --date=" + Quote(authorDate);
             arguments = string.Format(args, tempFile);
         }
 
@@ -58,5 +60,11 @@ namespace KF.GitUI
         public override string ProcessArguments => arguments;
         public override TaskAffinity Affinity { get; set; } = TaskAffinity.Exclusive;
         public override string Message { get; set; } = "Committing...";
+
+        /// <summary>包裹为带引号的 git 参数字面量（转义 \ 与 "）。</summary>
+        private static string Quote(string s)
+        {
+            return "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+        }
     }
 }
