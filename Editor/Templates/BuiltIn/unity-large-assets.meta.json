@@ -1,0 +1,9 @@
+{
+    "name": { "en": "Unity Large Assets", "zh": "Unity 大型素材" },
+    "description": {
+        "en": "PSD/TGA/EXR/FBX/blend/audio/video/fonts — the source art formats that are large, binary and unmergeable.",
+        "zh": "PSD/TGA/EXR/FBX/blend/音频/视频/字体等大体积、二进制、无法合并的源素材格式。"
+    },
+    "tags": [ "unity", "art", "lfs" ],
+    "order": 100
+}

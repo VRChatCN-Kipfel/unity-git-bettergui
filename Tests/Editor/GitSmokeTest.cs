@@ -2179,6 +2179,124 @@ namespace KF.GitUI.Tests
                                     // submodule add 失败（沙箱/策略限制）不阻断后续用例
                                     UnityEngine.Debug.Log("[gitui] SMOKE submodule add unavailable, skipping e2e part");
                                 }
+
+                    // 56) S4-5 批8 LFS 跟踪模板：归一化 / 计数 / 幂等追加 / id 校验
+                    {
+                        // ---- 纯函数：Normalize / CountPatterns ----
+                        var norm = LfsAttributesWriter.Normalize("a\r\n\r\nb\n\n\nc\r\n\n");
+                        if (norm != "a\nb\nc\n")
+                            throw new System.Exception($"SMOKE FAIL: lfs normalize CRLF+blank: [{norm}]");
+                        if (LfsAttributesWriter.Normalize("") != string.Empty
+                            || LfsAttributesWriter.Normalize(null) != string.Empty)
+                            throw new System.Exception("SMOKE FAIL: lfs normalize empty/null");
+                        if (!LfsAttributesWriter.Normalize("x").EndsWith("\n"))
+                            throw new System.Exception("SMOKE FAIL: lfs normalize must end with newline");
+
+                        var cnt = LfsAttributesWriter.CountPatterns(
+                            "# comment\n\n*.psd filter=lfs\n!negated\n*.fbx filter=lfs\n");
+                        if (cnt != 2)
+                            throw new System.Exception($"SMOKE FAIL: lfs count patterns={cnt} expect 2");
+                        if (LfsAttributesWriter.CountPatterns("") != 0 || LfsAttributesWriter.CountPatterns(null) != 0)
+                            throw new System.Exception("SMOKE FAIL: lfs count empty/null");
+
+                        // ---- id 校验（同 ignore 规则）----
+                        if (!LfsTemplate.IsValidId("unity-large-assets")
+                            || !LfsTemplate.IsValidId("a1")
+                            || LfsTemplate.IsValidId("-bad")
+                            || LfsTemplate.IsValidId("bad-")
+                            || LfsTemplate.IsValidId("Bad")
+                            || LfsTemplate.IsValidId("a--b")
+                            || LfsTemplate.IsValidId("")
+                            || LfsTemplate.IsValidId(null))
+                            throw new System.Exception("SMOKE FAIL: lfs id validation");
+                        if (LfsTemplate.DeriveName("unity-large-assets") != "Unity Large Assets")
+                            throw new System.Exception("SMOKE FAIL: lfs derive name");
+
+                        // ---- 幂等追加（真文件系统）----
+                        var attrDir = System.IO.Path.Combine(
+                            System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-lfs-attr");
+                        var attrPath = System.IO.Path.Combine(attrDir, ".gitattributes");
+                        try
+                        {
+                            var patternA = "*.psd filter=lfs diff=lfs merge=lfs -text\n";
+                            var patternB = "*.fbx filter=lfs diff=lfs merge=lfs -text\n";
+
+                            // 首次追加 A
+                            if (!LfsAttributesWriter.AppendPatterns(attrPath, patternA, out var add1, out var err1))
+                                throw new System.Exception("SMOKE FAIL: lfs append first failed: " + err1);
+                            if (add1 != 1)
+                                throw new System.Exception($"SMOKE FAIL: lfs append first count={add1} expect 1");
+                            var afterA = System.IO.File.ReadAllText(attrPath);
+                            if (afterA != patternA)
+                                throw new System.Exception($"SMOKE FAIL: lfs file content after A: [{afterA}]");
+
+                            // 重复追加 A → 不写盘、0 条
+                            if (LfsAttributesWriter.AppendPatterns(attrPath, patternA, out var addDup, out _))
+                                throw new System.Exception("SMOKE FAIL: lfs duplicate append must not write");
+                            if (addDup != 0)
+                                throw new System.Exception($"SMOKE FAIL: lfs dup count={addDup}");
+
+                            // 追加 A+B → 只加 B 一条（A 已存在被跳过）
+                            if (!LfsAttributesWriter.AppendPatterns(attrPath, patternA + patternB, out var add2, out var err2))
+                                throw new System.Exception("SMOKE FAIL: lfs append second failed: " + err2);
+                            if (add2 != 1)
+                                throw new System.Exception($"SMOKE FAIL: lfs partial-dup should add only B, got {add2}");
+                            var afterAB = System.IO.File.ReadAllText(attrPath);
+                            if (!afterAB.Contains("*.psd") || !afterAB.Contains("*.fbx"))
+                                throw new System.Exception("SMOKE FAIL: lfs file missing patterns after AB");
+
+                            // 空模板 → 拒绝
+                            if (LfsAttributesWriter.AppendPatterns(attrPath, "", out var addEmpty, out var errEmpty))
+                                throw new System.Exception("SMOKE FAIL: lfs empty template must be rejected");
+                            if (string.IsNullOrEmpty(errEmpty))
+                                throw new System.Exception("SMOKE FAIL: lfs empty template must give an error");
+                            // 空路径 → 拒绝
+                            if (LfsAttributesWriter.AppendPatterns("", patternA, out _, out _))
+                                throw new System.Exception("SMOKE FAIL: lfs empty path must be rejected");
+                        }
+                        finally
+                        {
+                            FixtureUtil.DeleteDir(attrDir);
+                        }
+
+                        // ---- 模板库发现（内置模板应被扫到）----
+                        // 注意：BuiItIn 目录取的是包安装路径，冒烟宿主以 file: 引用本包，
+                        // 故 BuiltInDirectory() 应指向本仓库 Editor/Templates/BuiltIn。
+                        var builtInDir = LfsTemplateLibrary.BuiltInDirectory();
+                        if (!string.IsNullOrEmpty(builtInDir) && System.IO.Directory.Exists(builtInDir))
+                        {
+                            var builtInTemplates = LfsTemplateLibrary.LoadFromDirectory(
+                                builtInDir, LfsTemplateSource.BuiltIn);
+                            var unityLarge = builtInTemplates.Find(t => t.Id == "unity-large-assets");
+                            if (unityLarge == null)
+                                throw new System.Exception("SMOKE FAIL: built-in unity-large-assets template not found");
+                            // 模式数应等于正文里的非注释行（16）
+                            if (unityLarge.PatternCount != 16)
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: unity-large-assets patterns={unityLarge.PatternCount} expect 16");
+                            // 元数据应被读出（en 名称）
+                            if (unityLarge.NameEn != "Unity Large Assets")
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: template meta not read: {unityLarge.NameEn}");
+                            if (unityLarge.Order != 100)
+                                throw new System.Exception($"SMOKE FAIL: template order={unityLarge.Order}");
+                            // 内置模板刻意不含 png/jpg/dll（注释里可能提到这些词，故只查模式行）
+                            var badPatterns = new[] { "*.png", "*.jpg", "*.dll", "*.so" };
+                            foreach (var pl in unityLarge.Content.Split('\n'))
+                            {
+                                var pt = pl.Trim();
+                                if (pt.Length == 0 || pt[0] == '#') continue;
+                                foreach (var bp in badPatterns)
+                                    if (pt.StartsWith(bp + " ", System.StringComparison.Ordinal))
+                                        throw new System.Exception(
+                                            $"SMOKE FAIL: built-in template must exclude pattern: {pt}");
+                            }
+                        }
+                        else
+                        {
+                            UnityEngine.Debug.Log("[gitui] SMOKE built-in dir absent, skipping library discovery");
+                        }
+                    }
                             }
                         }
                         finally
