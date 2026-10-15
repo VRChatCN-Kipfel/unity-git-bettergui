@@ -1817,12 +1817,162 @@ namespace KF.GitUI.Tests
                                     throw new System.Exception("SMOKE FAIL: rev-parse main should equal head");
                                 if (sg.ResolveRevision("HEAD~1") != prev)
                                     throw new System.Exception("SMOKE FAIL: rev-parse HEAD~1");
-                                if (sg.ResolveRevision("no-such-ref-xyz") != null)
-                                    throw new System.Exception("SMOKE FAIL: rev-parse invalid should be null");
+                                // 无效 revision：与 RunOp 同约定抛 InvalidOperationException
+                                // （不自带 try/catch 吞掉——那会与全仓失败形态分叉）
+                                var threwInvalid = false;
+                                try { sg.ResolveRevision("no-such-ref-xyz"); }
+                                catch (InvalidOperationException) { threwInvalid = true; }
+                                if (!threwInvalid)
+                                    throw new System.Exception("SMOKE FAIL: rev-parse invalid should throw");
+                                // 空白输入不进 git（省一次进程）
+                                if (sg.ResolveRevision("   ") != null)
+                                    throw new System.Exception("SMOKE FAIL: rev-parse blank should be null");
                                 // 解析出的 hash 必须能被 FindCommitRow 定位
                                 if (GitWindow.FindCommitRow(sg.LoadHistory(5), sg.ResolveRevision("topic")) < 0)
                                     throw new System.Exception("SMOKE FAIL: resolved hash not locatable");
                             }
+
+                    // 42) S2-10 加固：author 含引号/反斜杠时必须转义（原为裸字符串拼接进 args，
+                    //     用户从 UI 文本框输入 " 会破坏 git 参数 → 注入）。端到端验证提交成功且作者原样。
+                    {
+                        var qDir = System.IO.Path.Combine(
+                            System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-quote-repo");
+                        using (var qf = RepoFixture.Create(qDir, s.Platform.Environment.GitExecutablePath))
+                        {
+                            // git 要求 --author 形如 "Name <email>"；引号/反斜杠放 Name 部分
+                            const string nasty = "Weird \"Name\" \\o/ <weird@local>";
+                            qf.WriteAndCommit("q.txt", "v1\n", "seed");
+                            qf.WriteFile("q.txt", "v2\n");
+                            using (var sq = GitSession.Open(qf.Dir))
+                            {
+                                sq.Stage(new[] { "q.txt" });
+                                sq.Commit("quoted author", null, false, false, false, nasty);
+                                var hist = sq.LoadHistory(1);
+                                if (hist.Count == 0 || string.IsNullOrEmpty(hist[0].AuthorName)
+                                    || !hist[0].AuthorName.Contains("Weird"))
+                                    throw new System.Exception(
+                                        $"SMOKE FAIL: quoted author not applied: {hist[0].AuthorName}");
+                                // 注入串不得被当作独立参数执行（提交摘要应恰好是预期值）
+                                if (hist[0].Summary != "quoted author")
+                                    throw new System.Exception("SMOKE FAIL: quoted author corrupted commit message");
+                                // 反斜杠部分也应原样保留
+                                if (!hist[0].AuthorName.Contains("\\o/"))
+                                    throw new System.Exception(
+                                        $"SMOKE FAIL: backslash lost in author: {hist[0].AuthorName}");
+                            }
+
+                    // 43) S3-5 speed search（SpeedSearchRow 纯函数；JetBrains VcsLogSpeedSearch 语义）
+                    {
+                        System.Func<string, string, GitLogEntry> mke = (id, summary) =>
+                            new GitLogEntry(id, string.Empty, string.Empty, string.Empty, string.Empty,
+                                summary, string.Empty,
+                                System.DateTimeOffset.UnixEpoch, System.DateTimeOffset.UnixEpoch,
+                                new List<GitStatusEntry>(), null, null, new List<string>());
+                        var ssRows = new List<GitLogEntry>
+                        {
+                            mke("aaa1111111111111111111111111111111111111", "Alpha commit"),
+                            mke("bbb2222222222222222222222222222222222222", "Beta feature"),
+                            mke("ccc3333333333333333333333333333333333333", "beta fix"),
+                            mke("ddd4444444444444444444444444444444444444", "Gamma"),
+                        };
+                        // summary 前缀匹配（大小写不敏感）
+                        if (GitWindow.SpeedSearchRow(ssRows, "alpha", 0) != 0)
+                            throw new System.Exception("SMOKE FAIL: speed search summary prefix");
+                        if (GitWindow.SpeedSearchRow(ssRows, "ALPHA", 0) != 0)
+                            throw new System.Exception("SMOKE FAIL: speed search should be case-insensitive");
+                        // 从 fromRow 起找（下一个 Beta）
+                        if (GitWindow.SpeedSearchRow(ssRows, "beta", 1) != 1)
+                            throw new System.Exception("SMOKE FAIL: speed search from row 1");
+                        if (GitWindow.SpeedSearchRow(ssRows, "beta", 2) != 2)
+                            throw new System.Exception("SMOKE FAIL: speed search should continue from given row");
+                        // hash 前缀匹配
+                        if (GitWindow.SpeedSearchRow(ssRows, "ddd", 0) != 3)
+                            throw new System.Exception("SMOKE FAIL: speed search by hash prefix");
+                        // 找不到 → -1（不绕回）
+                        if (GitWindow.SpeedSearchRow(ssRows, "zzz", 0) != -1)
+                            throw new System.Exception("SMOKE FAIL: speed search miss should be -1");
+                        // 从末行之后开始找不到（不绕回）
+                        if (GitWindow.SpeedSearchRow(ssRows, "alpha", 1) != -1)
+                            throw new System.Exception("SMOKE FAIL: speed search must not wrap around");
+                        // 空 pattern / 空列表
+                        if (GitWindow.SpeedSearchRow(ssRows, "", 0) != -1)
+                            throw new System.Exception("SMOKE FAIL: speed search empty pattern");
+                        if (GitWindow.SpeedSearchRow(ssRows, "   ", 0) != -1)
+                            throw new System.Exception("SMOKE FAIL: speed search whitespace pattern");
+                        if (GitWindow.SpeedSearchRow(new List<GitLogEntry>(), "a", 0) != -1)
+                            throw new System.Exception("SMOKE FAIL: speed search on empty list");
+                        // fromRow 为负 → 从 0 起
+                        if (GitWindow.SpeedSearchRow(ssRows, "alpha", -5) != 0)
+                            throw new System.Exception("SMOKE FAIL: speed search negative fromRow should clamp to 0");
+                    }
+
+                    // 44) S3-6 / L19 前置：ParseShortStat 解析 git diff --shortstat 输出
+                    {
+                        // 完整形态
+                        var a = GitWindow.ParseShortStat(" 3 files changed, 12 insertions(+), 5 deletions(-)");
+                        if (a.files != 3 || a.insertions != 12 || a.deletions != 5)
+                            throw new System.Exception($"SMOKE FAIL: shortstat full: {a}");
+                        // 单文件（"1 file changed" 无 s）
+                        var b = GitWindow.ParseShortStat(" 1 file changed, 1 insertion(+)");
+                        if (b.files != 1 || b.insertions != 1 || b.deletions != 0)
+                            throw new System.Exception($"SMOKE FAIL: shortstat single: {b}");
+                        // 真实 git 输出形态（实测）：" 3 files changed, 5 insertions(+)" 无 deletions 段
+                        var e2 = GitWindow.ParseShortStat(" 3 files changed, 5 insertions(+)");
+                        if (e2.files != 3 || e2.insertions != 5 || e2.deletions != 0)
+                            throw new System.Exception($"SMOKE FAIL: shortstat real shape: {e2}");
+                        // 只有删除（binary/纯删场景）
+                        var c = GitWindow.ParseShortStat(" 2 files changed, 7 deletions(-)");
+                        if (c.files != 2 || c.insertions != 0 || c.deletions != 7)
+                            throw new System.Exception($"SMOKE FAIL: shortstat deletions only: {c}");
+                        // 空 / 空白 / 无数字
+                        var d = GitWindow.ParseShortStat("");
+                        if (d.files != 0 || d.insertions != 0 || d.deletions != 0)
+                            throw new System.Exception($"SMOKE FAIL: shortstat empty: {d}");
+                        if (GitWindow.ParseShortStat("   ").files != 0)
+                            throw new System.Exception("SMOKE FAIL: shortstat whitespace");
+                        if (GitWindow.ParseShortStat("garbage no numbers").files != 0)
+                            throw new System.Exception("SMOKE FAIL: shortstat garbage");
+                    }
+
+                    // 45) S3-6 导航历史：NavHistory 栈语义（浏览器式：压栈清 forward、
+                    //     Back/Forward 移游标不压栈、原地跳转不压）
+                    {
+                        var nav = new GitWindow.NavHistory();
+                        if (nav.Current != null || nav.CanBack || nav.CanForward)
+                            throw new System.Exception("SMOKE FAIL: nav history should start empty");
+                        nav.NavigateTo("aaa");
+                        nav.NavigateTo("bbb");
+                        nav.NavigateTo("ccc");
+                        if (nav.Current != "ccc") throw new System.Exception("SMOKE FAIL: nav current");
+                        if (!nav.CanBack || nav.CanForward)
+                            throw new System.Exception("SMOKE FAIL: nav can-state after 3 pushes");
+                        // 后退两步
+                        if (nav.Back() != "bbb") throw new System.Exception("SMOKE FAIL: nav back 1");
+                        if (nav.Back() != "aaa") throw new System.Exception("SMOKE FAIL: nav back 2");
+                        if (nav.CanBack) throw new System.Exception("SMOKE FAIL: nav at head should not back");
+                        if (!nav.CanForward) throw new System.Exception("SMOKE FAIL: nav should be able to forward");
+                        if (nav.Forward() != "bbb") throw new System.Exception("SMOKE FAIL: nav forward 1");
+                        if (nav.Forward() != "ccc") throw new System.Exception("SMOKE FAIL: nav forward 2");
+                        if (nav.CanForward) throw new System.Exception("SMOKE FAIL: nav at tail should not forward");
+                        // 中途 NavigateTo 新目标 → forward 段被清
+                        nav.Back(); // → bbb
+                        nav.NavigateTo("ddd");
+                        if (nav.Current != "ddd" || nav.CanForward)
+                            throw new System.Exception("SMOKE FAIL: nav mid-stack push should clear forward");
+                        // 清 forward 后 Back 回到 bbb（不是 aaa——ddd 是接在 bbb 之后的）
+                        if (nav.Back() != "bbb") throw new System.Exception("SMOKE FAIL: nav back after clear");
+                        // 原地跳转（同 Current）不压栈：先 NavigateTo bbb（=Current）→ 栈不变
+                        var depthBefore = nav.CanForward;
+                        nav.NavigateTo("bbb");
+                        if (nav.Current != "bbb" || nav.CanForward != depthBefore)
+                            throw new System.Exception("SMOKE FAIL: nav same-target should not push");
+                        // 空 id 忽略
+                        nav.NavigateTo(null);
+                        nav.NavigateTo("");
+                        if (nav.Current != "bbb") throw new System.Exception("SMOKE FAIL: nav null/empty ignored");
+                    }
+                        }
+                    }
                         }
                     }
 

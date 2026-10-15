@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using UnityEditor;
 using UnityEngine;
 using UnityEngine.UIElements;
 using Unity.VersionControl.Git;
@@ -17,6 +18,15 @@ namespace KF.GitUI
         public const float RowHeight = 22f;
         public const float LaneWidth = 16f;
         public const float NodeRadius = 4f;
+
+        /// <summary>图谱列泳道数上限（L4 / S3-7；JetBrains MAX_GRAPH_WIDTH=6）。
+        /// 无上限时一条超宽行会把所有行的消息列推右；超限行长边交给 printer 的
+        /// VeryLongEdgeSize/DecideLongEdge 处理，不靠无限撑列。
+        /// 每次读 EditorPrefs（改动即时生效，与其它 kf.gitui.* 开关同形状）。</summary>
+        public static int MaxGraphLanes => EditorPrefs.GetInt(PrefMaxGraphLanes, 6);
+
+        /// <summary>EditorPrefs 开关键（列宽泳道上限；默认 6）。</summary>
+        public const string PrefMaxGraphLanes = "kf.gitui.graph.maxLanes";
 
         private RowPrinter printer;
         private List<GitLogEntry> log;
@@ -182,11 +192,21 @@ namespace KF.GitUI
             var maxWidth = 1;
             for (var r = 0; r < printer.Rows; r++)
                 if (printer.RowWidth(r) > maxWidth) maxWidth = printer.RowWidth(r);
+            // L4 / S3-7：列宽上限（JetBrains GraphCommitCellUtil.kt:14-33 的
+            // min(MAX_GRAPH_WIDTH, recommendedWidth)）。没有上限时，一条有 14 个并行分支的
+            // 宽行会把「所有行」的消息列推得极右——而绝大多数行只占 1-2 个泳道。
+            // 超限的行靠 printer 的 VeryLongEdgeSize / DecideLongEdge 处理长边，不靠撑列。
+            if (maxWidth > MaxGraphLanes) maxWidth = MaxGraphLanes;
             graphWidthPx = (int)(LaneWidth * maxWidth) + 8;
 
             var rowOffsets = new float[log.Count];
             for (var r = 0; r < printer.Rows; r++)
-                rowOffsets[r] = printer.RowWidth(r) * LaneWidth + 2;
+            {
+                // 与列宽同一口径夹取：超上限的行其消息缩进也不得超过列宽
+                var w = printer.RowWidth(r);
+                if (w > MaxGraphLanes) w = MaxGraphLanes;
+                rowOffsets[r] = w * LaneWidth + 2;
+            }
 
             // 命中区的权威清空点在 PaintGraph 入口（每次重绘重建）。
             // 此处再清一次是为消除「SetData 之后、首次重绘之前」的时间窗：
@@ -308,9 +328,48 @@ namespace KF.GitUI
             // 读的是当前 index（闭包），故必须确保 index 不会因复用而变化——
             // 调用方（bindItem）每次都会新建 cell，不跨行复用，故闭包安全。
             var rowIndex = index;
+            // L6/L7 / S3-7：行级底色（选中 > hover）。MultiColumnListView 没有"行根"元素，
+            // 两列各是一个 cell，故两处都上底色才能拼出整行效果。
+            ApplyRowBackground(cell, rowIndex);
             cell.generateVisualContent += mgc => PaintRow(mgc, rowIndex);
             cell.RegisterCallback<ClickEvent>(ev => OnGraphCellClicked(ev, rowIndex));
             return cell;
+        }
+
+        /// <summary>
+        /// L7 / S3-7 行型态底色决策（纯函数可断言；JetBrains VcsLogGraphTable.java:773-777
+        /// + MergeCommitsHighlighter / CurrentBranchHighlighter 语义合并而来的三态）。
+        /// 优先级：选中 > hover > merge 灰 > 当前分支底 > 无色。
+        /// UNMATCHED 灰：JetBrains 是「搜索未命中」语义；本项目无日志内搜索（用 Go to hash
+        /// 精确定位，不需要筛后置灰），故不实现该项——不塞一个永不触发的死态。
+        /// </summary>
+        public static Color RowTintBackground(bool isSelected, bool isHover,
+            bool isMerge, bool isCurrentBranch)
+        {
+            if (isSelected) return new Color(0.25f, 0.45f, 0.75f, 0.55f);
+            if (isHover) return HoverBackground;
+            if (isMerge) return new Color(0.45f, 0.45f, 0.47f, 0.22f);
+            if (isCurrentBranch) return new Color(0.30f, 0.40f, 0.30f, 0.20f);
+            return Color.clear;
+        }
+
+        /// <summary>
+        /// 给 cell 上行级底色（L6 hover / L7 行型态；选中态优先）。
+        /// S0-1 前行由 rowElements 统一涂色，现在行是虚拟化的，故每个 cell 自己判。
+        /// </summary>
+        private void ApplyRowBackground(VisualElement cell, int row)
+        {
+            if (row < 0 || row >= (log?.Count ?? 0)) return;
+            var e = log[row];
+            var isMerge = e.parents != null && e.parents.Count > 1;
+            // 当前分支底：JetBrains CurrentBranchHighlighter 也是按 "本行 refs 含 Head" 判
+            // （拿 DisplayName 需要 branch 名，而 GraphTable 只消费 SetData 传入的
+            // log/refs，不持有 session——故用 Head 类型这个等价的更强信号）
+            var isCurrentBranch = refsByCommit != null
+                && refsByCommit.TryGetValue(e.CommitID, out var refs)
+                && System.Linq.Enumerable.Any(refs, r => r.Type == GitSession.RefType.Head);
+            cell.style.backgroundColor = RowTintBackground(row == selectedRow, row == hoverRow,
+                isMerge, isCurrentBranch);
         }
 
         /// <summary>
@@ -327,6 +386,7 @@ namespace KF.GitUI
             row.style.flexDirection = FlexDirection.Row;
             row.style.height = RowHeight;
             row.style.alignItems = Align.Center;
+            ApplyRowBackground(row, index);
 
             if (refsByCommit != null && refsByCommit.TryGetValue(e.CommitID, out var refs))
             {
@@ -425,6 +485,33 @@ namespace KF.GitUI
             }
         }
 
+        /// <summary>hover 行（L6 / S3-7；-1 = 无）。S0-1 后行由 MultiColumnListView
+        /// 虚拟化创建，故此处仅记录状态，实际背景色由 BuildGraphCell 应用。</summary>
+        private int hoverRow = -1;
+
+        /// <summary>当前 hover 行（-1 = 无）。</summary>
+        public int HoverRow => hoverRow;
+
+        /// <summary>设置 hover 行（行变化才触发重绘）。</summary>
+        public void SetHoverRow(int row)
+        {
+            if (row < 0 || row >= (log?.Count ?? 0)) { ClearHover(); return; }
+            if (hoverRow == row) return;
+            hoverRow = row;
+            graphColumn?.MarkDirtyRepaint();
+        }
+
+        /// <summary>清除 hover 高亮。</summary>
+        public void ClearHover()
+        {
+            if (hoverRow < 0) return;
+            hoverRow = -1;
+            graphColumn?.MarkDirtyRepaint();
+        }
+
+        /// <summary>hover 背景色（比选中态更淡，选中优先）。</summary>
+        public static readonly Color HoverBackground = new Color(0.35f, 0.42f, 0.52f, 0.30f);
+
         public void Select(int row)
         {
             if (row < 0 || row >= (log?.Count ?? 0)) return;
@@ -432,14 +519,11 @@ namespace KF.GitUI
             if (previous == row) return;
             selectedRow = row;
 
-            // 只改旧/新两行的样式：原实现遍历全部行写 backgroundColor（O(n) 次样式失效传播），
-            // 在大表下每次切换选中都是一次全表样式重算。
-            if (previous >= 0 && previous < rowElements.Count)
-                rowElements[previous].style.backgroundColor = Color.clear;
-            if (row < rowElements.Count)
-                rowElements[row].style.backgroundColor = new Color(0.25f, 0.45f, 0.75f, 0.55f);
-
-            graphColumn.MarkDirtyRepaint();
+            // S0-1 后行由 MultiColumnListView 虚拟化创建（cell 在 bindCell 时新建，
+            // 并通过 ApplyRowBackground 读当前 selectedRow/hoverRow 上底色），
+            // 故这里只需重绘两列；旧实现遍历 rowElements 是 S0-1 前渲染路径，已失效。
+            graphColumn?.MarkDirtyRepaint();
+            messageColumn?.MarkDirtyRepaint();
             RowSelected?.Invoke(row);
         }
 
