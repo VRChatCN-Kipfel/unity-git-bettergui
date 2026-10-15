@@ -130,6 +130,8 @@ namespace KF.GitUI
         public const string CommitUntrackedGroup = "commit.untrackedGroup";
         public const string CommitNoConflicts = "commit.noConflicts";
         public const string CommitNoUntracked = "commit.noUntracked";
+        public const string CommitIgnoredGroup = "commit.ignoredGroup";
+        public const string CommitNoIgnored = "commit.noIgnored";
         public const string CommitPinentryHint = "commit.pinentryHint";
         public const string CommitAllToggle = "commit.allToggle";
         public const string CommitAllHint = "commit.allHint";

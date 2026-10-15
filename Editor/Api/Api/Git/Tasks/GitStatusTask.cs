@@ -16,7 +16,8 @@ namespace Unity.VersionControl.Git.Tasks
             Name = TaskName;
         }
 
-        public override string ProcessArguments => "-c i18n.logoutputencoding=utf8 -c core.quotepath=false --no-optional-locks status -b -u --porcelain";
+        public override string ProcessArguments =>
+            "-c i18n.logoutputencoding=utf8 -c core.quotepath=false --no-optional-locks status -b -u --ignored --porcelain";
         public override TaskAffinity Affinity { get; set; } = TaskAffinity.Concurrent;
         public override string Message { get; set; } = "Listing changed files...";
     }

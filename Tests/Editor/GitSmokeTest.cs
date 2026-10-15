@@ -1971,6 +1971,49 @@ namespace KF.GitUI.Tests
                         nav.NavigateTo("");
                         if (nav.Current != "bbb") throw new System.Exception("SMOKE FAIL: nav null/empty ignored");
                     }
+
+                    // 46) S2-11 Ignored 分区：.gitignore 命中的文件必须进 ignored 而非 untracked
+                    {
+                        var igDir = System.IO.Path.Combine(
+                            System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-ignored-repo");
+                        using (var igf = RepoFixture.Create(igDir, s.Platform.Environment.GitExecutablePath))
+                        {
+                            igf.Require("config core.autocrlf false");
+                            igf.WriteAndCommit("tracked.txt", "v1\n", "base");
+                            igf.WriteFile(".gitignore", "ignored.txt\nlog/\n");
+                            igf.WriteAndCommit(".gitignore", "ignored.txt\nlog/\n", "add ignore rules");
+                            // 三类文件：ignored / untracked / modified-tracked
+                            igf.WriteFile("ignored.txt", "i\n");
+                            igf.WriteFile("log/x.log", "l\n");
+                            igf.WriteFile("untracked.txt", "u\n");
+                            igf.WriteFile("tracked.txt", "v2\n");
+                            using (var sig = GitSession.Open(igf.Dir))
+                            {
+                                var st = sig.LoadStatus();
+                                var ignored = st.Entries.Where(e => e.Ignored).Select(e => e.path).ToList();
+                                var untracked = st.Entries.Where(e => e.Untracked).Select(e => e.path).ToList();
+                                // 归一化路径分隔符（Windows 为 '\'）后再比
+                                var ignNorm = ignored.Select(p => (p ?? string.Empty).Replace('\\', '/')).ToList();
+                                var untNorm = untracked.Select(p => (p ?? string.Empty).Replace('\\', '/')).ToList();
+                                // ignored 必须含那两条（目录规则 log/ 展开为 log/x.log）
+                                if (!ignNorm.Contains("ignored.txt") || !ignNorm.Contains("log/x.log"))
+                                    throw new System.Exception(
+                                        $"SMOKE FAIL: ignored partition missing: [{string.Join(",", ignNorm)}]");
+                                // untracked 不得被 ignored 污染
+                                if (untNorm.Contains("ignored.txt") || untNorm.Contains("log/x.log"))
+                                    throw new System.Exception("SMOKE FAIL: ignored leaked into untracked");
+                                if (!untNorm.Contains("untracked.txt"))
+                                    throw new System.Exception("SMOKE FAIL: untracked partition missing real untracked");
+                                // ignored 不得被当成已暂存（Ignored 与 Staged 互斥）
+                                if (st.Entries.Any(e => e.Ignored && e.Staged))
+                                    throw new System.Exception("SMOKE FAIL: ignored entry must not be Staged");
+                                // 已跟踪的修改既不是 ignored 也不是 untracked
+                                var tracked = st.Entries.First(e => e.path == "tracked.txt");
+                                if (tracked.Ignored || tracked.Untracked)
+                                    throw new System.Exception("SMOKE FAIL: modified tracked file must stay out of ignored/untracked");
+                            }
+                        }
+                    }
                         }
                     }
                         }

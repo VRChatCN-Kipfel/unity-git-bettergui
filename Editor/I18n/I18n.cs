@@ -136,6 +136,8 @@ namespace KF.GitUI
                 [Keys.CommitUntrackedGroup] = "Untracked",
                 [Keys.CommitNoConflicts] = "(no unresolved conflicts)",
                 [Keys.CommitNoUntracked] = "(no untracked files)",
+                [Keys.CommitIgnoredGroup] = "Ignored",
+                [Keys.CommitNoIgnored] = "(no ignored files)",
                 [Keys.ChangesFromParentsShow] = "Show Changes from Parents",
                 [Keys.ChangesFromParentsHidden] = "(hidden — enable \"Show Changes from Parents\" to see per-parent diffs)",
                 [Keys.ChangesFromParentsLimit] = "(showing first {0} changes)",

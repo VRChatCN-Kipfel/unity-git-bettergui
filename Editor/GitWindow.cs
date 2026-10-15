@@ -280,16 +280,20 @@ namespace KF.GitUI
                         var staged = new List<GitStatusEntry>();
                         var unstaged = new List<GitStatusEntry>();
                         var untracked = new List<GitStatusEntry>();
+                        var ignored = new List<GitStatusEntry>();
                         foreach (var en in entries)
                         {
-                            // 优先级：冲突 > 已暂存 > 未暂存已跟踪 > 未跟踪。
+                            // 优先级：冲突 > ignored > 已暂存 > 未暂存已跟踪 > 未跟踪。
                             // Unmerged 条目同时可能带 Staged 标记，故必须最先判。
+                            // Ignored 实测为 "!!"（index/worktree 双 !），与 "??" 的 Untracked
+                            // 互斥，但仍前置判——语义清晰且防上游改口径。
                             if (en.Unmerged) { conflicted.Add(en); continue; }
+                            if (en.Ignored) { ignored.Add(en); continue; }
                             if (en.Untracked) { untracked.Add(en); continue; }
                             if (en.Staged) staged.Add(en);
                             else unstaged.Add(en);
                         }
-                        // S2-11：四区各自填充；分区无内容时给空态提示而非空白
+                        // S2-11：五区各自填充；分区无内容时给空态提示而非空白
                         if (conflictedTree != null)
                         {
                             conflictedTree.SetFiles(ChangesTree.BuildFromEntries(conflicted));
@@ -303,6 +307,11 @@ namespace KF.GitUI
                         {
                             untrackedTree.SetFiles(ChangesTree.BuildFromEntries(untracked));
                             untrackedTree.SetHint(untracked.Count == 0 ? I18n.L(I18n.Keys.CommitNoUntracked) : "");
+                        }
+                        if (ignoredTree != null)
+                        {
+                            ignoredTree.SetFiles(ChangesTree.BuildFromEntries(ignored));
+                            ignoredTree.SetHint(ignored.Count == 0 ? I18n.L(I18n.Keys.CommitNoIgnored) : "");
                         }
                         UpdateCommitButton();
                     }, null);
@@ -1676,6 +1685,7 @@ namespace KF.GitUI
         private ChangesTree unstagedTree; // Commit 页：未暂存折叠区
         private ChangesTree conflictedTree; // S2-11：冲突分区（merge/rebase 在途）
         private ChangesTree untrackedTree;  // S2-11：未跟踪分区
+        private ChangesTree ignoredTree;   // S2-11：已忽略分区（.gitignore 命中，只读展示）
         private TextField msgSummary;
         private TextField msgBody;
         private Toggle optAmend;
@@ -2224,6 +2234,19 @@ namespace KF.GitUI
                 BuildFileContextActions(session, item, workingEntries, false, RefreshWorkingStatus);
             untrackedFold.Add(untrackedTree);
             left.Add(untrackedFold);
+
+            // 5) Ignored（.gitignore 命中；只读展示——ignored 文件不参与暂存/撤销，
+            //    故 Mode.ReadOnly 且不接 ToggleChanged。默认折叠：它常很长且不是主流程）
+            var ignoredFold = new Foldout { text = I18n.L(I18n.Keys.CommitIgnoredGroup) };
+            ignoredFold.name = "ignored-fold";
+            ignoredFold.value = false;
+            ignoredTree = new ChangesTree(ChangesTree.Mode.ReadOnly);
+            ignoredTree.name = "ignored-tree";
+            ignoredTree.ItemChosen += OpenFileDiff;
+            ignoredTree.ContextActionProvider = item =>
+                BuildFileContextActions(session, item, workingEntries, false, RefreshWorkingStatus);
+            ignoredFold.Add(ignoredTree);
+            left.Add(ignoredFold);
 
             split.Add(left);
 
