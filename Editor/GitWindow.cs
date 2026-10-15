@@ -88,6 +88,7 @@ namespace KF.GitUI
 
         private void OnEnable()
         {
+            if (navHistory == null) navHistory = new NavHistory(); // RebuildUI 不丢历史
             // 语言先于建界面：恢复已保存/系统语言，再按当前语言构建一遍
             I18n.InitFromPreferences();
             I18n.LanguageChanged += OnLanguageChanged;
@@ -932,6 +933,10 @@ namespace KF.GitUI
                         // S0-1：列表选区也要跟上（否则 VisualElement 选中了、列表高亮没动）
                         if (graphList != null)
                             graphList.SetSelectionWithoutNotify(new[] { i });
+                        // 恢复选中不算"用户导航"，不入历史栈
+                        navRestoring = true;
+                        ShowCommitDetail(i);
+                        navRestoring = false;
                         break;
                     }
         }
@@ -1247,8 +1252,10 @@ namespace KF.GitUI
                 (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'));
             if (!looksLikeHash || FindCommitRow(logEntries, query) < 0)
             {
-                var resolved = session.ResolveRevision(query);
-                if (resolved != null) hash = resolved;
+                // ResolveRevision 对无效 revision 抛 InvalidOperationException（与 RunOp 同约定）——
+                // 这里语义是"解析不了就当找不到"，故接住
+                try { hash = session.ResolveRevision(query) ?? query; }
+                catch (InvalidOperationException) { /* 落到下方 not-found 提示 */ }
             }
 
             var row = FindCommitRow(logEntries, hash);
@@ -1265,9 +1272,193 @@ namespace KF.GitUI
             ShowCommitDetail(row);
         }
 
+        /// <summary>
+        /// speed search 匹配（S3-5 / 矩阵 L22；JetBrains VcsLogSpeedSearch.java:23-73 语义简化）。
+        /// 输入累积字符，从 <paramref name="fromRow"/> 起（含）找第一个 commit 的
+        /// **summary 或短 hash** 以该串开头（大小写不敏感）的行；找不到返回 -1。
+        /// 不循环绕回（与 S2-4 导航一致：绕回会让用户迷路）。
+        /// </summary>
+        public static int SpeedSearchRow(List<GitLogEntry> entries, string pattern, int fromRow)
+        {
+            if (entries == null || entries.Count == 0 || string.IsNullOrEmpty(pattern)) return -1;
+            var p = pattern.Trim();
+            if (p.Length == 0) return -1;
+            for (var i = System.Math.Max(0, fromRow); i < entries.Count; i++)
+            {
+                var e = entries[i];
+                if (e == null) continue;
+                if (!string.IsNullOrEmpty(e.Summary)
+                    && e.Summary.StartsWith(p, StringComparison.OrdinalIgnoreCase))
+                    return i;
+                if (!string.IsNullOrEmpty(e.CommitID)
+                    && e.CommitID.StartsWith(p, StringComparison.OrdinalIgnoreCase))
+                    return i;
+            }
+            return -1;
+        }
+
+        /// <summary>speed search 累积串（S3-5 / L22）。</summary>
+        private string speedBuf = string.Empty;
+        private double speedLastInput;
+        private bool speedTimerHooked;
+        /// <summary>超时（秒）：与 JetBrains VcsLogSpeedSearch 超时同量级。</summary>
+        private const double SpeedSearchTimeout = 1.2;
+        /// <summary>
+        /// 导航历史栈（S3-6 / 矩阵 L23 后半；JetBrains VcsLogUiUtil.java:115-123 的 query place 栈）。
+        /// 语义与浏览器一致：NavigateTo 压栈并清掉 forward 段；Back/Forward 移动游标但不压栈；
+        /// 重复 NavigateTo 同一目标不压（避免"原地跳转"堆满栈）。
+        /// 纯数据（string = commit id）→ 可冒烟断言，不碰 UI。
+        /// </summary>
+        public sealed class NavHistory
+        {
+            private readonly System.Collections.Generic.List<string> stack = new System.Collections.Generic.List<string>();
+            private int cursor = -1;
+
+            /// <summary>当前条目（栈空时 null）。</summary>
+            public string Current => cursor >= 0 && cursor < stack.Count ? stack[cursor] : null;
+            public bool CanBack => cursor > 0;
+            public bool CanForward => cursor >= 0 && cursor < stack.Count - 1;
+
+            /// <summary>跳转到新目标（压栈 + 清 forward 段）。</summary>
+            public void NavigateTo(string commitId)
+            {
+                if (string.IsNullOrEmpty(commitId)) return;
+                if (Current == commitId) return; // 原地跳转不压栈
+                stack.RemoveRange(cursor + 1, stack.Count - cursor - 1);
+                stack.Add(commitId);
+                cursor = stack.Count - 1;
+            }
+
+            /// <summary>后退；返回新当前项（无法后退返回 null）。</summary>
+            public string Back()
+            {
+                if (!CanBack) return null;
+                cursor--;
+                return Current;
+            }
+
+            /// <summary>前进；返回新当前项（无法前进返回 null）。</summary>
+            public string Forward()
+            {
+                if (!CanForward) return null;
+                cursor++;
+                return Current;
+            }
+        }
+
+        private NavHistory navHistory;
+        private bool navRestoring;
+        private Button navBackBtn;
+        private Button navForwardBtn;
+        /// <summary>当前 hover 行（L6 / S3-7；-1 = 无）。</summary>
+        private int hoverRow = -1;
+
+        /// <summary>后退到上一个查看过的提交（S3-6 / L23）。</summary>
+        private void NavigateBack()
+        {
+            if (navHistory == null) return;
+            var id = navHistory.Back();
+            if (id == null) return;
+            SelectCommitById(id);
+            UpdateNavButtons();
+        }
+
+        /// <summary>前进（S3-6 / L23）。</summary>
+        private void NavigateForward()
+        {
+            if (navHistory == null) return;
+            var id = navHistory.Forward();
+            if (id == null) return;
+            SelectCommitById(id);
+            UpdateNavButtons();
+        }
+
+        /// <summary>按 commit id 定位选中（导航用；找不到则不动）。</summary>
+        private void SelectCommitById(string commitId)
+        {
+            var row = FindCommitRow(logEntries, commitId);
+            if (row < 0) return;
+            graphTable.Select(row);
+            graphList?.SetSelectionWithoutNotify(new[] { row });
+            navRestoring = true; // 导航本身就是移动栈游标，不该再压栈
+            ShowCommitDetail(row);
+            navRestoring = false;
+            UpdateNavButtons();
+        }
+
+        /// <summary>同步前进/后退按钮可用态。</summary>
+        private void UpdateNavButtons()
+        {
+            if (navHistory == null) return;
+            navBackBtn?.SetEnabled(navHistory.CanBack);
+            navForwardBtn?.SetEnabled(navHistory.CanForward);
+        }
+
+        private Label speedStatusLabel;
+
+        /// <summary>speed search 超时清空（挂 EditorApplication.update，无输入 1.2s 后重置）。</summary>
+        private void SpeedSearchTick()
+        {
+            if (speedBuf.Length == 0) return;
+            if (EditorApplication.timeSinceStartup - speedLastInput < SpeedSearchTimeout) return;
+            speedBuf = string.Empty;
+            if (speedStatusLabel != null) speedStatusLabel.text = string.Empty;
+        }
+
+        /// <summary>
+        /// 多选详情摘要（S3-6 / L19 前置；JetBrains VcsLogCommitSelection 语义简化）。
+        /// 不逐 commit 展开（那样信息密度过低），给"选中数 + 各自 summary + 累计增删"，
+        /// 并把文件树切空态提示"多选模式下不显示单 commit 文件"。
+        /// </summary>
+        /// <summary>
+        /// 解析 git diff --shortstat 输出（S3-6 / L19 多选详情的累计增删）。
+        /// 真实输出形如 " 3 files changed, 12 insertions(+), 5 deletions(-)"（字段可缺：
+        /// 纯新增无 deletions 段；binary/deleted 只出 files 段）。按逗号分段后
+        /// 每段是 "N &lt;word&gt;[extras]"，用 word 判定归属——实测过再写的判据
+        /// （首版凭印象写成 "3 files" 实际是 "3 files changed"）。
+        /// 返回 (files, insertions, deletions)；无法解析返回 (0,0,0)。纯函数。
+        /// </summary>
+        public static (int files, int insertions, int deletions) ParseShortStat(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return (0, 0, 0);
+            var files = 0; var ins = 0; var del = 0;
+            foreach (var raw in text.Split(','))
+            {
+                var p = raw.Trim();
+                var sp = p.IndexOf(' ');
+                if (sp <= 0) continue;
+                if (!int.TryParse(p.Substring(0, sp), out var n)) continue;
+                var word = p.Substring(sp + 1);
+                if (word.StartsWith("file", StringComparison.Ordinal)) files = n;
+                else if (word.StartsWith("insertion", StringComparison.Ordinal)) ins = n;
+                else if (word.StartsWith("deletion", StringComparison.Ordinal)) del = n;
+            }
+            return (files, ins, del);
+        }
+
+        private void ShowMultiCommitDetail(System.Collections.Generic.IList<int> rows)
+        {
+            if (rows == null || rows.Count == 0) return;
+            changesTree.SetFiles(null);
+            changesTree.SetHint(I18n.L(I18n.Keys.MultiSelectHint));
+            var sb = new System.Text.StringBuilder();
+            sb.Append(I18n.L(I18n.Keys.MultiSelectTitle, rows.Count));
+            sb.Append('\n');
+            foreach (var r in rows)
+            {
+                if (r < 0 || r >= logEntries.Count) continue;
+                var e = logEntries[r];
+                sb.Append('\n').Append(e.ShortID).Append("  ").Append(e.Summary ?? string.Empty);
+            }
+            detailText.text = sb.ToString();
+        }
+
         private void ShowCommitDetail(int row)
         {
             if (row < 0 || row >= logEntries.Count) return;
+            // S3-6：记录导航历史（用户主动查看即入栈；RefreshData 恢复选中不该入栈，
+            // 故用标志区分——正在恢复中不记录）
+            if (!navRestoring && navHistory != null) navHistory.NavigateTo(logEntries[row].CommitID);
             var e = logEntries[row];
             changesTree.SetFiles(null);
             changesTree.SetHint("");
@@ -1570,6 +1761,18 @@ namespace KF.GitUI
             goToBtn.tooltip = I18n.L(I18n.Keys.GoToHashOrRef);
             toolbar.Add(goToBtn);
 
+            // S3-6：导航历史（前进/后退；JetBrains 的 query place 栈）
+            navBackBtn = new Button(NavigateBack) { text = I18n.L(I18n.Keys.NavBack) };
+            navBackBtn.name = "btn-nav-back";
+            navBackBtn.tooltip = I18n.L(I18n.Keys.NavBack);
+            navBackBtn.SetEnabled(false);
+            toolbar.Add(navBackBtn);
+            navForwardBtn = new Button(NavigateForward) { text = I18n.L(I18n.Keys.NavForward) };
+            navForwardBtn.name = "btn-nav-forward";
+            navForwardBtn.tooltip = I18n.L(I18n.Keys.NavForward);
+            navForwardBtn.SetEnabled(false);
+            toolbar.Add(navForwardBtn);
+
             // M3：冲突徽标（merge/rebase 冲突时出现，点击开 3-way 视图）
             conflictBadge = new Button(OpenMerge3) { text = "" };
             conflictBadge.name = "btn-conflicts";
@@ -1804,7 +2007,9 @@ namespace KF.GitUI
             {
                 fixedItemHeight = GraphTable.RowHeight,
                 virtualizationMethod = CollectionVirtualizationMethod.FixedHeight,
-                selectionType = SelectionType.Single,
+                // L22 / S3-6：多选是 L19 多选详情的前置。UITK ListView 原生支持
+                // Ctrl 追加 / Shift 区间（键盘），此处只打开开关、语义由 selectedIndicesChanged 消费
+                selectionType = SelectionType.Multiple,
                 showAlternatingRowBackgrounds = AlternatingRowBackground.None,
             };
             graphList.name = "graph-list";
@@ -1832,15 +2037,89 @@ namespace KF.GitUI
                 for (var i = 0; i < content.childCount; i++) element.Add(content[i]);
             };
 
-            // 选中：同步 GraphTable 选中态（cell 级只改旧/新两行）+ 详情面板
+            // 选中：同步 GraphTable 选中态（cell 级只改旧/新两行）+ 详情面板。
+            // 多选时：GraphTable 仍只高亮"主选中"（首个，图谱渲染不便多高亮），
+            // 详情面板改显多选摘要（L19 前置）
             graphList.selectedIndicesChanged += indices =>
             {
-                var first = System.Linq.Enumerable.FirstOrDefault(indices);
+                var list = indices as System.Collections.Generic.IList<int>
+                    ?? new System.Collections.Generic.List<int>(indices);
+                var first = list.Count > 0 ? list[0] : -1;
                 if (first < 0) return;
                 graphTable.Select(first);
-                ShowCommitDetail(first);
+                if (list.Count > 1) ShowMultiCommitDetail(list);
+                else ShowCommitDetail(first);
             };
+            // S3-5 / L22：speed search（JetBrains VcsLogSpeedSearch：聚焦列表后直接输入字符
+            // 即跳到匹配 commit；1.2s 无输入则清空累积串——与 JetBrains 超时同量级）
+            graphList.RegisterCallback<KeyDownEvent>(evt =>
+            {
+                // L22：Ctrl+C 复制选中 commit 的完整 hash（JetBrains VcsLogGraphTable.java:689-709）
+                if (evt.keyCode == KeyCode.C && evt.ctrlKey)
+                {
+                    var sel = graphTable.SelectedRow;
+                    if (sel >= 0 && sel < logEntries.Count)
+                    {
+                        var id = logEntries[sel].CommitID;
+                        if (!string.IsNullOrEmpty(id))
+                        {
+                            GUIUtility.systemCopyBuffer = id;
+                            if (speedStatusLabel != null)
+                                speedStatusLabel.text = I18n.L(I18n.Keys.CopyHashDone);
+                        }
+                    }
+                    evt.StopPropagation();
+                    return;
+                }
+                if (evt.keyCode < KeyCode.A || evt.keyCode > KeyCode.Z) return;
+                var ch = (char)(evt.keyCode - KeyCode.A + 'a');
+                speedBuf += ch;
+                speedLastInput = EditorApplication.timeSinceStartup;
+                var row = SpeedSearchRow(logEntries, speedBuf, graphTable.SelectedRow + 1);
+                if (row >= 0)
+                {
+                    graphTable.Select(row);
+                    graphList.SetSelectionWithoutNotify(new[] { row });
+                    ShowCommitDetail(row);
+                }
+                if (speedStatusLabel != null)
+                    speedStatusLabel.text = string.Format(I18n.L(I18n.Keys.SpeedSearchHint), speedBuf);
+                evt.StopPropagation();
+            });
+            // 超时清空：不占 Update（项目用轮询而非每帧），挂一次性 update
+            if (!speedTimerHooked)
+            {
+                speedTimerHooked = true;
+                EditorApplication.update += SpeedSearchTick;
+            }
+            // L6 / S3-7：hover 行背景（JetBrains VcsLogGraphTable.java:814-821）。
+            // 无 USS（项目全内联 style），故用 PointerMoveEvent + 固定行高推算命中行。
+            // fixedItemHeight 已知 → 命中行 = floor(localY / rowHeight)，比逐 cell 挂事件省开销
+            // （cell 由虚拟化复用，挂/摘回调易漏）。
+            graphList.RegisterCallback<PointerMoveEvent>(evt =>
+            {
+                // evt.position 相对注册回调的元素（graphList）→ local 坐标
+                var localY = evt.position.y - graphList.worldBound.y;
+                var row = (int)(localY / GraphTable.RowHeight);
+                var target = row >= 0 && row < logEntries.Count ? row : -1;
+                if (target == hoverRow) return;
+                hoverRow = target;
+                if (hoverRow >= 0)
+                    graphTable.SetHoverRow(hoverRow);   // cell 级只改旧/新两行
+                else
+                    graphTable.ClearHover();
+            });
+            graphList.RegisterCallback<PointerLeaveEvent>(_ =>
+            {
+                hoverRow = -1;
+                graphTable.ClearHover();
+            });
             graphPane.Add(graphList);
+            // S3-5：speed search 状态提示（输入中显示累积串）
+            speedStatusLabel = new Label();
+            speedStatusLabel.name = "speed-status";
+            speedStatusLabel.style.color = new Color(0.5f, 0.7f, 0.9f, 1f);
+            graphPane.Add(speedStatusLabel);
             // P2-b：加载更早历史（无更多时隐藏——不给无意义的常驻按钮）
             loadMoreBtn = new Button(LoadMoreHistory) { text = I18n.L(I18n.Keys.GraphLoadMore) };
             loadMoreBtn.name = "btn-load-more";

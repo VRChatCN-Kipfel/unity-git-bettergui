@@ -137,6 +137,12 @@ namespace KF.GitUI
         public const string GoToHashOrRef = "graph.goToHashOrRef";
         public const string GoToHashPrompt = "graph.goToHashPrompt";
         public const string GoToHashNotFound = "graph.goToHashNotFound";
+        public const string SpeedSearchHint = "graph.speedSearchHint";
+        public const string CopyHashDone = "graph.copyHashDone";
+        public const string MultiSelectTitle = "graph.multiSelectTitle";
+        public const string MultiSelectHint = "graph.multiSelectHint";
+        public const string NavBack = "graph.navBack";
+        public const string NavForward = "graph.navForward";
         public const string GraphColumnTitle = "graph.columnTitle";
         public const string MessageColumnTitle = "graph.messageColumnTitle";
         public const string DetailContainedIn = "detail.containedIn";

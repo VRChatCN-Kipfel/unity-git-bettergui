@@ -156,6 +156,13 @@ namespace KF.GitUI
                 [Keys.GoToHashOrRef] = "Go to Hash or Ref…",
                 [Keys.GoToHashPrompt] = "Commit hash or ref name:",
                 [Keys.GoToHashNotFound] = "No commit matching \"{0}\" in the loaded history.",
+                [Keys.SpeedSearchHint] = "speed search: {0}",
+                [Keys.CopyHashDone] = "hash copied",
+                // {0} = 选中 commit 数
+                [Keys.MultiSelectTitle] = "{0} commits selected",
+                [Keys.MultiSelectHint] = "Single-commit files are hidden in multi-select mode.",
+                [Keys.NavBack] = "Back",
+                [Keys.NavForward] = "Forward",
                 [Keys.GraphColumnTitle] = "Graph",
                 [Keys.MessageColumnTitle] = "Message",
                 [Keys.DetailContainedIn] = "Contained in branches",
