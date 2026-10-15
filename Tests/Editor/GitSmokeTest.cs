@@ -2169,6 +2169,54 @@ namespace KF.GitUI.Tests
                                     if (r0.Head == r0.Staged || r0.Staged == r0.Local)
                                         throw new System.Exception("SMOKE FAIL: threeway2 three versions must differ");
                                 }
+
+                    // 50) S4-4 / L5 列模型：默认值 / 持久化往返 / 可见集
+                    {
+                        var defs = GraphColumnsModel.BuildDefaults();
+                        if (defs.Count != 4)
+                            throw new System.Exception($"SMOKE FAIL: columns default count={defs.Count} expect 4");
+                        // 默认：graph + message 可见；Author/Date 默认隐藏（避免窄屏拥挤）
+                        if (!defs[0].Visible || !defs[1].Visible || defs[2].Visible || defs[3].Visible)
+                            throw new System.Exception("SMOKE FAIL: columns default visibility wrong");
+                        // graph/message 不可关（PrefKey = null）
+                        if (defs[0].PrefKey != null || defs[1].PrefKey != null)
+                            throw new System.Exception("SMOKE FAIL: graph/message must not be toggleable");
+                        if (defs[2].PrefKey == null || defs[3].PrefKey == null)
+                            throw new System.Exception("SMOKE FAIL: author/date must be toggleable");
+                        // 只有一个弹性列（message）——否则宽度分配不确定
+                        if (defs.Count(d => d.Stretchable) != 1)
+                            throw new System.Exception("SMOKE FAIL: exactly one stretchable column expected");
+
+                        // 持久化往返：改可见性 → SaveVisible → 新实例 LoadState 应读回
+                        defs[2].Visible = true;
+                        GraphColumnsModel.SaveVisible(defs[2]);
+                        var defs2 = GraphColumnsModel.BuildDefaults();
+                        GraphColumnsModel.LoadState(defs2);
+                        if (!defs2[2].Visible)
+                            throw new System.Exception("SMOKE FAIL: column visibility did not persist");
+                        // 宽度持久化 + 下限夹取
+                        defs2[2].Width = 5; // 低于 MinWidth(60)
+                        GraphColumnsModel.SaveWidth(defs2[2]);
+                        var defs3 = GraphColumnsModel.BuildDefaults();
+                        GraphColumnsModel.LoadState(defs3);
+                        if (defs3[2].Width < 60)
+                            throw new System.Exception($"SMOKE FAIL: column width must clamp to MinWidth, got {defs3[2].Width}");
+                        // 正常宽度往返
+                        defs3[2].Width = 200;
+                        GraphColumnsModel.SaveWidth(defs3[2]);
+                        var defs4 = GraphColumnsModel.BuildDefaults();
+                        GraphColumnsModel.LoadState(defs4);
+                        if (defs4[2].Width != 200)
+                            throw new System.Exception($"SMOKE FAIL: column width did not persist, got {defs4[2].Width}");
+                        // 可见集过滤
+                        var vis = GraphColumnsModel.VisibleOnly(defs4);
+                        if (vis.Count != 3 || vis.Any(d => d.Id == GraphColumnId.Date))
+                            throw new System.Exception("SMOKE FAIL: VisibleOnly should be graph/message/author");
+                        // 恢复默认（不污染后续用例）
+                        defs4[2].Visible = false;
+                        GraphColumnsModel.SaveVisible(defs4[2]);
+                        GraphColumnsModel.SaveWidth(defs4[2]);
+                    }
                             }
                         }
                     }

@@ -1717,6 +1717,8 @@ namespace KF.GitUI
         private ChangesTree conflictedTree; // S2-11：冲突分区（merge/rebase 在途）
         private ChangesTree untrackedTree;  // S2-11：未跟踪分区
         private ChangesTree ignoredTree;   // S2-11：已忽略分区（.gitignore 命中，只读展示）
+        /// <summary>S4-4 / L5：图谱列模型（含持久化的可见性与宽度）。</summary>
+        private System.Collections.Generic.IList<GraphColumnDef> graphColumnDefs;
         private TextField msgSummary;
         private TextField msgBody;
         private Toggle optAmend;
@@ -1813,6 +1815,13 @@ namespace KF.GitUI
             navForwardBtn.tooltip = I18n.L(I18n.Keys.NavForward);
             navForwardBtn.SetEnabled(false);
             toolbar.Add(navForwardBtn);
+
+            // S4-4 / L5：列显隐菜单（开关总则：可关的列必须能在 UI 里开回来，
+            // 不得让用户只能手改 EditorPrefs）
+            var columnsBtn = new Button(ShowColumnsMenu) { text = I18n.L(I18n.Keys.GraphColumnsMenu) };
+            columnsBtn.name = "btn-columns";
+            columnsBtn.tooltip = I18n.L(I18n.Keys.GraphColumnsMenu);
+            toolbar.Add(columnsBtn);
 
             // M3：冲突徽标（merge/rebase 冲突时出现，点击开 3-way 视图）
             conflictBadge = new Button(OpenMerge3) { text = "" };
@@ -1939,6 +1948,207 @@ namespace KF.GitUI
             return GitSession.ToRevision(r);
         }
 
+        /// <summary>
+        /// S4-4 / L5：按列定义绑 cell 工厂。各列的 cell 构造都在 GraphTable 上
+        /// （数据/几何提供者），此处只按 Id 分派。
+        /// </summary>
+        private void BindColumn(Column col, GraphColumnDef def)
+        {
+            switch (def.Id)
+            {
+                case GraphColumnId.Graph:
+                    col.makeCell = () => new VisualElement { name = "graph-cell" };
+                    col.bindCell = (element, row) =>
+                    {
+                        // 清掉上一行复用残留再填本行；列宽在 bind 时设（此时 SetData 必已完成）
+                        element.style.width = graphTable.GraphColumnWidthPx;
+                        element.style.height = GraphTable.RowHeight;
+                        element.Clear();
+                        var content = graphTable.BuildGraphCell(row);
+                        for (var i = 0; i < content.childCount; i++) element.Add(content[i]);
+                    };
+                    break;
+                case GraphColumnId.Message:
+                    col.makeCell = () => new VisualElement { name = "message-cell" };
+                    col.bindCell = (element, row) =>
+                    {
+                        element.style.height = GraphTable.RowHeight;
+                        element.Clear();
+                        var content = graphTable.BuildMessageCell(row);
+                        for (var i = 0; i < content.childCount; i++) element.Add(content[i]);
+                    };
+                    break;
+                default:
+                    // Author / Date：纯文本 cell（转义后单 Label）
+                    col.makeCell = () => new Label { name = def.Id + "-cell" };
+                    col.bindCell = (element, row) =>
+                    {
+                        var lbl = (Label)element;
+                        lbl.style.height = GraphTable.RowHeight;
+                        if (row < 0 || row >= logEntries.Count) { lbl.text = string.Empty; return; }
+                        var e = logEntries[row];
+                        lbl.text = def.Id == GraphColumnId.Author
+                            ? (e.AuthorName ?? string.Empty)
+                            : FormatGraphDate(e.Time);
+                    };
+                    break;
+            }
+        }
+
+        /// <summary>图谱 Date 列格式（S4-4 / L5；本地时区，与详情面板一致）。</summary>
+        private static string FormatGraphDate(DateTimeOffset time)
+        {
+            if (time == DateTimeOffset.MinValue) return string.Empty;
+            return time.LocalDateTime.ToString("yyyy-MM-dd HH:mm");
+        }
+
+        /// <summary>
+        /// S4-4 / L5：列显隐菜单。graph/message 两列不可关（图谱与消息是主体），
+        /// Author/Date 可切；切换即写 EditorPrefs 并重建列表列。
+        /// </summary>
+        private void ShowColumnsMenu()
+        {
+            if (graphColumnDefs == null) return;
+            var menu = new GenericMenu();
+            foreach (var def in graphColumnDefs)
+            {
+                if (def.PrefKey == null)
+                {
+                    menu.AddDisabledItem(new GUIContent(I18n.L(def.I18nKey)), true);
+                    continue;
+                }
+                var capture = def;
+                menu.AddItem(new GUIContent(I18n.L(capture.I18nKey)), capture.Visible, () =>
+                {
+                    capture.Visible = !capture.Visible;
+                    GraphColumnsModel.SaveVisible(capture);
+                    RebuildGraphColumns();
+                });
+            }
+            menu.ShowAsContext();
+        }
+
+        /// <summary>列显隐变化后重建列表列（数据源不变，只换 Columns）。</summary>
+        private void RebuildGraphColumns()
+        {
+            if (graphList == null || graphColumnDefs == null) return;
+            var parent = graphList.parent;
+            var index = parent != null ? parent.IndexOf(graphList) : -1;
+            var columns = new Columns();
+            foreach (var def in GraphColumnsModel.VisibleOnly(graphColumnDefs))
+            {
+                var col = new Column
+                {
+                    name = def.Id + "-col",
+                    title = def.I18nKey == null ? string.Empty : I18n.L(def.I18nKey),
+                    stretchable = def.Stretchable,
+                    resizable = !def.Stretchable,
+                };
+                BindColumn(col, def);
+                columns.Add(col);
+            }
+            var fresh = new MultiColumnListView(columns)
+            {
+                fixedItemHeight = GraphTable.RowHeight,
+                virtualizationMethod = CollectionVirtualizationMethod.FixedHeight,
+                selectionType = SelectionType.Multiple,
+                showAlternatingRowBackgrounds = AlternatingRowBackground.None,
+            };
+            fresh.name = "graph-list";
+            fresh.style.flexGrow = 1f;
+            // 原位替换（保持布局顺序）；parent 为 null 时（异常路径）丢弃 fresh，
+            // 下次开窗会带新列配置
+            if (parent != null && index >= 0) parent.Insert(index, fresh);
+            graphList.RemoveFromHierarchy();
+            graphList = fresh;
+            WireGraphList();
+        }
+
+        /// <summary>
+        /// graphList 的事件接线（S4-4 / L5 抽出的共用部分：列显隐重建时也要重接）。
+        /// 含：选中同步、speed search、Ctrl+C 复制、hover 行背景。
+        /// </summary>
+        private void WireGraphList()
+        {
+            if (graphList == null) return;
+            // 选中：同步 GraphTable 选中态（cell 级只改旧/新两行）+ 详情面板。
+            // 多选时：GraphTable 仍只高亮"主选中"（首个，图谱渲染不便多高亮），
+            // 详情面板改显多选摘要（L19 前置）
+            graphList.selectedIndicesChanged += indices =>
+            {
+                var list = indices as System.Collections.Generic.IList<int>
+                    ?? new System.Collections.Generic.List<int>(indices);
+                var first = list.Count > 0 ? list[0] : -1;
+                if (first < 0) return;
+                graphTable.Select(first);
+                if (list.Count > 1) ShowMultiCommitDetail(list);
+                else ShowCommitDetail(first);
+            };
+            // S3-5 / L22：speed search（JetBrains VcsLogSpeedSearch：聚焦列表后直接输入字符
+            // 即跳到匹配 commit；1.2s 无输入则清空累积串——与 JetBrains 超时同量级）
+            graphList.RegisterCallback<KeyDownEvent>(evt =>
+            {
+                // L22：Ctrl+C 复制选中 commit 的完整 hash（JetBrains VcsLogGraphTable.java:689-709）
+                if (evt.keyCode == KeyCode.C && evt.ctrlKey)
+                {
+                    var sel = graphTable.SelectedRow;
+                    if (sel >= 0 && sel < logEntries.Count)
+                    {
+                        var id = logEntries[sel].CommitID;
+                        if (!string.IsNullOrEmpty(id))
+                        {
+                            GUIUtility.systemCopyBuffer = id;
+                            if (speedStatusLabel != null)
+                                speedStatusLabel.text = I18n.L(I18n.Keys.CopyHashDone);
+                        }
+                    }
+                    evt.StopPropagation();
+                    return;
+                }
+                if (evt.keyCode < KeyCode.A || evt.keyCode > KeyCode.Z) return;
+                var ch = (char)(evt.keyCode - KeyCode.A + 'a');
+                speedBuf += ch;
+                speedLastInput = EditorApplication.timeSinceStartup;
+                var row = SpeedSearchRow(logEntries, speedBuf, graphTable.SelectedRow + 1);
+                if (row >= 0)
+                {
+                    graphTable.Select(row);
+                    graphList.SetSelectionWithoutNotify(new[] { row });
+                    ShowCommitDetail(row);
+                }
+                if (speedStatusLabel != null)
+                    speedStatusLabel.text = string.Format(I18n.L(I18n.Keys.SpeedSearchHint), speedBuf);
+                evt.StopPropagation();
+            });
+            // 超时清空：不占 Update（项目用轮询而非每帧），挂一次性 update
+            if (!speedTimerHooked)
+            {
+                speedTimerHooked = true;
+                EditorApplication.update += SpeedSearchTick;
+            }
+            // L6 / S3-7：hover 行背景（JetBrains VcsLogGraphTable.java:814-821）。
+            // 无 USS（项目全内联 style），故用 PointerMoveEvent + 固定行高推算命中行。
+            // fixedItemHeight 已知 → 命中行 = floor(localY / rowHeight)，比逐 cell 挂事件省开销
+            // （cell 由虚拟化复用，挂/摘回调易漏）。
+            graphList.RegisterCallback<PointerMoveEvent>(evt =>
+            {
+                // evt.position 相对注册回调的元素（graphList）→ local 坐标
+                var localY = evt.position.y - graphList.worldBound.y;
+                var row = (int)(localY / GraphTable.RowHeight);
+                var target = row >= 0 && row < logEntries.Count ? row : -1;
+                if (target == hoverRow) return;
+                hoverRow = target;
+                if (hoverRow >= 0)
+                    graphTable.SetHoverRow(hoverRow);   // cell 级只改旧/新两行
+                else
+                    graphTable.ClearHover();
+            });
+            graphList.RegisterCallback<PointerLeaveEvent>(_ =>
+            {
+                hoverRow = -1;
+                graphTable.ClearHover();
+            });
+        }
         private void SetGraphFilter(string revision)
         {
             graphFilterRevision = revision;
@@ -2026,23 +2236,23 @@ namespace KF.GitUI
             // makeItem/bindItem（赋值抛 UnityException "moved to ListView and TreeView"）——
             // 单元格工厂在 Column 上（makeCell/bindCell），外层只管 columns/选区。
             // 契约 §1「makeItem/bindItem 全部可用」的表述据此修正。
+            // S4-4 / L5：列定义走 GraphColumnsModel（列可显隐、宽可记），
+            // 只有可见列会进 Columns
+            graphColumnDefs = GraphColumnsModel.BuildDefaults();
+            GraphColumnsModel.LoadState(graphColumnDefs);
             var graphColumns = new Columns();
-            var graphCol = new Column
+            foreach (var def in GraphColumnsModel.VisibleOnly(graphColumnDefs))
             {
-                name = "graph-col",
-                title = I18n.L(I18n.Keys.GraphColumnTitle),
-                stretchable = false,   // 固定宽（= 全表 maxRowWidth）
-                resizable = false,
-            };
-            var messageCol = new Column
-            {
-                name = "message-col",
-                title = I18n.L(I18n.Keys.MessageColumnTitle),
-                stretchable = true,    // 弹性吃掉剩余宽度
-                resizable = true,
-            };
-            graphColumns.Add(graphCol);
-            graphColumns.Add(messageCol);
+                var col = new Column
+                {
+                    name = def.Id + "-col",
+                    title = def.I18nKey == null ? string.Empty : I18n.L(def.I18nKey),
+                    stretchable = def.Stretchable,
+                    resizable = !def.Stretchable,
+                };
+                BindColumn(col, def);
+                graphColumns.Add(col);
+            }
 
             graphList = new MultiColumnListView(graphColumns)
             {
@@ -2056,105 +2266,7 @@ namespace KF.GitUI
             graphList.name = "graph-list";
             graphList.style.flexGrow = 1f;
 
-            // 建结构放 makeCell、填数据放 bindCell（契约 §6 风险缓解：
-            // 若在 bindCell 重建整个 cell，滚动的虚拟化收益会大打折扣）
-            graphCol.makeCell = () => new VisualElement { name = "graph-cell" };
-            graphCol.bindCell = (element, row) =>
-            {
-                // 清掉上一行复用残留再填本行；列宽在 bind 时设（此时 SetData 必已完成）
-                element.style.width = graphTable.GraphColumnWidthPx;
-                element.style.height = GraphTable.RowHeight;
-                element.Clear();
-                var content = graphTable.BuildGraphCell(row);
-                for (var i = 0; i < content.childCount; i++) element.Add(content[i]);
-            };
-
-            messageCol.makeCell = () => new VisualElement { name = "message-cell" };
-            messageCol.bindCell = (element, row) =>
-            {
-                element.style.height = GraphTable.RowHeight;
-                element.Clear();
-                var content = graphTable.BuildMessageCell(row);
-                for (var i = 0; i < content.childCount; i++) element.Add(content[i]);
-            };
-
-            // 选中：同步 GraphTable 选中态（cell 级只改旧/新两行）+ 详情面板。
-            // 多选时：GraphTable 仍只高亮"主选中"（首个，图谱渲染不便多高亮），
-            // 详情面板改显多选摘要（L19 前置）
-            graphList.selectedIndicesChanged += indices =>
-            {
-                var list = indices as System.Collections.Generic.IList<int>
-                    ?? new System.Collections.Generic.List<int>(indices);
-                var first = list.Count > 0 ? list[0] : -1;
-                if (first < 0) return;
-                graphTable.Select(first);
-                if (list.Count > 1) ShowMultiCommitDetail(list);
-                else ShowCommitDetail(first);
-            };
-            // S3-5 / L22：speed search（JetBrains VcsLogSpeedSearch：聚焦列表后直接输入字符
-            // 即跳到匹配 commit；1.2s 无输入则清空累积串——与 JetBrains 超时同量级）
-            graphList.RegisterCallback<KeyDownEvent>(evt =>
-            {
-                // L22：Ctrl+C 复制选中 commit 的完整 hash（JetBrains VcsLogGraphTable.java:689-709）
-                if (evt.keyCode == KeyCode.C && evt.ctrlKey)
-                {
-                    var sel = graphTable.SelectedRow;
-                    if (sel >= 0 && sel < logEntries.Count)
-                    {
-                        var id = logEntries[sel].CommitID;
-                        if (!string.IsNullOrEmpty(id))
-                        {
-                            GUIUtility.systemCopyBuffer = id;
-                            if (speedStatusLabel != null)
-                                speedStatusLabel.text = I18n.L(I18n.Keys.CopyHashDone);
-                        }
-                    }
-                    evt.StopPropagation();
-                    return;
-                }
-                if (evt.keyCode < KeyCode.A || evt.keyCode > KeyCode.Z) return;
-                var ch = (char)(evt.keyCode - KeyCode.A + 'a');
-                speedBuf += ch;
-                speedLastInput = EditorApplication.timeSinceStartup;
-                var row = SpeedSearchRow(logEntries, speedBuf, graphTable.SelectedRow + 1);
-                if (row >= 0)
-                {
-                    graphTable.Select(row);
-                    graphList.SetSelectionWithoutNotify(new[] { row });
-                    ShowCommitDetail(row);
-                }
-                if (speedStatusLabel != null)
-                    speedStatusLabel.text = string.Format(I18n.L(I18n.Keys.SpeedSearchHint), speedBuf);
-                evt.StopPropagation();
-            });
-            // 超时清空：不占 Update（项目用轮询而非每帧），挂一次性 update
-            if (!speedTimerHooked)
-            {
-                speedTimerHooked = true;
-                EditorApplication.update += SpeedSearchTick;
-            }
-            // L6 / S3-7：hover 行背景（JetBrains VcsLogGraphTable.java:814-821）。
-            // 无 USS（项目全内联 style），故用 PointerMoveEvent + 固定行高推算命中行。
-            // fixedItemHeight 已知 → 命中行 = floor(localY / rowHeight)，比逐 cell 挂事件省开销
-            // （cell 由虚拟化复用，挂/摘回调易漏）。
-            graphList.RegisterCallback<PointerMoveEvent>(evt =>
-            {
-                // evt.position 相对注册回调的元素（graphList）→ local 坐标
-                var localY = evt.position.y - graphList.worldBound.y;
-                var row = (int)(localY / GraphTable.RowHeight);
-                var target = row >= 0 && row < logEntries.Count ? row : -1;
-                if (target == hoverRow) return;
-                hoverRow = target;
-                if (hoverRow >= 0)
-                    graphTable.SetHoverRow(hoverRow);   // cell 级只改旧/新两行
-                else
-                    graphTable.ClearHover();
-            });
-            graphList.RegisterCallback<PointerLeaveEvent>(_ =>
-            {
-                hoverRow = -1;
-                graphTable.ClearHover();
-            });
+            WireGraphList();
             graphPane.Add(graphList);
             // S3-5：speed search 状态提示（输入中显示累积串）
             speedStatusLabel = new Label();

@@ -153,6 +153,9 @@ namespace KF.GitUI
         public const string NavForward = "graph.navForward";
         public const string GraphColumnTitle = "graph.columnTitle";
         public const string MessageColumnTitle = "graph.messageColumnTitle";
+        public const string AuthorColumnTitle = "graph.authorColumnTitle";
+        public const string DateColumnTitle = "graph.dateColumnTitle";
+        public const string GraphColumnsMenu = "graph.columnsMenu";
         public const string DetailContainedIn = "detail.containedIn";
         public const string DetailContainedNone = "detail.containedNone";
         public const string BlameIgnoreWhitespace = "blame.ignoreWhitespace";

@@ -1,0 +1,112 @@
+// 图谱表格列模型（矩阵 L5 / S4-4）：列定义 + 列序/列宽持久化。
+// 原实现只有 graph + message 两列（硬编码在 GitWindow.BuildLogPage）。
+// 抽出来是为了：列可显隐、顺序可调、宽度可记——三项都是 L5 的验收点。
+using System;
+using System.Collections.Generic;
+using UnityEditor;
+
+namespace KF.GitUI
+{
+    /// <summary>列标识（顺序即默认列序）。</summary>
+    public enum GraphColumnId
+    {
+        Graph,
+        Message,
+        Author,
+        Date,
+    }
+
+    /// <summary>一列的定义与运行时状态。</summary>
+    public sealed class GraphColumnDef
+    {
+        public GraphColumnId Id;
+        public string PrefKey;      // EditorPrefs 后缀（空 = 该列不可隐藏）
+        public string I18nKey;      // 标题（空 = 无标题列，如 graph）
+        public bool DefaultVisible = true;
+        public bool Stretchable;    // true = 弹性吃剩余宽度（只应有一列）
+        public int DefaultWidth;    // 非弹性列默认宽（px）
+        public int MinWidth = 40;
+
+        public bool Visible;
+        public int Width;
+    }
+
+    /// <summary>
+    /// 列模型：构建 Column 序列 + 持久化可见性/宽度。
+    /// 开关形状照 kf.gitui.branches.paneVisible：每列一个 bool EditorPrefs，
+    /// 默认值明确（DefaultVisible），用户关掉后不静默消失——列头仍在列菜单里能开回来。
+    /// </summary>
+    public static class GraphColumnsModel
+    {
+        private const string PrefPrefix = "kf.gitui.graph.col.";
+
+        public static IList<GraphColumnDef> BuildDefaults()
+        {
+            // Visible 初始即 DefaultVisible：未 LoadState 的实例也应处于"默认可见性"，
+            // 否则调用方忘了 LoadState 会得到全 false（静默无列）。
+            var defs = new List<GraphColumnDef>
+            {
+                new GraphColumnDef
+                {
+                    Id = GraphColumnId.Graph, PrefKey = null, I18nKey = null,
+                    DefaultVisible = true, Stretchable = false, DefaultWidth = 96, MinWidth = 48,
+                },
+                new GraphColumnDef
+                {
+                    Id = GraphColumnId.Message, PrefKey = null, I18nKey = "graph.messageColumnTitle",
+                    DefaultVisible = true, Stretchable = true, DefaultWidth = 320, MinWidth = 80,
+                },
+                new GraphColumnDef
+                {
+                    Id = GraphColumnId.Author, PrefKey = "author", I18nKey = "graph.authorColumnTitle",
+                    DefaultVisible = false, Stretchable = false, DefaultWidth = 120, MinWidth = 60,
+                },
+                new GraphColumnDef
+                {
+                    Id = GraphColumnId.Date, PrefKey = "date", I18nKey = "graph.dateColumnTitle",
+                    DefaultVisible = false, Stretchable = false, DefaultWidth = 96, MinWidth = 60,
+                },
+            };
+            foreach (var d in defs)
+            {
+                d.Visible = d.DefaultVisible;
+                d.Width = d.DefaultWidth;
+            }
+            return defs;
+        }
+
+        /// <summary>读持久化状态（可见性 + 宽度）填进 defs。</summary>
+        public static void LoadState(IList<GraphColumnDef> defs)
+        {
+            foreach (var d in defs)
+            {
+                d.Visible = d.PrefKey == null
+                    ? d.DefaultVisible
+                    : EditorPrefs.GetBool(PrefPrefix + d.PrefKey, d.DefaultVisible);
+                d.Width = EditorPrefs.GetInt(PrefPrefix + d.Id + ".width", d.DefaultWidth);
+                if (d.Width < d.MinWidth) d.Width = d.MinWidth;
+            }
+        }
+
+        /// <summary>写回一列的可见性（列菜单调用）。</summary>
+        public static void SaveVisible(GraphColumnDef def)
+        {
+            if (def.PrefKey == null) return; // graph/message 不可隐藏
+            EditorPrefs.SetBool(PrefPrefix + def.PrefKey, def.Visible);
+        }
+
+        /// <summary>写回一列宽度。</summary>
+        public static void SaveWidth(GraphColumnDef def)
+        {
+            EditorPrefs.SetInt(PrefPrefix + def.Id + ".width", def.Width);
+        }
+
+        /// <summary>只保留可见列（UI 构建用）。</summary>
+        public static IList<GraphColumnDef> VisibleOnly(IList<GraphColumnDef> defs)
+        {
+            var r = new List<GraphColumnDef>();
+            foreach (var d in defs) if (d.Visible) r.Add(d);
+            return r;
+        }
+    }
+}
