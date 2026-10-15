@@ -2057,6 +2057,78 @@ namespace KF.GitUI.Tests
                                 if (lines.Select(l => l.CommitId).Distinct().Count() < 2)
                                     throw new System.Exception("SMOKE FAIL: blame-jump expected 2 distinct commits");
                             }
+
+                    // 48) S4-3 / D3 三栏 diff 行合成：ThreeWayRows 纯函数 + 真 git diff 端到端
+                    {
+                        var twDir = System.IO.Path.Combine(
+                            System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-threeway-repo");
+                        using (var twf = RepoFixture.Create(twDir, s.Platform.Environment.GitExecutablePath))
+                        {
+                            twf.Require("config core.autocrlf false");
+                            // seed：5 行
+                            twf.WriteAndCommit("f.txt", "l1\nl2\nl3\nl4\nl5\n", "seed");
+                            // 只改未暂存面：l3 改内容（索引=HEAD，工作区不同）
+                            twf.WriteFile("f.txt", "l1\nl2\nl3 LOCAL\nl4\nl5\n");
+                            using (var stw = GitSession.Open(twf.Dir))
+                            {
+                                var stagedDiff = stw.RunCachedDiffForPathUnified0("f.txt"); // HEAD vs 索引
+                                var localDiff = stw.RunUnstagedDiffForPath("f.txt");       // 索引 vs 工作区
+                                if (!string.IsNullOrEmpty(stagedDiff))
+                                    throw new System.Exception("SMOKE FAIL: threeway baseline no staged change");
+                                if (string.IsNullOrEmpty(localDiff))
+                                    throw new System.Exception("SMOKE FAIL: threeway local diff empty");
+                                var sRows = UnifiedDiffParser.Parse(stagedDiff);
+                                var lRows = UnifiedDiffParser.Parse(localDiff);
+                                var fRowsS = sRows.Count > 0 ? DiffRows.Build(new List<DiffFile> { sRows[0] }) : null;
+                                var fRowsL = lRows.Count > 0 ? DiffRows.Build(new List<DiffFile> { lRows[0] }) : null;
+                                var tw = ThreeWayRows.Build(fRowsS, fRowsL);
+                                // 只有 local diff 有改动 → 每个改动行的 Head/Staged 两侧应同源
+                                if (tw.Count == 0)
+                                    throw new System.Exception("SMOKE FAIL: threeway rows empty");
+                                var changed = tw.Where(r => r.Local != null && r.Staged != null
+                                    && r.Local != r.Staged).ToList();
+                                if (changed.Count != 1)
+                                    throw new System.Exception($"SMOKE FAIL: threeway expect exactly 1 local change, got {changed.Count}");
+                                // 该行 HEAD 与 Staged 相同（未暂存改动不影响 HEAD/索引）
+                                if (changed[0].Head == null || changed[0].Head != changed[0].Staged)
+                                    throw new System.Exception("SMOKE FAIL: threeway untouched surface must agree");
+                            }
+
+                            // 只改已暂存面：stage 一次改动（索引 ≠ HEAD，工作区 = 索引）
+                            twf.WriteFile("f.txt", "l1\nl2 STAGED\nl3\nl4\nl5\n");
+                            using (var stw2 = GitSession.Open(twf.Dir))
+                            {
+                                stw2.Stage(new[] { "f.txt" });
+                                var sd = stw2.RunCachedDiffForPathUnified0("f.txt"); // HEAD vs 索引
+                                // Local 列要的是"索引 vs 工作区"——stage 后应无未暂存改动。
+                                // 注意不能用 WorktreeDiffForPath（那是 HEAD vs 工作区，仍含已暂存改动）。
+                                var ld = stw2.RunUnstagedDiffForPath("f.txt");
+                                if (string.IsNullOrEmpty(sd))
+                                    throw new System.Exception("SMOKE FAIL: threeway staged diff empty");
+                                if (!string.IsNullOrEmpty(ld))
+                                    throw new System.Exception("SMOKE FAIL: threeway staged-only must have no unstaged diff");
+                                var sR = DiffRows.Build(new List<DiffFile> { UnifiedDiffParser.Parse(sd)[0] });
+                                var lR = string.IsNullOrEmpty(ld) ? null : DiffRows.Build(new List<DiffFile> { UnifiedDiffParser.Parse(ld)[0] });
+                                var tw2 = ThreeWayRows.Build(sR, lR);
+                                var ch2 = tw2.Where(r => r.Staged != null && r.Head != null
+                                    && r.Staged != r.Head).ToList();
+                                if (ch2.Count != 1)
+                                    throw new System.Exception($"SMOKE FAIL: threeway staged expect 1, got {ch2.Count}");
+                                // 该行 Staged 与 Local 相同（无未暂存改动）
+                                if (ch2[0].Local == null || ch2[0].Local != ch2[0].Staged)
+                                    throw new System.Exception("SMOKE FAIL: threeway staged-only: local must equal staged");
+                            }
+                        }
+
+                        // 纯函数边界：双 null / null 单侧
+                        if (ThreeWayRows.Build(null, null).Count != 0)
+                            throw new System.Exception("SMOKE FAIL: threeway null/null must be empty");
+                        var emptyRows = new List<DiffRow>();
+                        if (ThreeWayRows.Build(emptyRows, emptyRows).Count != 0)
+                            throw new System.Exception("SMOKE FAIL: threeway empty/empty must be empty");
+                        if (ThreeWayRows.Build(new List<DiffRow>(), null).Count != 0)
+                            throw new System.Exception("SMOKE FAIL: threeway empty/null must be empty");
+                    }
                         }
                     }
                         }

@@ -1353,6 +1353,22 @@ namespace KF.GitUI
             return RunDiffRaw("--cached");
         }
 
+        /// <summary>
+        /// 未暂存完整 diff（索引 vs 工作区；S4-3 / D3 三栏 diff 的"本地列"数据源）。
+        /// 注意与 <see cref="RunDiffPublic"/> 的区别：后者是 HEAD vs 工作区（含已暂存改动），
+        /// 前者才是"相对索引的未暂存改动"——三栏视图的 Local 列要的是后者。
+        /// </summary>
+        public string RunUnstagedDiffPublic()
+        {
+            return RunDiffRaw("");
+        }
+
+        /// <summary>单文件未暂存 diff（索引 vs 工作区；S4-3 三栏 Local 列按文件取）。</summary>
+        public string RunUnstagedDiffForPath(string path)
+        {
+            return RunDiffRaw("-- " + GitDiffTask.JoinPaths(new[] { path }));
+        }
+
         /// <summary>工作区完整 diff（--unified=0：相邻改动拆成独立 hunk——hunk 级操作的前提）。</summary>
         public string RunDiffUnified0Public()
         {

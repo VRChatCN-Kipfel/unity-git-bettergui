@@ -276,6 +276,113 @@ namespace KF.GitUI
         public string FilePath = string.Empty;
     }
 
+    /// <summary>
+    /// 三栏 diff 的一行（D3 / S4-3；JetBrains ThreesideTextDiffViewerEx）。
+    /// 三列：Head=提交版、Staged=索引版、Local=工作区版。
+    /// 内容字段用原始文本（非 RichText）——三栏不做词级高亮（JetBrains 三栏也不做），
+    /// rizione 由 DiffViewer 统一转义。三侧 null 表示该版本在此处无对应行。
+    /// </summary>
+    public sealed class ThreeWayRow
+    {
+        public DiffRowKind Kind;
+        /// <summary>HEAD 版内容（null = 该行在 HEAD 里不存在）。</summary>
+        public string Head;
+        /// <summary>索引版内容（null = 不存在）。</summary>
+        public string Staged;
+        /// <summary>工作区版内容（null = 不存在）。</summary>
+        public string Local;
+        public int HeadLineNo = -1;
+        public int StagedLineNo = -1;
+        public int LocalLineNo = -1;
+        public int HunkIndex = -1;
+        public int FileIndex = -1;
+        public string FilePath = string.Empty;
+
+        /// <summary>HEAD 与索引是否不同（该行走"暂存/取消暂存"操作面）。</summary>
+        public bool TouchesStaged => Head != null && Staged != null && !string.Equals(Head, Staged, System.StringComparison.Ordinal);
+        /// <summary>索引与工作区是否不同（该行走"暂存/撤销"操作面）。</summary>
+        public bool TouchesLocal => Staged != null && Local != null && !string.Equals(Staged, Local, System.StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// unified <see cref="DiffRow"/> 序列 → 三栏行序列（D3，纯函数，零 UI）。
+    ///
+    /// 坐标系（关键，勿混）：
+    ///   <paramref name="stagedRows"/> 的 OldLineNo = HEAD 行号，NewLineNo = 索引行号
+    ///   <paramref name="localRows"/>  的 OldLineNo = 索引行号，NewLineNo = 工作区行号
+    /// 即：HEAD→索引 的差异由 stagedRows 表达，索引→工作区 的差异由 localRows 表达。
+    ///
+    /// 行对齐以 **索引行号** 为公共轴（两个 diff 唯一共享的坐标系）。
+    /// 某侧无改动时该侧取相邻版本的同一内容（故"未暂存改动"时
+    /// Head == Staged，"未本地改动"时 Staged == Local）——这既是视觉需要，
+    /// 也是判断 TouchesStaged/TouchesLocal 的前提。
+    /// </summary>
+    public static class ThreeWayRows
+    {
+        public static List<ThreeWayRow> Build(List<DiffRow> stagedRows, List<DiffRow> localRows)
+        {
+            var result = new List<ThreeWayRow>();
+            if (stagedRows == null && localRows == null) return result;
+
+            // 1) stagedRows：HEAD 行号 → 行；索引行号 → 行
+            var stagedByOld = Map(stagedRows, useNew: false);
+            var stagedByNew = Map(stagedRows, useNew: true);
+            // 2) localRows：索引行号 → 行；工作区行号 → 行
+            var localByOld = Map(localRows, useNew: false);
+            var localByNew = Map(localRows, useNew: true);
+
+            // 3) 公共轴 = 两个 diff 各自的新侧行号（都落在"索引坐标系"）
+            var axis = new SortedSet<int>(stagedByNew.Keys);
+            axis.UnionWith(localByOld.Keys);
+
+            foreach (var idx in axis)
+            {
+                stagedByNew.TryGetValue(idx, out var sNew);
+                localByOld.TryGetValue(idx, out var lOld);
+                localByNew.TryGetValue(idx, out var lNew);
+                stagedByOld.TryGetValue(idx, out var sOld);
+
+                var row = new ThreeWayRow { Kind = DiffRowKind.Context };
+                // 索引侧：staged diff 的新侧优先；否则 local diff 的旧侧（未暂存改动时索引=HEAD）
+                if (sNew != null) { row.Staged = Content(sNew); row.StagedLineNo = idx; }
+                else if (lOld != null) { row.Staged = Content(lOld); row.StagedLineNo = lOld.OldLineNo; }
+                // HEAD 侧：staged diff 的旧侧；
+                if (sOld != null) { row.Head = Content(sOld); row.HeadLineNo = sOld.OldLineNo; }
+                else if (lOld != null) { row.Head = Content(lOld); row.HeadLineNo = lOld.OldLineNo; }
+                // 工作区侧：local diff 的新侧；无 local diff / 该行未涉及 local 改动时，
+                // 工作区内容 = 索引内容（本地列与索引列重合——这正是"无未暂存改动"的体现）
+                if (lNew != null) { row.Local = Content(lNew); row.LocalLineNo = lNew.NewLineNo; }
+                else if (row.Staged != null) { row.Local = row.Staged; row.LocalLineNo = row.StagedLineNo; }
+
+                if (row.Head == null && row.Staged == null && row.Local == null) continue;
+                result.Add(row);
+            }
+            return result;
+        }
+
+        /// <summary>按行号索引 diff 行（useNew=false 取 OldLineNo，否则 NewLineNo）。</summary>
+        private static SortedDictionary<int, DiffRow> Map(List<DiffRow> rows, bool useNew)
+        {
+            var map = new SortedDictionary<int, DiffRow>();
+            if (rows == null) return map;
+            foreach (var r in rows)
+            {
+                var no = useNew ? r.NewLineNo : r.OldLineNo;
+                if (no > 0) map[no] = r;
+            }
+            return map;
+        }
+
+        /// <summary>取该行的纯文本内容（剥掉 RichText 的转义/词级标签代价高，这里只取行文本）。</summary>
+        private static string Content(DiffRow r)
+        {
+            // DiffRow 只有 RichText（已转义 + 词级标签）。三栏不比对标签，
+            // 只比对本行文本是否变化，故用 RichText 作为"内容指纹"是够的
+            // （同一行的两侧标签差异恰是词级改动的体现，正是我们要的"不同"判定）。
+            return r.RichText;
+        }
+    }
+
     public static class SideBySideRows
     {
         /// <summary>
