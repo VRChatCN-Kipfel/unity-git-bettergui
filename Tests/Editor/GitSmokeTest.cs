@@ -2291,6 +2291,106 @@ namespace KF.GitUI.Tests
                                         throw new System.Exception(
                                             $"SMOKE FAIL: built-in template must exclude pattern: {pt}");
                             }
+
+                    // 57) S4-5 批2 Nested 面板：NestedItem 行构造 + Tab 结构存在性
+                    {
+                        // ---- NestedItem.FromStash ----
+                        var st = new KF.GitUI.GitExt.StashInfo
+                        {
+                            Ref = "stash@{1}",
+                            Hash = "abcdef1234567890",
+                            Branch = "main",
+                            Message = "my work",
+                            AuthorTimeUnix = 1792084483,
+                            Parents = new List<string> { "base1", "idx1" },
+                        };
+                        var stItem = NestedItem.FromStash(st);
+                        if (stItem.Section != NestedSection.Stash)
+                            throw new System.Exception("SMOKE FAIL: nested stash section");
+                        if (stItem.Title != "stash@{1}" || stItem.StashRef != "stash@{1}")
+                            throw new System.Exception($"SMOKE FAIL: nested stash title={stItem.Title}");
+                        if (stItem.Detail != "main: my work")
+                            throw new System.Exception($"SMOKE FAIL: nested stash detail={stItem.Detail}");
+                        if (stItem.CommitId != "abcdef1234567890")
+                            throw new System.Exception("SMOKE FAIL: nested stash commit id");
+                        if (!stItem.Actionable)
+                            throw new System.Exception("SMOKE FAIL: nested stash row must be actionable");
+
+                        // 无分支（detached）→ Detail 只有 message，不加 "null: "
+                        var stNoBranch = new KF.GitUI.GitExt.StashInfo
+                        {
+                            Ref = "stash@{0}",
+                            Hash = "h2",
+                            Branch = null,
+                            Message = "solo msg",
+                            Parents = new List<string> { "b" },
+                        };
+                        if (NestedItem.FromStash(stNoBranch).Detail != "solo msg")
+                            throw new System.Exception(
+                                $"SMOKE FAIL: nested no-branch detail={NestedItem.FromStash(stNoBranch).Detail}");
+                        // null message → 不炸，Detail 为空串
+                        var stNullMsg = new KF.GitUI.GitExt.StashInfo
+                        {
+                            Ref = "stash@{0}", Hash = "h3", Branch = "dev", Message = null,
+                            Parents = new List<string> { "b" },
+                        };
+                        var stNullItem = NestedItem.FromStash(stNullMsg);
+                        if (stNullItem.Detail == null || !stNullItem.Detail.Contains("dev"))
+                            throw new System.Exception("SMOKE FAIL: nested null message detail");
+                        // null 防御：返回 null 而不抛（调用方遍历列表时不该因一条脏数据炸）
+                        if (NestedItem.FromStash(null) != null)
+                            throw new System.Exception("SMOKE FAIL: nested FromStash(null) should return null");
+                        if (NestedItem.FromSubmodule(null) != null)
+                            throw new System.Exception("SMOKE FAIL: nested FromSubmodule(null) should return null");
+
+                        // ---- NestedItem.FromSubmodule ----
+                        var sm = new KF.GitUI.GitExt.SubmoduleInfo
+                        {
+                            Path = "libs/child",
+                            Sha = "99f7eb04ef1dad2dddd53214115c6067e5bc4051f",
+                            Url = "https://example.com/child.git",
+                            State = KF.GitUI.GitExt.SubmoduleState.Clean,
+                        };
+                        var smItem = NestedItem.FromSubmodule(sm);
+                        if (smItem.Section != NestedSection.Submodule)
+                            throw new System.Exception("SMOKE FAIL: nested submodule section");
+                        if (smItem.Title != "libs/child" || smItem.SubmodulePath != "libs/child")
+                            throw new System.Exception($"SMOKE FAIL: nested submodule title={smItem.Title}");
+                        // sha 短串截到 8 位
+                        if (smItem.Detail != "99f7eb04")
+                            throw new System.Exception($"SMOKE FAIL: nested submodule sha={smItem.Detail}");
+                        // 短 sha（<8）不越界
+                        var smShort = new KF.GitUI.GitExt.SubmoduleInfo { Path = "p", Sha = "abc" };
+                        if (NestedItem.FromSubmodule(smShort).Detail != "abc")
+                            throw new System.Exception("SMOKE FAIL: nested submodule short sha");
+                        // 空 sha → 空 Detail（不炸）
+                        var smEmpty = new KF.GitUI.GitExt.SubmoduleInfo { Path = "p", Sha = string.Empty };
+                        if (NestedItem.FromSubmodule(smEmpty).Detail != string.Empty)
+                            throw new System.Exception("SMOKE FAIL: nested submodule empty sha");
+
+                        // ---- GitWindow 应有 Nested Tab（反射验证结构接线）----
+                        var gitWindowType = typeof(GitWindow);
+                        var pageNestedField = gitWindowType.GetField("pageNested",
+                            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                        var nestedPanelField = gitWindowType.GetField("nestedPanel",
+                            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                        if (pageNestedField == null || nestedPanelField == null)
+                            throw new System.Exception("SMOKE FAIL: GitWindow nested tab fields missing");
+                        var buildNested = gitWindowType.GetMethod("BuildNestedPage",
+                            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                        var refreshNested = gitWindowType.GetMethod("RefreshNested",
+                            System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+                        if (buildNested == null || refreshNested == null)
+                            throw new System.Exception("SMOKE FAIL: GitWindow BuildNestedPage/RefreshNested missing");
+                        // NestedPanel 应有 Bind/Refresh/ItemSelected/ErrorRaised（接线面）
+                        var npType = typeof(NestedPanel);
+                        foreach (var m in new[] { "Bind", "Refresh" })
+                            if (npType.GetMethod(m) == null)
+                                throw new System.Exception($"SMOKE FAIL: NestedPanel.{m} missing");
+                        foreach (var e in new[] { "ItemSelected", "ErrorRaised" })
+                            if (npType.GetEvent(e) == null)
+                                throw new System.Exception($"SMOKE FAIL: NestedPanel event {e} missing");
+                    }
                         }
                         else
                         {

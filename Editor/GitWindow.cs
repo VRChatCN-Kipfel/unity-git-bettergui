@@ -1677,6 +1677,8 @@ namespace KF.GitUI
 
         private VisualElement pageLog;
         private VisualElement pageCommit;
+        private VisualElement pageNested;   // S4-5 / F7：第 3 Tab（Stash/Submodule/Subtree）
+        private NestedPanel nestedPanel;
         private Button tabLog;
 
         // ---- S3-2 SHOW_CHANGES_FROM_PARENTS（开关总则四件套）----
@@ -1711,6 +1713,7 @@ namespace KF.GitUI
             }
         }
         private Button tabCommit;
+        private Button tabNested;           // S4-5 / F7：第 3 Tab 按钮
         private ChangesTree commitTree;
         private ChangesTree stagedTree;   // Commit 页：已暂存折叠区（JetBrains 直觉，用户拍板 2026-10）
         private ChangesTree unstagedTree; // Commit 页：未暂存折叠区
@@ -1870,6 +1873,11 @@ namespace KF.GitUI
             tabCommit.name = "tab-commit";
             toolbar.Add(tabLog);
             toolbar.Add(tabCommit);
+            // S4-5 / F7：Nested Tab（Stash/Submodule/Subtree）。D1：常驻，
+            // 空态也能 Save Stash（否则用户没处点新建）
+            tabNested = new Button(() => ActivateTab(2)) { text = I18n.L(I18n.Keys.TabNested) };
+            tabNested.tooltip = I18n.L(I18n.Keys.TabNested);
+            toolbar.Add(tabNested);
             branchFilterBtn = new Button(ShowBranchFilterMenu) { text = I18n.L(I18n.Keys.BranchFilterAll) };
             branchFilterBtn.name = "btn-branches";
             branchFilterBtn.tooltip = I18n.L(I18n.Keys.BranchFilterAll);
@@ -1970,6 +1978,10 @@ namespace KF.GitUI
             pageCommit.name = "page-commit";
             pagesHost.Add(pageLog);
             pagesHost.Add(pageCommit);
+            // S4-5 / F7：第 3 页（常驻；D1——空态也要能 Save Stash）
+            pageNested = BuildNestedPage();
+            pageNested.name = "page-nested";
+            pagesHost.Add(pageNested);
             bodySplit.Add(pagesHost);
             root.Add(bodySplit);
 
@@ -2315,14 +2327,36 @@ namespace KF.GitUI
             return rev;
         }
 
+        // S4-5 / F7：三个 Tab（Log / Commit / Nested）。每加一个 Tab
+        // 加一对 display/加粗行即可。
         private void ActivateTab(int index)
         {
             pageLog.style.display = index == 0 ? DisplayStyle.Flex : DisplayStyle.None;
             pageCommit.style.display = index == 1 ? DisplayStyle.Flex : DisplayStyle.None;
             tabLog.style.unityFontStyleAndWeight = index == 0 ? FontStyle.Bold : FontStyle.Normal;
+            if (pageNested != null)
+                pageNested.style.display = index == 2 ? DisplayStyle.Flex : DisplayStyle.None;
             tabCommit.style.unityFontStyleAndWeight = index == 1 ? FontStyle.Bold : FontStyle.Normal;
             if (index == 1) RefreshWorkingStatus();
+            if (tabNested != null)
+                tabNested.style.unityFontStyleAndWeight = index == 2 ? FontStyle.Bold : FontStyle.Normal;
+            if (index == 2) RefreshNested();
         }
+
+        /// <summary>
+        /// S4-5 / F7：Nested 页（Stash / Submodules / Subtrees 三段 + diff 预览）。
+        /// 批2 只落 Stash 段与外壳；Submodule 树中展开与 Subtree 段由后续批次接入。
+        /// </summary>
+        private VisualElement BuildNestedPage()
+        {
+            nestedPanel = new NestedPanel();
+            nestedPanel.Bind(session);
+            nestedPanel.ErrorRaised += msg => SetCommitError(msg);
+            return nestedPanel;
+        }
+
+        /// <summary>切到 Nested Tab 时重载其数据。</summary>
+        private void RefreshNested() => nestedPanel?.Refresh();
 
         private VisualElement BuildLogPage()
         {
