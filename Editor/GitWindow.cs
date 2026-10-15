@@ -66,6 +66,19 @@ namespace KF.GitUI
         }
 
         /// <summary>
+        /// S2-12 / 矩阵 B5：BlameWindow 跳转用——聚焦已有的 GitWindow，
+        /// 没有则开一个（不新建 session：OnEnable 会自己初始化）。
+        /// </summary>
+        public static GitWindow FindOrOpen(KF.GitUI.GitSession session)
+        {
+            var w = GetWindow<GitWindow>();
+            w.titleContent = new GUIContent(I18n.L(I18n.Keys.WindowTitle));
+            w.minSize = new Vector2(900, 500);
+            w.Show();
+            return w;
+        }
+
+        /// <summary>
         /// 一键 ignore 模板（M4 支柱四）。刻意独立于本窗口：它只碰项目根的 .gitignore，
         /// 不依赖 GitSession/仓库状态，因此 git 缺失或项目未初始化时同样可用。
         /// </summary>
@@ -1380,6 +1393,24 @@ namespace KF.GitUI
             if (id == null) return;
             SelectCommitById(id);
             UpdateNavButtons();
+        }
+
+        /// <summary>
+        /// S2-12 / 矩阵 B5：外部（BlameWindow）调用——定位并选中指定 commit。
+        /// 找不到返回 false（调用方提示"不在已加载历史里"）。
+        /// </summary>
+        public bool SelectCommit(string commitId)
+        {
+            if (string.IsNullOrEmpty(commitId)) return false;
+            var row = FindCommitRow(logEntries, commitId);
+            if (row < 0) return false;
+            graphTable.Select(row);
+            graphList?.SetSelectionWithoutNotify(new[] { row });
+            navRestoring = true; // 外部定位不算用户导航，不压历史栈
+            ShowCommitDetail(row);
+            navRestoring = false;
+            UpdateNavButtons();
+            return true;
         }
 
         /// <summary>按 commit id 定位选中（导航用；找不到则不动）。</summary>

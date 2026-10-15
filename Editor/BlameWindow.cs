@@ -251,7 +251,45 @@ namespace KF.GitUI
                     string.IsNullOrEmpty(l.Summary) ? "" : l.Summary) + "\n" + extra;
             });
 
+            // S2-12 / 矩阵 B5：点击该行 → 在 GitWindow 定位并选中归属提交
+            // （JetBrains VcsLogGraphTable 的 blame→log 跳转语义）。
+            // 未提交行（CommitId 全 0）无 commit 可跳，直接忽略。
+            row.RegisterCallback<ClickEvent>(_ =>
+            {
+                var l = row.userData as BlameLine;
+                if (!CanJumpToCommit(l)) return;
+                ShowCommitInLog(l.CommitId);
+            });
+
             return row;
+        }
+
+        /// <summary>
+        /// 该 blame 行是否可跳转（S2-12 / B5）。未提交行的 CommitShort 是全 0
+        /// （git porcelain 对未提交内容输出 0000…），无 commit 可跳。
+        /// 纯函数——冒烟直接锁，不开窗口。
+        /// </summary>
+        public static bool CanJumpToCommit(BlameLine line)
+        {
+            if (line == null || string.IsNullOrEmpty(line.CommitId)) return false;
+            var id = line.CommitId;
+            foreach (var c in id)
+                if (c != '0') return true;
+            return false;
+        }
+
+        /// <summary>
+        /// S2-12：把指定 commit 在 GitWindow 里定位选中（找不到则提示）。
+        /// </summary>
+        private void ShowCommitInLog(string commitId)
+        {
+            var w = GitWindow.FindOrOpen(session);
+            if (w == null) return;
+            if (w.SelectCommit(commitId)) return;
+            EditorUtility.DisplayDialog(
+                I18n.L(I18n.Keys.BlameJumpFailedTitle),
+                string.Format(I18n.L(I18n.Keys.BlameCommitNotLoaded), commitId.Substring(0, 7)),
+                I18n.L(I18n.Keys.DialogOk));
         }
 
         /// <summary>绑定数据（每次复用该行时调用）：只写文本与颜色，不重建控件。</summary>

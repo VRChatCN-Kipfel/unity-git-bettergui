@@ -2012,6 +2012,53 @@ namespace KF.GitUI.Tests
                                 if (tracked.Ignored || tracked.Untracked)
                                     throw new System.Exception("SMOKE FAIL: modified tracked file must stay out of ignored/untracked");
                             }
+
+                    // 47) S2-12 前置：BlameWindow.CanJumpToCommit 纯函数
+                    //     （未提交行 CommitId 全 0 → 不可跳；已提交行可跳）
+                    {
+                        var committed = new BlameLine { CommitId = "abc123def456", CommitShort = "abc123d" };
+                        var uncommitted = new BlameLine { CommitId = "0000000000000000000000000000000000000000", CommitShort = "00000000" };
+                        var emptyId = new BlameLine { CommitId = string.Empty, CommitShort = string.Empty };
+                        if (!BlameWindow.CanJumpToCommit(committed))
+                            throw new System.Exception("SMOKE FAIL: committed blame line should be jumpable");
+                        if (BlameWindow.CanJumpToCommit(uncommitted))
+                            throw new System.Exception("SMOKE FAIL: all-zero commit id must not be jumpable");
+                        if (BlameWindow.CanJumpToCommit(emptyId))
+                            throw new System.Exception("SMOKE FAIL: empty commit id must not be jumpable");
+                        if (BlameWindow.CanJumpToCommit(null))
+                            throw new System.Exception("SMOKE FAIL: null blame line must not be jumpable");
+                        // 混合 0 与非 0（短 hash 恰以 0 开头）必须仍可跳
+                        var zeroPrefix = new BlameLine { CommitId = "0000abc123", CommitShort = "0000abc" };
+                        if (!BlameWindow.CanJumpToCommit(zeroPrefix))
+                            throw new System.Exception("SMOKE FAIL: zero-prefixed real hash should be jumpable");
+
+                        // 数据层端到端：git blame 输出的已提交行 CommitId 应能在 log 里定位
+                        var b12Dir = System.IO.Path.Combine(
+                            System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-blame-jump-repo");
+                        using (var b12f = RepoFixture.Create(b12Dir, s.Platform.Environment.GitExecutablePath))
+                        {
+                            b12f.Require("config core.autocrlf false");
+                            b12f.WriteAndCommit("f.txt", "l1\nl2\n", "seed");
+                            b12f.WriteAndCommit("f.txt", "l1\nl2\nl3\n", "add l3");
+                            using (var sb = GitSession.Open(b12f.Dir))
+                            {
+                                var lines = sb.Blame("f.txt");
+                                if (lines.Count != 3)
+                                    throw new System.Exception($"SMOKE FAIL: blame-jump count={lines.Count}");
+                                var logIds = sb.LoadHistory(5).Select(e => e.CommitID).ToList();
+                                foreach (var l in lines)
+                                {
+                                    if (!BlameWindow.CanJumpToCommit(l)) continue;
+                                    if (!logIds.Contains(l.CommitId))
+                                        throw new System.Exception(
+                                            $"SMOKE FAIL: blame commit {l.CommitShort} not found in log");
+                                }
+                                // 至少要有 2 个不同归属提交（seed / add l3），否则本断言空转
+                                if (lines.Select(l => l.CommitId).Distinct().Count() < 2)
+                                    throw new System.Exception("SMOKE FAIL: blame-jump expected 2 distinct commits");
+                            }
+                        }
+                    }
                         }
                     }
                         }

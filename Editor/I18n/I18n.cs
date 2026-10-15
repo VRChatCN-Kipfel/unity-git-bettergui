@@ -95,6 +95,10 @@ namespace KF.GitUI
                 [Keys.MenuOpen] = "Open",
                 [Keys.MenuCopyPath] = "Copy Path",
                 [Keys.BlameTitle] = "Blame — {0}",
+                [Keys.BlameJumpFailedTitle] = "Go to Commit",
+                // {0} = short hash
+                [Keys.BlameCommitNotLoaded] =
+                    "Commit {0} is not in the loaded history of the Log window. Load more history and try again.",
                 [Keys.MenuBlame] = "Blame",
                 [Keys.Merge3SideDeletedOurs] = "(Ours side was deleted)",
                 [Keys.Merge3SideDeletedTheirs] = "(Theirs side was deleted)",

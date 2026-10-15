@@ -89,6 +89,8 @@ namespace KF.GitUI
 
         // M3 P2 blame
         public const string BlameTitle = "blame.title";
+        public const string BlameJumpFailedTitle = "blame.jumpFailedTitle";
+        public const string BlameCommitNotLoaded = "blame.commitNotLoaded";
         public const string MenuBlame = "menu.blame";
         public const string Merge3SideDeletedOurs = "merge3.sideDeletedOurs";
         public const string Merge3SideDeletedTheirs = "merge3.sideDeletedTheirs";
