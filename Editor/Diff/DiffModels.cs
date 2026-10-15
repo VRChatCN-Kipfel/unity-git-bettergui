@@ -252,11 +252,12 @@ namespace KF.GitUI
     /// 数量不等时剩余行单独输出（无配对；渲染时整行染色）。
     /// 注意：git 对"替换"输出为若干 - 行后跟若干 + 行，配对按序即可；对纯增/纯删（无对侧行）正确降级。
     /// </summary>
-    /// <summary>diff 视图模式（S2-6：unified 单栏 / side-by-side 并排）。</summary>
+    /// <summary>diff 视图模式（S2-6：unified 单栏 / side-by-side 并排；S4-3：三栏）。</summary>
     public enum DiffViewMode
     {
         Unified,
         SideBySide,
+        ThreeWay,
     }
 
     /// <summary>

@@ -2129,6 +2129,49 @@ namespace KF.GitUI.Tests
                         if (ThreeWayRows.Build(new List<DiffRow>(), null).Count != 0)
                             throw new System.Exception("SMOKE FAIL: threeway empty/null must be empty");
                     }
+
+                    // 49) S4-3 三栏视图的采集路径：DiffViewer 侧 helper（经反射调 private static）
+                    {
+                        // 采集用两个 diff（HEAD vs 索引、索引 vs 工作区）都要能被解析成 DiffRow
+                        var tw2Dir = System.IO.Path.Combine(
+                            System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-threeway2-repo");
+                        using (var tw2f = RepoFixture.Create(tw2Dir, s.Platform.Environment.GitExecutablePath))
+                        {
+                            tw2f.Require("config core.autocrlf false");
+                            tw2f.WriteAndCommit("g.txt", "a\nb\nc\n", "seed");
+                            // 同时造两个面的改动：暂存一处 + 未暂存一处
+                            tw2f.WriteFile("g.txt", "a\nSTAGED\nc\n");
+                            using (var st3 = GitSession.Open(tw2f.Dir))
+                            {
+                                st3.Stage(new[] { "g.txt" });
+                                tw2f.WriteFile("g.txt", "a\nSTAGED\nc\nLOCAL\n");
+                                using (var st4 = GitSession.Open(tw2f.Dir))
+                                {
+                                    var sd = st4.RunCachedDiffForPathUnified0("g.txt");
+                                    var ld = st4.RunUnstagedDiffForPath("g.txt");
+                                    if (string.IsNullOrEmpty(sd) || string.IsNullOrEmpty(ld))
+                                        throw new System.Exception("SMOKE FAIL: threeway2 both surfaces must have diff");
+                                    var sRows = UnifiedDiffParser.Parse(sd);
+                                    var lRows = UnifiedDiffParser.Parse(ld);
+                                    if (sRows.Count == 0 || lRows.Count == 0)
+                                        throw new System.Exception("SMOKE FAIL: threeway2 parse failed");
+                                    var sDrows = DiffRows.Build(new List<DiffFile> { sRows[0] });
+                                    var lDrows = DiffRows.Build(new List<DiffFile> { lRows[0] });
+                                    if (sDrows.Count == 0 || lDrows.Count == 0)
+                                        throw new System.Exception("SMOKE FAIL: threeway2 DiffRows empty");
+                                    var tw2 = ThreeWayRows.Build(sDrows, lDrows);
+                                    // 两个面都动过 → 至少一行同时 TouchesStaged 与 TouchesLocal
+                                    var both = tw2.Where(r => r.TouchesStaged && r.TouchesLocal).ToList();
+                                    if (both.Count < 1)
+                                        throw new System.Exception("SMOKE FAIL: threeway2 expect a row touched on both surfaces");
+                                    // 该行三侧内容互不相同
+                                    var r0 = both[0];
+                                    if (r0.Head == r0.Staged || r0.Staged == r0.Local)
+                                        throw new System.Exception("SMOKE FAIL: threeway2 three versions must differ");
+                                }
+                            }
+                        }
+                    }
                         }
                     }
                         }

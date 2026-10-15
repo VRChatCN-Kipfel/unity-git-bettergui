@@ -116,6 +116,10 @@ namespace KF.GitUI
         public const string DiffViewMode = "diff.viewMode";
         public const string DiffSideOld = "diff.sideOld";
         public const string DiffSideNew = "diff.sideNew";
+        public const string DiffSideHead = "diff.sideHead";
+        public const string DiffSideStaged = "diff.sideStaged";
+        public const string DiffSideLocal = "diff.sideLocal";
+        public const string DiffViewThreeWay = "diff.viewThreeWay";
         public const string DiffWhitespace = "diff.whitespace";
         public const string DiffWsDefault = "diff.wsDefault";
         public const string DiffWsTrim = "diff.wsTrim";

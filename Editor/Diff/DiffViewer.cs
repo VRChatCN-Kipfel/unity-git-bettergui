@@ -91,6 +91,11 @@ namespace KF.GitUI
             w.stagedView = stagedView;
             w.currentFilePath = filePath;
             w.whitespaceReloader = whitespaceReloader;
+            // S4-3 / D3：采集三栏数据（HEAD vs 索引：stagedRows；索引 vs 工作区：localRows）。
+            // 仅单文件场景：全量 diff 的三栏成本高（两次 git 进程 + 全文件行对齐），
+            // 而 JetBrains 的三栏也是按文件打开的
+            if (!string.IsNullOrEmpty(filePath) && session != null)
+                w.CollectThreeWayData();
             // S1-2：hunk 操作用 U0 diff 单独采集。不改成 diffOutput 本身——
             // 显示需要上下文行（可读性 + HunkHasContext 靠 ' ' 前缀行判定），
             // 而 U0 无上下文。故双路：显示 U3、操作 U0。
@@ -129,6 +134,49 @@ namespace KF.GitUI
             });
         }
 
+        /// <summary>
+        /// S4-3 / D3：采集三栏两个 diff 并合成 <see cref="threeWayRows"/>。
+        /// 后台线程跑 git（同 CollectHunkDiff 的模式），失败留 null（三栏按钮不出现）。
+        /// </summary>
+        private void CollectThreeWayData()
+        {
+            var sessionCopy = session;
+            var pathCopy = currentFilePath;
+            var me = this;
+            var ctx = System.Threading.SynchronizationContext.Current;
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                try
+                {
+                    var stagedDiff = sessionCopy.RunCachedDiffForPathUnified0(pathCopy); // HEAD vs 索引
+                    var localDiff = sessionCopy.RunUnstagedDiffForPath(pathCopy);        // 索引 vs 工作区
+                    var sRows = ParseRows(stagedDiff);
+                    var lRows = ParseRows(localDiff);
+                    var tw = ThreeWayRows.Build(sRows, lRows);
+                    ctx?.Post(_ =>
+                    {
+                        // 数据回填后才建界面（Open 早于 OnEnable 调用本方法）：
+                        // 此时 rootVisualElement 可能还没建，故只在已初始化后重建。
+                        // 未初始化时 OnEnable 会读到已就绪的 threeWayRows，无需重建。
+                        me.threeWayRows = tw.Count > 0 ? tw : null;
+                        if (me.rootVisualElement.childCount > 0) me.RebuildRows();
+                    }, null);
+                }
+                catch
+                {
+                    // 采集失败保持 null（三栏按钮不出现，退回 Unified/并排）
+                }
+            });
+        }
+
+        private static List<DiffRow> ParseRows(string diff)
+        {
+            if (string.IsNullOrEmpty(diff)) return null;
+            var files = UnifiedDiffParser.Parse(diff);
+            if (files == null || files.Count == 0) return null;
+            return DiffRows.Build(new List<DiffFile> { files[0] });
+        }
+
         /// <summary>hunk 操作用的 diff：优先 U0（无上下文、改动独立成 hunk），未采集到时回退显示用 diff。</summary>
         private string HunkDiff => string.IsNullOrEmpty(hunkDiffOutput) ? diffOutput : hunkDiffOutput;
 
@@ -153,6 +201,15 @@ namespace KF.GitUI
             sbsBtn.style.marginRight = 4;
             viewBar.Add(unifiedBtn);
             viewBar.Add(sbsBtn);
+            // S4-3 / D3：三栏按钮仅在三侧 diff 都备齐时出现（否则给出空视图反而误导）
+            if (threeWayRows != null && threeWayRows.Count > 0)
+            {
+                var twBtn = new Button(() => ViewMode = DiffViewMode.ThreeWay) { text = I18n.L(I18n.Keys.DiffViewThreeWay) };
+                twBtn.style.marginRight = 4;
+                twBtn.name = "btn-threeway";
+                twBtn.tooltip = I18n.L(I18n.Keys.DiffViewThreeWay);
+                viewBar.Add(twBtn);
+            }
 
             // S2-5：忽略空白策略（EditorPrefs 持久化）。仅在有 diff 可重取时才有意义
             if (whitespaceReloader != null && rows != null && rows.Count > 0)
@@ -327,6 +384,12 @@ namespace KF.GitUI
                 BuildSideBySide();
                 return;
             }
+            // S4-3 / D3：三栏（HEAD / 索引 / 工作区）。仅在两侧 diff 都备齐时才有意义
+            if (ViewMode == DiffViewMode.ThreeWay && threeWayRows != null)
+            {
+                BuildThreeWay();
+                return;
+            }
 
             var list = new ListView(rows, RowHeightPx, MakeRow, BindRow)
             {
@@ -363,6 +426,82 @@ namespace KF.GitUI
         }
 
         private List<SideBySideRow> sideBySideRows;
+
+        /// <summary>
+        /// S4-3 / D3：三栏视图（HEAD / 索引 / 工作区；JetBrains ThreesideTextDiffViewerEx）。
+        /// 三个虚拟化 ListView 横排，滚动同步。列宽均分（三栏无主次，JetBrains 亦均分）。
+        /// Staged/Local 两列之间的"操作面"（TouchesStaged/TouchesLocal）留给 D15
+        /// 的 gutter 图标——本轮先出视图骨架与数据通路。
+        /// </summary>
+        private void BuildThreeWay()
+        {
+            if (threeWayRows.Count == 0) return;
+            // UITK 只有 TwoPaneSplitView（无三栏控件）→ 嵌套：外层横分，右侧内层再横分
+            var outer = new TwoPaneSplitView(0, 200f, TwoPaneSplitViewOrientation.Horizontal);
+            outer.style.flexGrow = 1f;
+            var inner = new TwoPaneSplitView(0, 200f, TwoPaneSplitViewOrientation.Horizontal);
+            inner.style.flexGrow = 1f;
+
+            var headList = MakeThreeList(threeWayRows, 0);
+            var stagedList = MakeThreeList(threeWayRows, 1);
+            var localList = MakeThreeList(threeWayRows, 2);
+            inner.Add(WrapSide(stagedList, I18n.L(I18n.Keys.DiffSideStaged)));
+            inner.Add(WrapSide(localList, I18n.L(I18n.Keys.DiffSideLocal)));
+            outer.Add(WrapSide(headList, I18n.L(I18n.Keys.DiffSideHead)));
+            outer.Add(inner);
+
+            // 三侧滚动同步（与并排视图同法：互相设 scrollOffset + 递归守卫）
+            headList.Q<ScrollView>()?.RegisterCallback<WheelEvent>(_ => SyncScroll3(headList, stagedList, localList));
+            stagedList.Q<ScrollView>()?.RegisterCallback<WheelEvent>(_ => SyncScroll3(stagedList, headList, localList));
+            localList.Q<ScrollView>()?.RegisterCallback<WheelEvent>(_ => SyncScroll3(localList, headList, stagedList));
+
+            scrollView.Add(outer);
+        }
+
+        private List<ThreeWayRow> threeWayRows;
+
+        /// <summary>column = 0 HEAD / 1 Staged / 2 Local。</summary>
+        private ListView MakeThreeList(List<ThreeWayRow> data, int column)
+        {
+            var list = new ListView(data, RowHeightPx, () => new Label(), (e, i) =>
+            {
+                var lbl = (Label)e;
+                var text = column == 0 ? data[i].Head : column == 1 ? data[i].Staged : data[i].Local;
+                lbl.text = text ?? string.Empty;
+                // 与相邻列的差异决定底色（HEAD↔Staged 灰、Staged↔Local 兰）
+                var dirty = column == 1
+                    ? (data[i].TouchesStaged || data[i].TouchesLocal)
+                    : column == 0 && data[i].TouchesStaged
+                      || column == 2 && data[i].TouchesLocal;
+                lbl.style.backgroundColor = dirty
+                    ? new Color(0.28f, 0.42f, 0.62f, 0.28f)
+                    : new Color(0, 0, 0, 0);
+            })
+            {
+                virtualizationMethod = CollectionVirtualizationMethod.FixedHeight,
+                selectionType = SelectionType.None,
+            };
+            list.style.flexGrow = 1f;
+            return list;
+        }
+
+        private bool syncing3;
+
+        private void SyncScroll3(ListView from, ListView a, ListView b)
+        {
+            if (syncing3) return;
+            syncing3 = true;
+            var sv = from.Q<ScrollView>();
+            if (sv != null)
+            {
+                foreach (var other in new[] { a, b })
+                {
+                    var osv = other.Q<ScrollView>();
+                    if (osv != null) osv.scrollOffset = sv.scrollOffset;
+                }
+            }
+            syncing3 = false;
+        }
 
         private VisualElement MakeSideList(List<SideBySideRow> data, bool oldSide)
         {
