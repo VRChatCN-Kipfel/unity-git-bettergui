@@ -160,6 +160,9 @@ namespace KF.GitUI
         public const string DiffUnstageSelectedLines = "diff.unstageSelectedLines";
         public const string DiffRevertSelectedLines = "diff.revertSelectedLines";
         public const string DiffLineSelectHint = "diff.lineSelectHint";
+        public const string CommitDragStageHint = "commit.dragStageHint";
+        public const string CommitDragUnstageHint = "commit.dragUnstageHint";
+        public const string CommitDragToggle = "commit.dragToggle";
         public const string DetailContainedIn = "detail.containedIn";
         public const string DetailContainedNone = "detail.containedNone";
         public const string BlameIgnoreWhitespace = "blame.ignoreWhitespace";

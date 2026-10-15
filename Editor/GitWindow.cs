@@ -1717,6 +1717,113 @@ namespace KF.GitUI
         private ChangesTree conflictedTree; // S2-11：冲突分区（merge/rebase 在途）
         private ChangesTree untrackedTree;  // S2-11：未跟踪分区
         private ChangesTree ignoredTree;   // S2-11：已忽略分区（.gitignore 命中，只读展示）
+        private Foldout stagedFold;        // S4-2：拖放落点（已暂存分区）
+        private Foldout unstagedFold;      // S4-2：拖放落点（未暂存分区）
+
+        /// <summary>S4-2 拖放开关（EditorPrefs 持久化；默认开——拖放是 JetBrains 主交互之一）。</summary>
+        private bool DragDropEnabled
+        {
+            get => EditorPrefs.GetBool(PrefCommitDragDrop, true);
+            set => EditorPrefs.SetBool(PrefCommitDragDrop, value);
+        }
+        private const string PrefCommitDragDrop = "kf.gitui.commit.dragDrop";
+
+        // ---- S4-2 拖放暂存（UITK 无内建 DnD，用 PointerDown/Move/Up 自搭） ----
+
+        /// <summary>拖拽中的源分区（Other = 未在拖）。</summary>
+        private CommitDropZone dragSource = CommitDropZone.Other;
+        /// <summary>拖拽中的条目（源分区选中的那批）。</summary>
+        private readonly List<ChangeItem> dragItems = new List<ChangeItem>();
+        /// <summary>当前悬停的落点分区（Other = 无）。</summary>
+        private CommitDropZone dragHover = CommitDropZone.Other;
+
+        /// <summary>给分区 Foldout 挂落点高亮（悬停时描边 + PointerUp 收拖）。</summary>
+        private void WireDropTarget(Foldout fold, CommitDropZone zone)
+        {
+            fold.RegisterCallback<PointerMoveEvent>(evt =>
+            {
+                if (!DragDropEnabled || dragSource == CommitDropZone.Other) return;
+                var intent = CommitDragDrop.Resolve(dragSource, zone);
+                if (intent == DropIntent.Reject) return;
+                if (dragHover == zone) return;
+                dragHover = zone;
+                fold.style.borderTopWidth = 2;
+                fold.style.borderBottomWidth = 2;
+                fold.style.borderLeftWidth = 2;
+                fold.style.borderRightWidth = 2;
+                var c = intent == DropIntent.Stage
+                    ? new Color(0.35f, 0.75f, 0.45f, 1f)
+                    : new Color(0.85f, 0.6f, 0.3f, 1f);
+                fold.style.borderTopColor = c;
+                fold.style.borderBottomColor = c;
+                fold.style.borderLeftColor = c;
+                fold.style.borderRightColor = c;
+            });
+            fold.RegisterCallback<PointerLeaveEvent>(_ => ClearDropHighlight(fold));
+            fold.RegisterCallback<PointerUpEvent>(evt =>
+            {
+                var from = dragSource;
+                var items = new List<ChangeItem>(dragItems);
+                EndDrag(fold);
+                if (!DragDropEnabled || items.Count == 0) return;
+                var intent = CommitDragDrop.Resolve(from, zone);
+                if (intent == DropIntent.Reject) return;
+                ApplyDrop(intent, items);
+                evt.StopPropagation();
+            });
+        }
+
+        private void ClearDropHighlight(Foldout fold)
+        {
+            if (dragHover == CommitDropZone.Other) return;
+            dragHover = CommitDropZone.Other;
+            fold.style.borderTopWidth = 0;
+            fold.style.borderBottomWidth = 0;
+            fold.style.borderLeftWidth = 0;
+            fold.style.borderRightWidth = 0;
+        }
+
+        /// <summary>结束拖拽（清源/条目/高亮）。</summary>
+        private void EndDrag(VisualElement hovered)
+        {
+            dragSource = CommitDropZone.Other;
+            dragItems.Clear();
+            dragHover = CommitDropZone.Other;
+            if (stagedFold != null) ClearDropHighlight(stagedFold);
+            if (unstagedFold != null) ClearDropHighlight(unstagedFold);
+        }
+
+        /// <summary>从树行起拖：记录源分区与选中条目（PointerDown 在行元素上）。</summary>
+        private void BeginDrag(CommitDropZone zone, ChangeItem item)
+        {
+            if (!DragDropEnabled || !CommitDragDrop.IsDraggableSource(zone) || item == null) return;
+            dragSource = zone;
+            dragItems.Clear();
+            dragItems.Add(item);
+        }
+
+        /// <summary>执行拖放结果（stage / unstage）。</summary>
+        private void ApplyDrop(DropIntent intent, List<ChangeItem> items)
+        {
+            var paths = CommitDragDrop.CollectPaths(items);
+            if (paths.Count == 0) return;
+            var sessionCopy = session;
+            if (sessionCopy == null) return;
+            var ctx = System.Threading.SynchronizationContext.Current;
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                try
+                {
+                    if (intent == DropIntent.Stage) sessionCopy.Stage(paths.ToArray());
+                    else sessionCopy.Unstage(paths.ToArray());
+                    ctx?.Post(_ => RefreshWorkingStatus(), null);
+                }
+                catch (Exception ex)
+                {
+                    ctx?.Post(_ => SetCommitError(ex.Message), null);
+                }
+            });
+        }
         /// <summary>S4-4 / L5：图谱列模型（含持久化的可见性与宽度）。</summary>
         private System.Collections.Generic.IList<GraphColumnDef> graphColumnDefs;
         private TextField msgSummary;
@@ -2343,27 +2450,33 @@ namespace KF.GitUI
             // 2) Staged
             var stagedFold = new Foldout { text = I18n.L(I18n.Keys.CommitStagedGroup) };
             stagedFold.name = "staged-fold";
+            this.stagedFold = stagedFold;
             stagedTree = new ChangesTree(ChangesTree.Mode.Checkable);
             stagedTree.name = "commit-tree"; // 冒烟/既有代码兼容名
             stagedTree.ToggleChanged += (item, staged) => OnStagedTreeToggle(item, staged);
+            stagedTree.RowDragStarted += it => BeginDrag(CommitDropZone.Staged, it);
             stagedTree.ItemChosen += OpenFileDiff;
             stagedTree.ContextActionProvider = item =>
                 BuildFileContextActions(session, item, workingEntries, false, RefreshWorkingStatus);
             stagedFold.Add(stagedTree);
             left.Add(stagedFold);
+            WireDropTarget(stagedFold, CommitDropZone.Staged);
 
             // 3) Changes（未暂存的已跟踪改动）
             var unstagedFold = new Foldout { text = I18n.L(I18n.Keys.CommitChangesGroup) };
             unstagedFold.name = "changes-fold";
+            this.unstagedFold = unstagedFold;
             unstagedFold.value = true;
             unstagedTree = new ChangesTree(ChangesTree.Mode.Checkable);
             unstagedTree.name = "unstaged-tree";
             unstagedTree.ToggleChanged += (item, staged) => OnUnstagedTreeToggle(item, staged);
+            unstagedTree.RowDragStarted += it => BeginDrag(CommitDropZone.Changes, it);
             unstagedTree.ItemChosen += OpenFileDiff;
             unstagedTree.ContextActionProvider = item =>
                 BuildFileContextActions(session, item, workingEntries, false, RefreshWorkingStatus);
             unstagedFold.Add(unstagedTree);
             left.Add(unstagedFold);
+            WireDropTarget(unstagedFold, CommitDropZone.Changes);
 
             // 4) Untracked（从未纳入版本管理的文件）
             var untrackedFold = new Foldout { text = I18n.L(I18n.Keys.CommitUntrackedGroup) };
@@ -2445,6 +2558,18 @@ namespace KF.GitUI
             });
             commitAllRow.Add(optCommitAll);
             editor.Add(commitAllRow);
+
+            // S4-2：拖放暂存开关（默认开；关掉后分区不接受拖放，仅勾选/右键仍可用）
+            var dragRow = new VisualElement();
+            dragRow.style.flexDirection = FlexDirection.Row;
+            dragRow.style.alignItems = Align.Center;
+            dragRow.style.paddingTop = 2;
+            var optDrag = new Toggle(I18n.L(I18n.Keys.CommitDragToggle));
+            optDrag.name = "opt-dragdrop";
+            optDrag.value = DragDropEnabled;
+            optDrag.RegisterValueChangedCallback(v => DragDropEnabled = v.newValue);
+            dragRow.Add(optDrag);
+            editor.Add(dragRow);
 
             // S2-10：Author 覆盖（矩阵 C7/C8；JetBrains GitCommitOptions.kt:91 语义）
             var authorRow = new VisualElement();

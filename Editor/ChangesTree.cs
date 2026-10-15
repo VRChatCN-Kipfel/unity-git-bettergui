@@ -45,6 +45,9 @@ namespace KF.GitUI
         /// <summary>文件/目录语境右键动作源（行 userData 定位；null = 无菜单）。</summary>
         public Func<ChangeItem, IEnumerable<IGitContextAction>> ContextActionProvider;
 
+        /// <summary>S4-2：行上按下（拖放源起点；调用方据此起拖）。</summary>
+        public event Action<ChangeItem> RowDragStarted;
+
         private static readonly IGitContextAction[] NoActions = new IGitContextAction[0];
 
         public ChangeItem SelectedItem { get; private set; }
@@ -325,6 +328,12 @@ namespace KF.GitUI
             nameLabel.style.flexGrow = 1f;
             nameLabel.style.textOverflow = TextOverflow.Ellipsis;
             row.Add(nameLabel);
+
+            // S4-2：拖放源起点。挂 makeItem（行复用不叠加回调），落点分区判定在调用方
+            row.RegisterCallback<PointerDownEvent>(_ =>
+            {
+                if (row.userData is ChangeItem ci) RowDragStarted?.Invoke(ci);
+            });
 
             GitContextMenu.Attach(row, () =>
                 row.userData is ChangeItem ci ? (ContextActionProvider?.Invoke(ci) ?? NoActions) : NoActions);

@@ -2378,6 +2378,55 @@ namespace KF.GitUI.Tests
                                 if (!string.IsNullOrEmpty(staged2))
                                     throw new System.Exception("SMOKE FAIL: applylines unstage should empty the index:\n" + staged2);
                             }
+
+                    // 53) S4-2 拖放语义：CommitDragDrop 纯函数（源/落点 → 意图）
+                    {
+                        // 有效方向
+                        if (CommitDragDrop.Resolve(CommitDropZone.Changes, CommitDropZone.Staged) != DropIntent.Stage)
+                            throw new System.Exception("SMOKE FAIL: dragdrop changes->staged should stage");
+                        if (CommitDragDrop.Resolve(CommitDropZone.Staged, CommitDropZone.Changes) != DropIntent.Unstage)
+                            throw new System.Exception("SMOKE FAIL: dragdrop staged->changes should unstage");
+                        // 同区拒绝
+                        if (CommitDragDrop.Resolve(CommitDropZone.Changes, CommitDropZone.Changes) != DropIntent.Reject)
+                            throw new System.Exception("SMOKE FAIL: dragdrop same zone should reject");
+                        if (CommitDragDrop.Resolve(CommitDropZone.Staged, CommitDropZone.Staged) != DropIntent.Reject)
+                            throw new System.Exception("SMOKE FAIL: dragdrop same zone (staged) should reject");
+                        // 涉及 Other 一律拒绝
+                        foreach (var from in new[] { CommitDropZone.Changes, CommitDropZone.Staged, CommitDropZone.Other })
+                        foreach (var to in new[] { CommitDropZone.Changes, CommitDropZone.Staged, CommitDropZone.Other })
+                        {
+                            if (from == CommitDropZone.Other || to == CommitDropZone.Other)
+                            {
+                                if (CommitDragDrop.Resolve(from, to) != DropIntent.Reject)
+                                    throw new System.Exception(
+                                        $"SMOKE FAIL: dragdrop {from}->{to} must reject (Other involved)");
+                            }
+                        }
+                        // 源/落点资格
+                        if (!CommitDragDrop.IsDraggableSource(CommitDropZone.Changes)
+                            || !CommitDragDrop.IsDraggableSource(CommitDropZone.Staged)
+                            || CommitDragDrop.IsDraggableSource(CommitDropZone.Other))
+                            throw new System.Exception("SMOKE FAIL: dragdrop source eligibility");
+                        if (!CommitDragDrop.IsDropTarget(CommitDropZone.Changes)
+                            || !CommitDragDrop.IsDropTarget(CommitDropZone.Staged)
+                            || CommitDragDrop.IsDropTarget(CommitDropZone.Other))
+                            throw new System.Exception("SMOKE FAIL: dragdrop target eligibility");
+                        // 路径收集：去重 + 跳过空
+                        var items = new[]
+                        {
+                            new ChangeItem { Path = "a.txt" },
+                            new ChangeItem { Path = "dir/b.txt" },
+                            new ChangeItem { Path = "a.txt" },
+                            null,
+                            new ChangeItem { Path = string.Empty },
+                        };
+                        var paths = CommitDragDrop.CollectPaths(items);
+                        if (paths.Count != 2 || paths[0] != "a.txt" || paths[1] != "dir/b.txt")
+                            throw new System.Exception(
+                                $"SMOKE FAIL: dragdrop collect paths: [{string.Join(",", paths)}]");
+                        if (CommitDragDrop.CollectPaths(null).Count != 0)
+                            throw new System.Exception("SMOKE FAIL: dragdrop collect null should be empty");
+                    }
                         }
                     }
                         }

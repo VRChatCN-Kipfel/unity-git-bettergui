@@ -183,6 +183,9 @@ namespace KF.GitUI
                 [Keys.DiffRevertSelectedLines] = "Revert selected lines",
                 // {0} = 勾选的行数
                 [Keys.DiffLineSelectHint] = "{0} line(s) selected.",
+                [Keys.CommitDragStageHint] = "Drop to stage",
+                [Keys.CommitDragUnstageHint] = "Drop to unstage",
+                [Keys.CommitDragToggle] = "Enable drag to stage/unstage",
                 [Keys.DetailContainedIn] = "Contained in branches",
                 [Keys.DetailContainedNone] = "Contained in branches: (none)",
                 [Keys.BlameIgnoreWhitespace] = "Ignore Whitespace (-w)",
