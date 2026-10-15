@@ -2217,6 +2217,100 @@ namespace KF.GitUI.Tests
                         GraphColumnsModel.SaveVisible(defs4[2]);
                         GraphColumnsModel.SaveWidth(defs4[2]);
                     }
+
+                    // 51) S4-1 / D13 行级 patch：ParseHunkLines + BuildLinePatch + 真 git apply
+                    {
+                        var lpDir = System.IO.Path.Combine(
+                            System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-linepatch-repo");
+                        using (var lpf = RepoFixture.Create(lpDir, s.Platform.Environment.GitExecutablePath))
+                        {
+                            lpf.Require("config core.autocrlf false");
+                            // 10 行 seed，改第 3 与第 7 行（相隔 4 行 → 默认 context=2 下两个独立变更区）
+                            lpf.WriteAndCommit("f.txt",
+                                "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\n", "seed");
+                            lpf.WriteFile("f.txt",
+                                "l1\nl2\nTHREE\nl4\nl5\nl6\nSEVEN\nl8\nl9\nl10\n");
+                            using (var slp = GitSession.Open(lpf.Dir))
+                            {
+                                // 行切片必须用**带上下文**的 diff，且基准要是**索引**
+                                // （git apply --cached 的基准是索引；用 HEAD vs 工作区的 diff
+                                // 去 apply --cached，其 index 行 blob hash 与索引不符 → does not apply）
+                                var diff = slp.RunUnstagedDiffForPath("f.txt");
+                                if (string.IsNullOrEmpty(diff))
+                                    throw new System.Exception("SMOKE FAIL: linepatch diff empty");
+                                var lines = GitLinePatchBuilder.ParseHunkLines(diff, 0, 0);
+                                if (lines.Count == 0)
+                                    throw new System.Exception("SMOKE FAIL: linepatch no lines parsed");
+                                // U3 下两处改动相隔 4 行（< 2*3+1）会并成 1 个 hunk，
+                                // 故可勾选变更行是 4 个（-l3/+THREE/-l7/+SEVEN）
+                                var selectable = lines.Where(l => l.Selectable).ToList();
+                                if (selectable.Count != 4)
+                                    throw new System.Exception($"SMOKE FAIL: linepatch selectable={selectable.Count} expect 4");
+                                // 行号必须单调合理（Context 行两套行号都递增）
+                                foreach (var l in lines)
+                                {
+                                    if (l.Kind == PatchLineKind.Context
+                                        && (l.OldLineNo <= 0 || l.NewLineNo <= 0))
+                                        throw new System.Exception("SMOKE FAIL: linepatch context line numbers");
+                                }
+                                // 空/null 输入
+                                if (GitLinePatchBuilder.ParseHunkLines("", 0, 0).Count != 0)
+                                    throw new System.Exception("SMOKE FAIL: linepatch empty diff");
+                                if (GitLinePatchBuilder.ParseHunkLines(diff, 9, 0).Count != 0)
+                                    throw new System.Exception("SMOKE FAIL: linepatch bad fileIndex");
+                                if (GitLinePatchBuilder.BuildLinePatch(diff, 0, 0, null) != null)
+                                    throw new System.Exception("SMOKE FAIL: linepatch null indices must be null");
+                                if (GitLinePatchBuilder.BuildLinePatch(diff, 0, 0, new HashSet<int>()) != null)
+                                    throw new System.Exception("SMOKE FAIL: linepatch empty indices must be null");
+                                // 只勾上下文行 → 无变更行可 apply → null
+                                var ctxIdx = lines.Where(l => l.Kind == PatchLineKind.Context)
+                                    .Select(l => l.Index).ToArray();
+                                if (ctxIdx.Length > 0
+                                    && GitLinePatchBuilder.BuildLinePatch(diff, 0, 0, ctxIdx) != null)
+                                    throw new System.Exception("SMOKE FAIL: linepatch context-only must be null");
+
+                                // 真 git apply：只 stage 第一处改动（THREE）。
+                                // 注意勾选语义：勾 -l3 会自动配对 +THREE（JetBrains 行勾选）
+                                var firstOld = selectable[0];
+                                var patch = GitLinePatchBuilder.BuildLinePatch(diff, 0, 0,
+                                    new HashSet<int> { firstOld.Index });
+                                if (string.IsNullOrEmpty(patch))
+                                    throw new System.Exception("SMOKE FAIL: linepatch build null");
+                                if (!patch.Contains("-l3") || !patch.Contains("+THREE"))
+                                    throw new System.Exception("SMOKE FAIL: linepatch must contain the picked change:\n" + patch);
+                                if (patch.Contains("SEVEN"))
+                                    throw new System.Exception("SMOKE FAIL: linepatch must NOT contain the unpicked change");
+                                // 配对是双向的：只勾 +THREE 也应带上 -l3
+                                var firstNew = selectable[1];
+                                var patchRev = GitLinePatchBuilder.BuildLinePatch(diff, 0, 0,
+                                    new HashSet<int> { firstNew.Index });
+                                if (string.IsNullOrEmpty(patchRev)
+                                    || !patchRev.Contains("-l3") || !patchRev.Contains("+THREE"))
+                                    throw new System.Exception("SMOKE FAIL: linepatch pairing must work from the New side too");
+                                var linePatchPath = System.IO.Path.Combine(lpf.Dir, ".git", "kf-line.patch");
+                                System.IO.File.WriteAllText(linePatchPath, patch, new System.Text.UTF8Encoding(false));
+                                // git apply --cached：只把 THREE 放进索引。
+                                // 必须用 RunCli（取 stderr）判成败——git 的 "corrupt patch" /
+                                // "does not apply" 都走 stderr，stdout 为空（此前误用 RunCliOut
+                                // 会把失败当成功）
+                                FixtureUtil.RunCli(
+                                    s.Platform.Environment.GitExecutablePath,
+                                    "apply --cached \"" + linePatchPath.Replace("\\", "/").Replace("\"", "\\\"") + "\"",
+                                    lpf.Dir, out var applyErr, out _);
+                                if (!string.IsNullOrEmpty(applyErr))
+                                    throw new System.Exception("SMOKE FAIL: linepatch git apply failed: " + applyErr
+                                        + "\n--- patch ---\n" + patch + "--- end ---");
+                                var stAfter = slp.LoadStatus();
+                                // 索引里应有 f.txt 的部分暂存：staged 行含 THREE，工作区仍有 SEVEN
+                                var stagedDiff = slp.RunCachedDiffForPathUnified0("f.txt");
+                                if (string.IsNullOrEmpty(stagedDiff) || !stagedDiff.Contains("THREE") || stagedDiff.Contains("SEVEN"))
+                                    throw new System.Exception("SMOKE FAIL: linepatch staged content wrong:\n" + stagedDiff);
+                                var workDiff = slp.RunWorktreeDiffForPathUnified0("f.txt");
+                                if (string.IsNullOrEmpty(workDiff))
+                                    throw new System.Exception("SMOKE FAIL: linepatch worktree should still hold SEVEN");
+                            }
+                        }
+                    }
                             }
                         }
                     }
