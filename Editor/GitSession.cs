@@ -978,6 +978,113 @@ namespace KF.GitUI
         /// 包含指定提交的分支名列表（git branch --contains；S3-4 / 矩阵 L20）。
         /// 只含本地+远程分支（--list 语义），一行一个；无分支包含它时返回空列表。
         /// </summary>
+        // ---- Stash（矩阵 F2 / S4-5 数据层；自研 GitStashTasks） ----
+
+        /// <summary>列全部 stash（新→旧，即 stash@{0} 在首）。</summary>
+        public List<KF.GitUI.GitExt.StashInfo> StashList()
+        {
+            var task = new KF.GitUI.GitExt.GitStashListTask(platform, new GitObjectFactory(environment))
+                .Configure(platform.ProcessManager);
+            Prepare(task);
+            var list = task.RunSynchronously();
+            if (!task.Successful || list == null)
+                throw new InvalidOperationException("git stash list failed: " + task.Errors);
+            return list;
+        }
+
+        /// <summary>保存 stash（全量；paths 形态见 GitStashPushTask 的说明）。</summary>
+        public void StashSave(string message, bool keepIndex = false, bool includeUntracked = false)
+        {
+            var opts = new KF.GitUI.GitExt.GitStashPushOptions
+            {
+                Message = message,
+                KeepIndex = keepIndex,
+                IncludeUntracked = includeUntracked,
+            };
+            RunOp("git stash push",
+                new KF.GitUI.GitExt.GitStashPushTask(platform, opts).Configure(platform.ProcessManager));
+        }
+
+        /// <summary>apply 指定 stash（不删除栈项）。</summary>
+        public void StashApply(string stashRef, bool reinstateIndex = false)
+        {
+            RunOp("git stash apply",
+                new KF.GitUI.GitExt.GitStashApplyTask(platform, stashRef, reinstateIndex)
+                    .Configure(platform.ProcessManager));
+        }
+
+        /// <summary>pop 指定 stash（apply + drop）。</summary>
+        public void StashPop(string stashRef, bool reinstateIndex = false)
+        {
+            RunOp("git stash pop",
+                new KF.GitUI.GitExt.GitStashPopTask(platform, stashRef, reinstateIndex)
+                    .Configure(platform.ProcessManager));
+        }
+
+        /// <summary>drop 指定 stash（调用方负责确认）。</summary>
+        public void StashDrop(string stashRef)
+        {
+            RunOp("git stash drop",
+                new KF.GitUI.GitExt.GitStashDropTask(platform, stashRef).Configure(platform.ProcessManager));
+        }
+
+        /// <summary>清空全部 stash（调用方负责确认）。</summary>
+        public void StashClear()
+        {
+            RunOp("git stash clear",
+                new KF.GitUI.GitExt.GitStashClearTask(platform).Configure(platform.ProcessManager));
+        }
+
+        /// <summary>从 stash 建分支并应用（上游 "Unstash as…" 的分支形态）。</summary>
+        public void StashCreateBranch(string branchName, string stashRef)
+        {
+            RunOp("git stash branch",
+                new KF.GitUI.GitExt.GitStashBranchTask(platform, branchName, stashRef)
+                    .Configure(platform.ProcessManager));
+        }
+
+        /// <summary>
+        /// unstash 失败归因（上游 <c>unstash</c> 的四个 detector 移植：判定顺序即上游顺序）。
+        /// </summary>
+        public enum StashApplyFailure
+        {
+            /// <summary>索引冲突（需手动解决）。</summary>
+            IndexConflict,
+            /// <summary>合并冲突。</summary>
+            MergeConflict,
+            /// <summary>未跟踪文件会被覆盖。</summary>
+            UntrackedOverwritten,
+            /// <summary>本地改动会被覆盖。</summary>
+            LocalChangesOverwritten,
+            /// <summary>其它失败。</summary>
+            Other,
+        }
+
+        /// <summary>
+        /// 把 unstash 的 stderr 归到四类之一（上游 detector 顺序：index → merge →
+        /// untracked 覆盖 → 本地改动覆盖）。返回 null = 不属于已知类别（当 Other 处理）。
+        /// </summary>
+        public static StashApplyFailure? ClassifyStashApplyFailure(string combinedError)
+        {
+            if (string.IsNullOrEmpty(combinedError)) return null;
+            var s = combinedError;
+            // 上游 INDEX_CONFLICT_ON_UNSTASH / MERGE_CONFLICT_ON_UNSTASH 的事件串
+            if (s.Contains("Could not restore untracked files from stash", System.StringComparison.OrdinalIgnoreCase)
+                || s.Contains("already exists, no checkout", System.StringComparison.OrdinalIgnoreCase))
+                return StashApplyFailure.UntrackedOverwritten;
+            if (s.Contains("CONFLICT", System.StringComparison.OrdinalIgnoreCase)
+                || s.Contains("Automatic merge failed", System.StringComparison.OrdinalIgnoreCase)
+                || s.Contains("hint: after resolving", System.StringComparison.OrdinalIgnoreCase))
+                return StashApplyFailure.MergeConflict;
+            if (s.Contains("Your local changes to the following files would be overwritten",
+                    System.StringComparison.OrdinalIgnoreCase))
+                return StashApplyFailure.LocalChangesOverwritten;
+            if (s.Contains("needs merge", System.StringComparison.OrdinalIgnoreCase)
+                || s.Contains("Unmerged paths", System.StringComparison.OrdinalIgnoreCase))
+                return StashApplyFailure.IndexConflict;
+            return null;
+        }
+
         public List<string> BranchesContaining(string commitId)
         {
             var task = new KF.GitUI.GitExt.GitBranchesContainingTask(platform, commitId)

@@ -1974,6 +1974,113 @@ namespace KF.GitUI.Tests
                         if (nav.Current != "bbb") throw new System.Exception("SMOKE FAIL: nav null/empty ignored");
                     }
 
+                    // 54) S4-5 批1 Stash 数据层：list 解析 / save / apply / pop / drop / clear + 重排
+                    {
+                        var stDir = System.IO.Path.Combine(
+                            System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-stash-repo");
+                        using (var stf = RepoFixture.Create(stDir, s.Platform.Environment.GitExecutablePath))
+                        {
+                            stf.Require("config core.autocrlf false");
+                            stf.WriteAndCommit("a.txt", "v1\n", "base");
+                            using (var sst = GitSession.Open(stf.Dir))
+                            {
+                                // 空栈
+                                var empty = sst.StashList();
+                                if (empty.Count != 0)
+                                    throw new System.Exception($"SMOKE FAIL: stash list should be empty, got {empty.Count}");
+
+                                // 推 3 个 stash（消息含冒号、含引号——验 split limit 与转义）
+                                stf.WriteFile("a.txt", "v2\n");
+                                sst.StashSave("first: msg");
+                                stf.WriteFile("a.txt", "v3\n");
+                                sst.StashSave("second \"quoted\" one");
+                                stf.WriteFile("a.txt", "v4\n");
+                                sst.StashSave(null); // 空消息 → git 默认 "On main: ..."
+
+                                var list = sst.StashList();
+                                if (list.Count != 3)
+                                    throw new System.Exception($"SMOKE FAIL: stash count={list.Count} expect 3");
+                                // stash@{0} 是最新推入的第三个
+                                if (list[0].Ref != "stash@{0}" || list[2].Ref != "stash@{2}")
+                                    throw new System.Exception(
+                                        $"SMOKE FAIL: stash refs not newest-first: {list[0].Ref},{list[1].Ref},{list[2].Ref}");
+                                // 每个都有 hash + 至少 1 个父 + 时间
+                                foreach (var st in list)
+                                {
+                                    if (string.IsNullOrEmpty(st.Hash) || st.Hash.Length < 7)
+                                        throw new System.Exception("SMOKE FAIL: stash hash missing");
+                                    if (st.Parents.Count < 1)
+                                        throw new System.Exception("SMOKE FAIL: stash parents missing");
+                                    if (st.AuthorTimeUnix <= 0)
+                                        throw new System.Exception("SMOKE FAIL: stash author time missing");
+                                }
+                                // Is on branch & messages are set correctly
+                                if (list[0].Branch != "main")
+                                    throw new System.Exception($"SMOKE FAIL: stash branch={list[0].Branch}");
+                                if (list[0].Message.Length == 0)
+                                    throw new System.Exception("SMOKE FAIL: stash default message should not be empty");
+                                if (list[1].Message != "second \"quoted\" one")
+                                    throw new System.Exception(
+                                        $"SMOKE FAIL: stash quoted message mangled: {list[1].Message}");
+                                if (list[2].Message != "first: msg")
+                                    throw new System.Exception(
+                                        $"SMOKE FAIL: stash colon message mangled: {list[2].Message}");
+                                // NonBaseParents 至少 1 个（index / untracked 父）
+                                if (list[0].NonBaseParents.Count < 1)
+                                    throw new System.Exception("SMOKE FAIL: stash non-base parents empty");
+
+                                // apply 中间的：工作区应变成第二个的内容，栈不变
+                                sst.StashApply("stash@{1}");
+                                var afterApply = System.IO.File.ReadAllText(System.IO.Path.Combine(stf.Dir, "a.txt"));
+                                if (!afterApply.Contains("v3"))
+                                    throw new System.Exception("SMOKE FAIL: stash apply did not restore content");
+                                if (sst.StashList().Count != 3)
+                                    throw new System.Exception("SMOKE FAIL: stash apply must not drop the entry");
+
+                                // pop 前必须让工作区干净（git 拒绝覆盖本地改动，那正是
+                                // ClassifyStashApplyFailure 的 LocalChangesOverwritten 场景）
+                                stf.Require("checkout -q -- a.txt");
+                                // pop 掉最新的那个 → 栈变 2
+                                sst.StashPop("stash@{0}");
+                                var afterPop = sst.StashList();
+                                if (afterPop.Count != 2)
+                                    throw new System.Exception($"SMOKE FAIL: stash pop count={afterPop.Count} expect 2");
+                                // 重排后原来的 stash@{1} 变成 stash@{0}
+                                if (afterPop[0].Ref != "stash@{0}")
+                                    throw new System.Exception(
+                                        $"SMOKE FAIL: stash reindex after pop: {afterPop[0].Ref}");
+
+                                // drop 一个 → 剩 1
+                                sst.StashDrop("stash@{0}");
+                                if (sst.StashList().Count != 1)
+                                    throw new System.Exception("SMOKE FAIL: stash drop count");
+
+                                // clear → 空
+                                sst.StashClear();
+                                if (sst.StashList().Count != 0)
+                                    throw new System.Exception("SMOKE FAIL: stash clear did not empty");
+                            }
+                        }
+
+                        // 四类归因纯函数（上游 detector 顺序）
+                        var cases = new System.Collections.Generic.List<System.Collections.Generic.KeyValuePair<string, GitSession.StashApplyFailure?>>
+                        {
+                            new System.Collections.Generic.KeyValuePair<string, GitSession.StashApplyFailure?>(null, null),
+                            new System.Collections.Generic.KeyValuePair<string, GitSession.StashApplyFailure?>(string.Empty, null),
+                            new System.Collections.Generic.KeyValuePair<string, GitSession.StashApplyFailure?>("CONFLICT (content): Merge conflict in a.txt", GitSession.StashApplyFailure.MergeConflict),
+                            new System.Collections.Generic.KeyValuePair<string, GitSession.StashApplyFailure?>("error: Your local changes to the following files would be overwritten by merge: a.txt", GitSession.StashApplyFailure.LocalChangesOverwritten),
+                            new System.Collections.Generic.KeyValuePair<string, GitSession.StashApplyFailure?>("error: a.txt already exists, no checkout", GitSession.StashApplyFailure.UntrackedOverwritten),
+                            new System.Collections.Generic.KeyValuePair<string, GitSession.StashApplyFailure?>("fatal: refusing to do something", null),
+                        };
+                        foreach (var c in cases)
+                        {
+                            var got = GitSession.ClassifyStashApplyFailure(c.Key);
+                            if (got != c.Value)
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: stash classify [{c.Key}] -> {got}, expect {c.Value}");
+                        }
+                    }
+
                     // 46) S2-11 Ignored 分区：.gitignore 命中的文件必须进 ignored 而非 untracked
                     {
                         var igDir = System.IO.Path.Combine(
