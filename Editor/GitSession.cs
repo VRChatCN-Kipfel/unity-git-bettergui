@@ -1108,6 +1108,86 @@ namespace KF.GitUI
                     .Configure(platform.ProcessManager));
         }
 
+        // ---- LFS（矩阵 F6-b / S4-5 批9；上游零 LFS，设计自定）----
+
+        /// <summary>
+        /// 安装/初始化 LFS（git lfs install）。复用上游 <c>IGitClient.LfsInstall</c>
+        /// （已确认存在于 GitClient，不需自研）。
+        /// </summary>
+        public void LfsInstall()
+        {
+            // 不调 Configure：GitClient 内部已绑定 ProcessManager（参照上游
+            // ApplicationManagerBase 的 GitClient.LfsInstall().RunSynchronously()），
+            // 且 ITask<T> 不实现 IProcessTask，Configure 扩展对它不适用
+            var task = platform.GitClient.LfsInstall();
+            try
+            {
+                task.RunSynchronously();
+            }
+            catch (ProcessException ex)
+            {
+                throw new InvalidOperationException("git lfs install failed:\n" + ex.Message, ex);
+            }
+            if (!task.Successful)
+                throw new InvalidOperationException("git lfs install failed: " + task.Errors);
+        }
+
+        /// <summary>
+        /// git-lfs 版本（未安装时 <c>LfsVersion</c> 失败 → 抛 InvalidOperationException）。
+        /// 复用上游 <c>IGitClient.LfsVersion</c>。
+        /// </summary>
+        public string LfsVersion()
+        {
+            // 同 LfsInstall：GitClient 内部已绑定 ProcessManager，无需 Configure
+            var task = platform.GitClient.LfsVersion();
+            Unity.VersionControl.Git.TheVersion v;
+            try
+            {
+                v = task.RunSynchronously();
+            }
+            catch (ProcessException ex)
+            {
+                throw new InvalidOperationException("git lfs version failed:\n" + ex.Message, ex);
+            }
+            if (!task.Successful || v == null)
+                throw new InvalidOperationException("git lfs version failed: " + task.Errors);
+            return v.ToString();
+        }
+
+        /// <summary>git lfs track &lt;pattern&gt;（写 .gitattributes）。</summary>
+        public void LfsTrack(string pattern)
+        {
+            RunOp("git lfs track",
+                new KF.GitUI.GitExt.GitLfsTrackTask(platform, pattern).Configure(platform.ProcessManager));
+        }
+
+        /// <summary>git lfs untrack &lt;pattern&gt;。</summary>
+        public void LfsUntrack(string pattern)
+        {
+            RunOp("git lfs untrack",
+                new KF.GitUI.GitExt.GitLfsUntrackTask(platform, pattern).Configure(platform.ProcessManager));
+        }
+
+        /// <summary>git lfs ls-files：列被跟踪的 LFS 文件。</summary>
+        public List<KF.GitUI.GitExt.LfsFileEntry> LfsListFiles()
+        {
+            var task = new KF.GitUI.GitExt.GitLfsLsFilesTask(platform)
+                .Configure(platform.ProcessManager);
+            Prepare(task);
+            List<KF.GitUI.GitExt.LfsFileEntry> list;
+            try
+            {
+                list = task.RunSynchronously();
+            }
+            catch (ProcessException ex)
+            {
+                throw new InvalidOperationException("git lfs ls-files failed: " + ex.Message, ex);
+            }
+            if (!task.Successful || list == null)
+                throw new InvalidOperationException("git lfs ls-files failed: " + task.Errors);
+            return list;
+        }
+
         // ---- Submodule（矩阵 F5 / S4-5 批4；上游社区版无面板，设计自定） ----
 
         /// <summary>

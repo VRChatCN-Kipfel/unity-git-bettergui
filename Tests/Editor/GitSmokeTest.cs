@@ -2608,6 +2608,91 @@ namespace KF.GitUI.Tests
                         }
                     }
 
+
+                    // 61) S4-5 批9 F6-b LFS 状态/安装：version / install / track / ls-files / untrack
+                    {
+                        var lfsDir = System.IO.Path.Combine(
+                            System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-lfs-repo");
+                        using (var lf = RepoFixture.Create(lfsDir, s.Platform.Environment.GitExecutablePath))
+                        {
+                            lf.Require("config core.autocrlf false");
+                            lf.WriteAndCommit("a.txt", "a\n", "base");
+
+                            // version 探测：本机没装 git-lfs 时整段跳过（不是失败）
+                            var lfsUnavailable = false;
+                            using (var sl = GitSession.Open(lfsDir))
+                            {
+                                try
+                                {
+                                    var ver = sl.LfsVersion();
+                                    if (string.IsNullOrEmpty(ver))
+                                        throw new System.Exception("SMOKE FAIL: lfs version empty");
+                                }
+                                catch (InvalidOperationException)
+                                {
+                                    lfsUnavailable = true;
+                                }
+
+                                if (!lfsUnavailable)
+                                {
+                                    // install 幂等（重复执行不报错）
+                                    sl.LfsInstall();
+
+                                    // track → .gitattributes 出现该模式
+                                    sl.LfsTrack("*.psd");
+                                    var attrsPath = System.IO.Path.Combine(lfsDir, ".gitattributes");
+                                    if (!System.IO.File.Exists(attrsPath))
+                                        throw new System.Exception("SMOKE FAIL: lfs track did not write .gitattributes");
+                                    var attrs = System.IO.File.ReadAllText(attrsPath);
+                                    if (!attrs.Contains("*.psd") || !attrs.Contains("filter=lfs"))
+                                        throw new System.Exception($"SMOKE FAIL: lfs track content wrong: [{attrs.Trim()}]");
+
+                                    // 造 LFS 文件并提交 → ls-files 应列出
+                                    System.IO.File.WriteAllBytes(System.IO.Path.Combine(lfsDir, "art.psd"),
+                                        new byte[] { 1, 2, 3, 4, 5 });
+                                    lf.Require("add -A");
+                                    lf.Require("commit -q -m add-lfs-file");
+
+                                    var files = sl.LfsListFiles();
+                                    var entry = files.Find(e => e.Path == "art.psd");
+                                    if (entry == null)
+                                        throw new System.Exception(
+                                            $"SMOKE FAIL: lfs ls-files missing art.psd: [{string.Join(",", files.ConvertAll(x => x.Path))}]");
+                                    if (entry.Oid.Length != 64)
+                                        throw new System.Exception($"SMOKE FAIL: lfs oid length={entry.Oid.Length}");
+                                    foreach (var c in entry.Oid)
+                                        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+                                            throw new System.Exception($"SMOKE FAIL: lfs oid not hex: {entry.Oid}");
+
+                                    // untrack → 模式被移除
+                                    sl.LfsUntrack("*.psd");
+                                    var attrsAfter = System.IO.File.Exists(attrsPath)
+                                        ? System.IO.File.ReadAllText(attrsPath)
+                                        : string.Empty;
+                                    if (attrsAfter.Contains("*.psd"))
+                                        throw new System.Exception("SMOKE FAIL: lfs untrack did not remove pattern");
+                                }
+                                else
+                                {
+                                    UnityEngine.Debug.Log("[gitui] SMOKE git-lfs not installed, skipping lfs e2e");
+                                }
+
+                                // 空仓（无 LFS 文件）→ 空列表不抛（与 lfs 是否安装无关）
+                                var plainDir = System.IO.Path.Combine(
+                                    System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-lfs-plain");
+                                using (var pf2 = RepoFixture.Create(plainDir, s.Platform.Environment.GitExecutablePath))
+                                {
+                                    pf2.WriteAndCommit("x.txt", "x\n", "plain");
+                                    using (var sp2 = GitSession.Open(plainDir))
+                                    {
+                                        if (sp2.LfsListFiles().Count != 0)
+                                            throw new System.Exception("SMOKE FAIL: plain repo should have 0 lfs files");
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // 46) S2-11 Ignored 分区：.gitignore 命中的文件必须进 ignored 而非 untracked
                     {
                         var igDir = System.IO.Path.Combine(
