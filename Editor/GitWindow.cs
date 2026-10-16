@@ -158,7 +158,10 @@ namespace KF.GitUI
                     if (!recents.Contains(m))
                         recents.Add(m);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[gitui] recent messages probe failed: " + ex.Message);
+            }
             if (recents.Count > 0)
             {
                 gm.AddDisabledItem(new GUIContent(I18n.L(I18n.Keys.CommitRecentMessages)));
@@ -176,7 +179,10 @@ namespace KF.GitUI
             // 模板文件
             string template = null;
             try { template = session.LoadCommitTemplate(); }
-            catch { }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[gitui] commit template probe failed: " + ex.Message);
+            }
             if (string.IsNullOrEmpty(template))
             {
                 gm.AddDisabledItem(new GUIContent(I18n.L(I18n.Keys.CommitUseTemplate)
@@ -2036,7 +2042,11 @@ namespace KF.GitUI
                 () => apply(null)) { Checked = isAll };
 
             string cur = null;
-            try { cur = currentBranchName?.Invoke(); } catch { }
+            try { cur = currentBranchName?.Invoke(); }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[gitui] current branch probe failed: " + ex.Message);
+            }
             if (!string.IsNullOrEmpty(cur))
                 yield return new DelegateAction("filter.current", I18n.L(I18n.Keys.BranchFilterCurrent),
                     () => apply(cur)) { Checked = activeRevision == cur };

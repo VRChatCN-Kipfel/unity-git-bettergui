@@ -28,3 +28,11 @@ sysinfo.txt
 Thumbs.db
 .idea/
 .vscode/
+
+# Agent tool state (not part of this package source)
+.agent-teams/
+.mnemon/
+
+# Stray root metas with no matching source file here
+/ROADMAP.md.meta
+/Tests.meta

@@ -426,13 +426,18 @@ namespace KF.GitUI
         private static string DefaultRemote(GitSession session)
         {
             // 简单探测：取当前 refs 里第一个远程前缀（"origin/…"）。
+            // best-effort：失败只影响 Push 菜单的默认远程，不阻断菜单本身——
+            // 但必须留日志，否则"默认远程选错"这种问题将无法诊断。
             try
             {
                 foreach (var r in session.LoadRefs())
                     if (r.Type == GitSession.RefType.Remote)
                         return RemoteName(r);
             }
-            catch { }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[gitui] default remote probe failed: " + ex.Message);
+            }
             return null;
         }
 

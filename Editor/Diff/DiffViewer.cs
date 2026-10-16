@@ -766,7 +766,12 @@ namespace KF.GitUI
 
         private void RefreshData()
         {
-            try { EditorWindow.focusedWindow?.Repaint(); } catch { }
+            // Repaint 失败不影响数据正确性（仅下一帧才刷新），但仍留日志防静默
+            try { EditorWindow.focusedWindow?.Repaint(); }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[gitui] focused window repaint failed: " + ex.Message);
+            }
         }
 
         private static void ShowError(string msg)
