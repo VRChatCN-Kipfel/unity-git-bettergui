@@ -51,8 +51,13 @@ namespace KF.GitUI
                     // I18nKey 必须给值：ShowColumnsMenu 要对每列出菜单标签，而 I18n.L(null)
                     // 会抛 ArgumentNullException（本次视觉验收：点 Columns 直接崩）。
                     // GraphColumnTitle 这个键本就存在且此前无人使用——属漏接，不是新增。
+                    //
+                    // DefaultWidth/MinWidth 对 Graph 列**不参与布局**：它的列宽由
+                    // GraphTable.GraphColumnWidthPx（26px/泳道 + 10，按泳道数自适应）
+                    // 决定，GitWindow 特意不给 Graph 列设 col.width（否则会把 cell 夹住）。
+                    // 此处保留数值仅供列菜单显示与 SaveWidth 兜底。
                     Id = GraphColumnId.Graph, PrefKey = null, I18nKey = I18n.Keys.GraphColumnTitle,
-                    DefaultVisible = true, Stretchable = false, DefaultWidth = 96, MinWidth = 48,
+                    DefaultVisible = true, Stretchable = false, DefaultWidth = 114, MinWidth = 48,
                 },
                 new GraphColumnDef
                 {

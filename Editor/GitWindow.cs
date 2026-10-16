@@ -2214,13 +2214,17 @@ namespace KF.GitUI
                     title = def.I18nKey == null ? string.Empty : I18n.L(def.I18nKey),
                     stretchable = def.Stretchable,
                 };
-                // 宽度分配（作者 GUI 验收三轮实测，非猜测）：
+                // 宽度分配（作者 GUI 验收多轮实测，非猜测）：
                 //   不设 width              → Author/Date 各只分到约 40px，文本被裁
                 //   stretchable 列 Length(0) → 图谱列超宽、Message 被挤成缝
                 //   stretchable 列 Length.Auto() → **Message 整列消失**
-                // 结论：width 只给**非弹性**列；弹性列（message）碰都不碰它的 width，
-                // 让 UITK 自己按 stretchable 吃剩余。minWidth/maxWidth 同理。
-                if (!def.Stretchable)
+                // 结论：弹性列（message）完全不碰 width，让 UITK 按 stretchable 吃剩余。
+                //
+                // Graph 列也不设 col.width：它的宽度由 cell 自己的 style.width
+                // （= GraphTable.GraphColumnWidthPx，按泳道数自适应：26px/泳道 + 10）
+                // 决定。模型里的 DefaultWidth=96 若设到 Column 上会把 cell 夹住——
+                // 作者 GUI 验收所见"改了 LaneWidth 仍窄"正是这个原因（两个宽度源打架）。
+                if (!def.Stretchable && def.Id != GraphColumnId.Graph)
                 {
                     col.width = def.Width;
                     col.minWidth = def.MinWidth;
@@ -2460,9 +2464,9 @@ namespace KF.GitUI
                     title = def.I18nKey == null ? string.Empty : I18n.L(def.I18nKey),
                     stretchable = def.Stretchable,
                 };
-                // 宽度分配见 RebuildGraphColumns 里的三轮实测结论：
-                // width 只给非弹性列，弹性列不碰（否则 Message 列会消失）。
-                if (!def.Stretchable)
+                // 宽度分配见 RebuildGraphColumns 里的实测结论：
+                // 弹性列不碰 width；Graph 列也不碰（由 cell 的 style.width 自适应决定）。
+                if (!def.Stretchable && def.Id != GraphColumnId.Graph)
                 {
                     col.width = def.Width;
                     col.minWidth = def.MinWidth;
