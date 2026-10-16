@@ -2213,12 +2213,16 @@ namespace KF.GitUI
                     name = def.Id + "-col",
                     title = def.I18nKey == null ? string.Empty : I18n.L(def.I18nKey),
                     stretchable = def.Stretchable,
-                    // 显式宽度：不设则 Column.width 为 Length.Auto，UITK 按内容/剩余空间分，
-                    // 实测 Author/Date 各只分到约 40px，文本被裁成 "smok"/"2026-"
-                    // （作者 GUI 验收所见）。故每列给死宽度；弹性列吃剩余空间除外。
-                    width = def.Stretchable ? new Length(0) : def.Width,
-                    minWidth = def.MinWidth,
-                    maxWidth = def.Stretchable ? new Length(0) : 600,
+                    // 宽度分配实测（作者 GUI 验收两轮）：
+                    //   · 完全不设 width → UITK 按内容/剩余分，Author/Date 各只分到
+                    //     约 40px，文本被裁成 "smok"/"2026-"
+                    //   · 给 stretchable 列设 Length(0) → 更糟：图谱列被拉到超宽，
+                    //     Message 被挤成一条缝（stretchable 列的宽度实际由 width 决定）
+                    // 结论：只给**非弹性**列设死宽度，弹性列不设（让 UITK 吃剩余）。
+                    // minWidth/maxWidth 同理只对非弹性列有意义。
+                    width = def.Stretchable ? Length.Auto() : def.Width,
+                    minWidth = def.Stretchable ? 0 : def.MinWidth,
+                    maxWidth = def.Stretchable ? Length.Auto() : 600,
                 };
                 BindColumn(col, def);
                 columns.Add(col);
@@ -2450,9 +2454,10 @@ namespace KF.GitUI
                     name = def.Id + "-col",
                     title = def.I18nKey == null ? string.Empty : I18n.L(def.I18nKey),
                     stretchable = def.Stretchable,
-                    width = def.Stretchable ? new Length(0) : def.Width,
-                    minWidth = def.MinWidth,
-                    maxWidth = def.Stretchable ? new Length(0) : 600,
+                    // 宽度分配见 RebuildGraphColumns 里的实测结论：只给非弹性列设死宽度。
+                    width = def.Stretchable ? Length.Auto() : def.Width,
+                    minWidth = def.Stretchable ? 0 : def.MinWidth,
+                    maxWidth = def.Stretchable ? Length.Auto() : 600,
                 };
                 BindColumn(col, def);
                 graphColumns.Add(col);
