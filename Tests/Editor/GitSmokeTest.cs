@@ -2538,6 +2538,76 @@ namespace KF.GitUI.Tests
                         }
                     }
 
+                    // 60) S4-5 批7 Subtree 数据层：标记解析 + 真 git subtree 端到端
+                    {
+                        // ---- 真仓：subtree add 后应读到标记提交 ----
+                        var stSrc = System.IO.Path.Combine(
+                            System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-st7-src");
+                        var stMain = System.IO.Path.Combine(
+                            System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-st7-main");
+                        try
+                        {
+                            using (var sf = RepoFixture.Create(stSrc, s.Platform.Environment.GitExecutablePath))
+                            {
+                                sf.Require("config core.autocrlf false");
+                                sf.WriteAndCommit("a.txt", "a\n", "src base");
+                            }
+                            using (var mf = RepoFixture.Create(stMain, s.Platform.Environment.GitExecutablePath))
+                            {
+                                mf.Require("config core.autocrlf false");
+                                mf.WriteAndCommit("root.txt", "root\n", "main base");
+
+                                // subtree add 需要 protocol.file.allow + git-subtree 可用
+                                var srcUrl = stSrc.Replace("\\", "/");
+                                FixtureUtil.RunCli(
+                                    s.Platform.Environment.GitExecutablePath,
+                                    "-c protocol.file.allow=always subtree add -q --prefix=vendor/child \"" + srcUrl + "\" main",
+                                    stMain, out var stAddErr, out var _);
+
+                                if (!string.IsNullOrEmpty(stAddErr))
+                                {
+                                    UnityEngine.Debug.Log("[gitui] SMOKE subtree unavailable, skipping e2e part");
+                                }
+                                else
+                                {
+                                    using (var sst = GitSession.Open(stMain))
+                                    {
+                                        // 拉不到标记（或 add 没写标记）→ 数据层失效
+                                        var list = sst.SubtreeList();
+                                        if (list.Count == 0)
+                                            throw new System.Exception(
+                                                "SMOKE FAIL: subtree markers not found after add");
+                                        var st = list.Find(x => x.Prefix == "vendor/child");
+                                        if (st == null)
+                                            throw new System.Exception(
+                                                $"SMOKE FAIL: subtree prefix not parsed: [{string.Join(",", list.ConvertAll(x => x.Prefix))}]");
+                                        // split / mainline 都应是完整 sha（40 hex）
+                                        foreach (var h in new[] { st.SplitHash, st.MainlineHash, st.CommitId })
+                                        {
+                                            if (string.IsNullOrEmpty(h) || h.Length != 40)
+                                                throw new System.Exception($"SMOKE FAIL: subtree sha malformed: {h}");
+                                            foreach (var c in h)
+                                                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')))
+                                                    throw new System.Exception($"SMOKE FAIL: subtree sha not hex: {h}");
+                                        }
+                                        if (string.IsNullOrEmpty(st.Subject))
+                                            throw new System.Exception("SMOKE FAIL: subtree subject empty");
+
+                                        // 无 subtree 的仓 → 空列表（不抛）
+                                        var norm = GitSession.Open(stSrc);
+                                        if (norm.SubtreeList().Count != 0)
+                                            throw new System.Exception("SMOKE FAIL: plain repo must have 0 subtrees");
+                                    }
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            FixtureUtil.DeleteDir(stSrc);
+                            FixtureUtil.DeleteDir(stMain);
+                        }
+                    }
+
                     // 46) S2-11 Ignored 分区：.gitignore 命中的文件必须进 ignored 而非 untracked
                     {
                         var igDir = System.IO.Path.Combine(
@@ -3902,5 +3972,7 @@ namespace KF.GitUI.Tests
                 CollectPaths(n.children, into);
             }
         }
+
+
     }
 }

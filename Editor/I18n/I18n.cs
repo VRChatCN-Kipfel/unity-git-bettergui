@@ -195,6 +195,7 @@ namespace KF.GitUI
                 [Keys.NestedExpandDepth] = "Nested expand depth (0 = unlimited)",
                 [Keys.NestedSubmoduleNotRepo] = "(not a repository — run submodule update)",
                 [Keys.NestedExpandDepthReached] = "(expand depth limit reached)",
+                [Keys.NestedActionPull] = "Pull",
                 [Keys.DiffStageSelectedLines] = "Stage selected lines",
                 [Keys.DiffUnstageSelectedLines] = "Unstage selected lines",
                 [Keys.DiffRevertSelectedLines] = "Revert selected lines",

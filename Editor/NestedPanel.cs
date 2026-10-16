@@ -43,6 +43,9 @@ namespace KF.GitUI
         /// <summary>子模块路径（仅 Submodule 段）。</summary>
         public string SubmodulePath;
 
+        /// <summary>subtree 前缀（仅 Subtree 段；如 <c>vendor/child</c>）。</summary>
+        public string SubtreePrefix;
+
         /// <summary>该行是否可执行操作（false = 例如"加载失败"提示行）。</summary>
         public bool Actionable = true;
 
@@ -105,6 +108,10 @@ namespace KF.GitUI
         private readonly List<NestedItem> submoduleItems = new List<NestedItem>();
         private ListView submoduleList;
         private Label submoduleHint;
+
+        private readonly List<NestedItem> treeItems = new List<NestedItem>();
+        private ListView treeList;
+        private Label treeHint;
 
         /// <summary>右侧 diff 宿主（批3：选中 stash 后往里塞 DiffViewer）。</summary>
         private VisualElement diffHost;
@@ -232,6 +239,40 @@ namespace KF.GitUI
             subFold.Add(submoduleList);
 
             left.Add(subFold);
+
+            left.Add(subFold);
+
+            // ---- Subtrees 段（批7；上游零支持）----
+            var treeFold = new Foldout { text = I18n.L(I18n.Keys.NestedSubtreeGroup) };
+            treeFold.name = "nested-subtree-fold";
+            treeFold.value = true;
+
+            var treeOps = new VisualElement();
+            treeOps.style.flexDirection = FlexDirection.Row;
+            treeOps.style.paddingLeft = 4;
+            treeOps.style.paddingBottom = 2;
+            var treePullBtn = new Button(OnSubtreePull) { text = I18n.L(I18n.Keys.NestedActionPull) };
+            treePullBtn.name = "btn-subtree-pull";
+            treePullBtn.style.fontSize = 11;
+            treeOps.Add(treePullBtn);
+            treeFold.Add(treeOps);
+
+            treeHint = new Label(I18n.L(I18n.Keys.NestedSubtreeEmpty));
+            treeHint.style.fontSize = 11;
+            treeHint.style.color = new Color(0.6f, 0.65f, 0.7f, 1f);
+            treeHint.style.paddingLeft = 4;
+            treeFold.Add(treeHint);
+
+            treeList = new ListView(treeItems, 34f, MakeTreeRow, BindTreeRow)
+            {
+                virtualizationMethod = CollectionVirtualizationMethod.FixedHeight,
+                selectionType = SelectionType.Single,
+            };
+            treeList.name = "nested-subtree-list";
+            treeList.style.flexGrow = 1f;
+            treeFold.Add(treeList);
+
+            left.Add(treeFold);
 
             Add(left);
 
@@ -467,6 +508,9 @@ namespace KF.GitUI
                     submoduleHint.style.display = submoduleItems.Count == 0 ? DisplayStyle.Flex : DisplayStyle.None;
                 }, null);
             });
+
+            // 子树段（批7）：独立任务，与上面两段并行回填
+            LoadSubtrees();
         }
 
         private void UpdateStashButtons()
@@ -582,5 +626,116 @@ namespace KF.GitUI
                 }, null);
             });
         }
+
+        // ---- Subtrees 段（批7）----
+
+        private VisualElement MakeTreeRow()
+        {
+            var row = new VisualElement();
+            row.style.flexDirection = FlexDirection.Column;
+            row.style.height = 34f;
+            row.style.paddingLeft = 4;
+            row.style.paddingTop = 2;
+            var title = new Label { name = "title" };
+            title.style.fontSize = 12;
+            row.Add(title);
+            var detail = new Label { name = "detail" };
+            detail.style.fontSize = 10;
+            detail.style.color = new Color(0.62f, 0.66f, 0.72f, 1f);
+            row.Add(detail);
+            GitContextMenu.Attach(row, () => BuildTreeRowActions(row.userData as NestedItem));
+            return row;
+        }
+
+        private void BindTreeRow(VisualElement el, int index)
+        {
+            if (index < 0 || index >= treeItems.Count) return;
+            var it = treeItems[index];
+            el.userData = it;
+            el.Q<Label>("title").text = it.Title;
+            el.Q<Label>("detail").text = it.Detail;
+        }
+
+        private IEnumerable<IGitContextAction> BuildTreeRowActions(NestedItem item)
+        {
+            if (item == null || !item.Actionable || string.IsNullOrEmpty(item.SubtreePrefix)) yield break;
+            // 注意：git 的 subtree 标记不含源仓 URL（实测），故不给 "Copy URL" 动作——
+            // 没有可靠的 URL 可复制。Pull 由 PromptDialog 向用户询问 URL。
+            var prefix = item.SubtreePrefix;
+            yield return new DelegateAction("nested.subtree.pull", I18n.L(I18n.Keys.NestedActionPull),
+                () => PullSubtree(prefix));
+        }
+
+        /// <summary>对指定 prefix 执行 pull（URL 由用户输入，见 PullSubtree 说明）。</summary>
+        private void PullSubtree(string prefix)
+        {
+            if (session == null || string.IsNullOrEmpty(prefix)) return;
+            var url = PromptDialog.Show(I18n.L(I18n.Keys.NestedActionPull),
+                I18n.L(I18n.Keys.NestedSubtreeGroup) + ": " + prefix, string.Empty);
+            if (string.IsNullOrEmpty(url)) return;
+            RunAsync(() => session.SubtreePull(prefix, url), true);
+        }
+
+        /// <summary>当前选中的 subtree 行（无选中返回 null）。</summary>
+        private NestedItem SelectedTree()
+        {
+            var idx = treeList.selectedIndex;
+            if (idx < 0 || idx >= treeItems.Count) return null;
+            return treeItems[idx];
+        }
+
+        /// <summary>Pull 按钮：对选中行执行（URL 由 <see cref="PullSubtree"/> 询问）。</summary>
+        private void OnSubtreePull()
+        {
+            var it = SelectedTree();
+            if (it == null) return;
+            PullSubtree(it.SubtreePrefix);
+        }
+
+        /// <summary>后台拉 subtree 标记 → 主线程回填（批7）。</summary>
+        private void LoadSubtrees()
+        {
+            if (session == null) return;
+            var sessionCopy = session;
+            var ctx = SynchronizationContext.Current;
+            System.Threading.Tasks.Task.Run(() =>
+            {
+                List<KF.GitUI.GitExt.SubtreeInfo> subtrees = null;
+                string error = null;
+                try { subtrees = sessionCopy.SubtreeList(); }
+                catch (Exception ex) { error = ex.Message; }
+                ctx?.Post(_ =>
+                {
+                    treeItems.Clear();
+                    if (error != null)
+                    {
+                        treeItems.Add(new NestedItem
+                        {
+                            Section = NestedSection.Subtree,
+                            Title = string.Format(I18n.L(I18n.Keys.NestedLoadFailed), error),
+                            Actionable = false,
+                        });
+                    }
+                    else
+                    {
+                        foreach (var st in subtrees)
+                        {
+                            treeItems.Add(new NestedItem
+                            {
+                                Section = NestedSection.Subtree,
+                                Title = st.Prefix,
+                                Detail = st.SplitHash.Length > 8 ? st.SplitHash.Substring(0, 8) : st.SplitHash,
+                                SubtreePrefix = st.Prefix,
+                                Actionable = !string.IsNullOrEmpty(st.SplitHash),
+                            });
+                        }
+                    }
+                    treeList.Rebuild();
+                    treeList.SetSelectionWithoutNotify(new List<int>());
+                    treeHint.style.display = treeItems.Count == 0 ? DisplayStyle.Flex : DisplayStyle.None;
+                }, null);
+            });
+        }
+
     }
 }

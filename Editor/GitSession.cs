@@ -1078,6 +1078,36 @@ namespace KF.GitUI
             return output;
         }
 
+        // ---- Subtree（S4-5 批7；上游零支持，设计自定）----
+
+        /// <summary>列全部 subtree 标记提交（<c>git log --grep=git-subtree-dir:</c>）。</summary>
+        public List<KF.GitUI.GitExt.SubtreeInfo> SubtreeList()
+        {
+            var task = new KF.GitUI.GitExt.GitSubtreeLogTask(platform)
+                .Configure(platform.ProcessManager);
+            Prepare(task);
+            List<KF.GitUI.GitExt.SubtreeInfo> list;
+            try
+            {
+                list = task.RunSynchronously();
+            }
+            catch (ProcessException ex)
+            {
+                throw new InvalidOperationException("git log (subtree) failed: " + ex.Message, ex);
+            }
+            if (!task.Successful || list == null)
+                throw new InvalidOperationException("git log (subtree) failed: " + task.Errors);
+            return list;
+        }
+
+        /// <summary>拉取某个 subtree 的上游更新（squash 合并）。</summary>
+        public void SubtreePull(string prefix, string repoUrl, string branch = "main")
+        {
+            RunOp("git subtree pull",
+                new KF.GitUI.GitExt.GitSubtreePullTask(platform, prefix, repoUrl, branch)
+                    .Configure(platform.ProcessManager));
+        }
+
         // ---- Submodule（矩阵 F5 / S4-5 批4；上游社区版无面板，设计自定） ----
 
         /// <summary>

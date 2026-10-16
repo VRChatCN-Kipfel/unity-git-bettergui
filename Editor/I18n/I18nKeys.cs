@@ -173,6 +173,7 @@ namespace KF.GitUI
         public const string NestedExpandDepth = "nested.expandDepth";
         public const string NestedSubmoduleNotRepo = "nested.submoduleNotRepo";
         public const string NestedExpandDepthReached = "nested.expandDepthReached";
+        public const string NestedActionPull = "nested.actionPull";
         public const string DiffStageSelectedLines = "diff.stageSelectedLines";
         public const string DiffUnstageSelectedLines = "diff.unstageSelectedLines";
         public const string DiffRevertSelectedLines = "diff.revertSelectedLines";
