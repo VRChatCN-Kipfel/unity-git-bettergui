@@ -2438,6 +2438,9 @@ namespace KF.GitUI
             // 不再作为 VisualElement 挂进 ScrollView——行由 MultiColumnListView 虚拟化创建
             graphTable = new GraphTable();
             graphTable.RowSelected += ShowCommitDetail;
+            // S0-1 批3：选中/hover 变化时由 GraphTable 请求列表重建可见行
+            // （它自己的旧 graphColumn/messageColumn 已删，无法自行重绘）
+            graphTable.RepaintRequested = () => graphList?.Rebuild();
 
             // S0-1 / 契约 (a)：图谱列固定宽 + 消息列弹性。
             // 注意 API 事实（2026-10-14 探针实证）：MultiColumnListView 自身**不接受**

@@ -32,10 +32,6 @@ namespace KF.GitUI
         private List<GitLogEntry> log;
         private int selectedRow = -1;
         private int graphWidthPx;
-        private readonly VisualElement graphColumn;
-        private readonly VisualElement messageColumn;
-        private readonly List<Label> messageLabels = new List<Label>();
-        private readonly List<VisualElement> rowElements = new List<VisualElement>();
 
         /// <summary>行选中回调（参数 = 行号）。</summary>
         public event System.Action<int> RowSelected;
@@ -126,21 +122,11 @@ namespace KF.GitUI
         /// </summary>
         public void RepaintForTest() => RebuildArrowHits();
 
+        // S0-1 批3：构造器清空——GraphTable 不再自建 graphColumn/messageColumn
+        // 子元素（旧渲染路径已删）。它现在只作数据/几何提供者，VisualElement
+        // 基类保留（RowHeight 等常量与既有测试的用法不变）。
         public GraphTable()
         {
-            style.flexDirection = FlexDirection.Row;
-            graphColumn = new VisualElement();
-            graphColumn.generateVisualContent += PaintGraph;
-            // 图谱列 = 绝对定位覆盖层：不占布局宽度，行文本按"本行实际泳道"缩进（JetBrains per-cell graphWidth）
-            graphColumn.style.position = Position.Absolute;
-            graphColumn.style.left = 0f;
-            graphColumn.style.top = 0f;
-            graphColumn.RegisterCallback<ClickEvent>(OnGraphClicked);
-            messageColumn = new VisualElement();
-            messageColumn.style.flexGrow = 1f;
-            messageColumn.style.flexDirection = FlexDirection.Column;
-            Add(graphColumn);
-            Add(messageColumn);
         }
 
         /// <summary>点击图谱列：先命中长边箭头（跳转对端提交），否则按行高选中该行。
@@ -212,54 +198,12 @@ namespace KF.GitUI
             // 此处再清一次是为消除「SetData 之后、首次重绘之前」的时间窗：
             // 该窗口内若有代码读 arrowHits，不应看到上一批数据的残留。
             arrowHits.Clear();
-            Clear();
-            Add(graphColumn);
-            Add(messageColumn);
-            graphColumn.style.width = graphWidthPx;
-            graphColumn.style.height = printer.Rows * RowHeight;
-            messageColumn.Clear();
-            messageLabels.Clear();
-            rowElements.Clear();
-
-            for (var r = 0; r < log.Count; r++)
-            {
-                // 行容器：refs 标签 + 消息（JetBrains GraphCommitCellRenderer 同格编排）
-                var rowEl = new VisualElement();
-                rowEl.style.flexDirection = FlexDirection.Row;
-                rowEl.style.height = RowHeight;
-                rowEl.style.alignItems = Align.Center;
-                rowEl.style.paddingLeft = rowOffsets[r]; // 文本区从本行实际泳道尽头开始
-
-                if (refsByCommitMap != null && refsByCommitMap.TryGetValue(log[r].CommitID, out var refs))
-                {
-                    // S3-1 / 矩阵 L14：按 Head→Tracked→Local→Remote→Tag 分组顺序绘制，
-                    // 不再依赖 for-each-ref 的原始输出序（那会让 HEAD 埋在一堆分支里）
-                    foreach (var g in RefGrouping.GroupForTable(refs))
-                        foreach (var rf in g.Refs)
-                            rowEl.Add(MakeRefChip(rf));
-                }
-
-                var label = new Label($"  {log[r].ShortID}  {log[r].Summary}");
-                label.style.height = RowHeight;
-                label.style.unityTextAlign = TextAnchor.MiddleLeft;
-                label.style.fontSize = 12;
-                label.style.flexGrow = 1f;
-                label.tooltip = string.Format(I18n.L(I18n.Keys.GraphTooltipParents), string.Join(",", log[r].Parents))
-                    + "\n" + string.Format(I18n.L(I18n.Keys.GraphTooltipFiles), log[r].Changes?.Count ?? 0);
-                rowEl.Add(label);
-
-                var row = r;
-                rowEl.RegisterCallback<ClickEvent>(_ => Select(row));
-                GitContextMenu.Attach(rowEl, () =>
-                {
-                    Select(row);
-                    return ContextActionProvider?.Invoke(row) ?? NoActions;
-                });
-                messageLabels.Add(label);
-                rowElements.Add(rowEl);
-                messageColumn.Add(rowEl);
-            }
-
+            // S0-1 批3：旧渲染路径已整体移除（原 Clear/Add(graphColumn)/逐行物化
+            // VisualElement + Label + PaintGraph 全表绘制）。GraphTable 现在只作
+            // 数据/几何提供者：SetData 算 graphWidthPx / rowOffsets / 清命中区，
+            // 行的创建与绘制由 MultiColumnListView 的 makeCell/bindCell 走
+            // BuildGraphCell / BuildMessageCell 完成。
+            // 契约 §3：旧路径彻底删除、不留回退开关（作者 2026-10-14 拍板）。
             MarkDirtyRepaint();
         }
 
@@ -550,7 +494,7 @@ namespace KF.GitUI
             if (row < 0 || row >= (log?.Count ?? 0)) { ClearHover(); return; }
             if (hoverRow == row) return;
             hoverRow = row;
-            graphColumn?.MarkDirtyRepaint();
+            RepaintAllCells();
         }
 
         /// <summary>清除 hover 高亮。</summary>
@@ -558,11 +502,19 @@ namespace KF.GitUI
         {
             if (hoverRow < 0) return;
             hoverRow = -1;
-            graphColumn?.MarkDirtyRepaint();
+            RepaintAllCells();
         }
 
         /// <summary>hover 背景色（比选中态更淡，选中优先）。</summary>
         public static readonly Color HoverBackground = new Color(0.35f, 0.42f, 0.52f, 0.30f);
+
+        /// <summary>
+        /// 通知宿主列表重绘可见行（S0-1 批3：旧路径的 graphColumn/messageColumn
+        /// 已删，改由 GitWindow 注入的回调触发 MultiColumnListView.Rebuild()）。
+        /// </summary>
+        public Action RepaintRequested;
+
+        private void RepaintAllCells() => RepaintRequested?.Invoke();
 
         public void Select(int row)
         {
@@ -571,11 +523,10 @@ namespace KF.GitUI
             if (previous == row) return;
             selectedRow = row;
 
-            // S0-1 后行由 MultiColumnListView 虚拟化创建（cell 在 bindCell 时新建，
-            // 并通过 ApplyRowBackground 读当前 selectedRow/hoverRow 上底色），
-            // 故这里只需重绘两列；旧实现遍历 rowElements 是 S0-1 前渲染路径，已失效。
-            graphColumn?.MarkDirtyRepaint();
-            messageColumn?.MarkDirtyRepaint();
+            // S0-1 后行由 MultiColumnListView 虚拟化创建（cell 在 bindCell 时读当前
+            // selectedRow/hoverRow 上底色），故只请求列表重建可见行即可。
+            // 旧实现遍历 rowElements 是 S0-1 前渲染路径，已随批3 删除。
+            RepaintAllCells();
             RowSelected?.Invoke(row);
         }
 
@@ -609,96 +560,5 @@ namespace KF.GitUI
             painter.Stroke();
         }
 
-        private void PaintGraph(MeshGenerationContext mgc)
-        {
-            var painter = mgc.painter2D;
-            if (painter == null || printer == null) return;
-
-            // 0) 命中区随每次重绘整体重建。
-            //    根因：命中区原在 PaintGraph 内联 Add，而 Clear 只在 SetData 调一次；
-            //    重绘（MarkDirtyRepaint / 样式失效 / 滚动）每次都会走到这里，
-            //    导致命中区无限累积 → 内存单调增长 + HitTestArrow 遍历退化。
-            //    命中区是「本次绘制几何」的派生状态，不属于跨重绘的持久状态，
-            //    故正确生命周期 = 每次重绘清空后按可见内容重建。
-            RebuildArrowHits();
-
-            // 1) 选中行背景（贯通图谱列，与右侧消息蓝条连成一条）
-            if (selectedRow >= 0)
-            {
-                var sy = selectedRow * RowHeight;
-                painter.fillColor = new Color(0.23f, 0.42f, 0.72f, 0.35f);
-                painter.BeginPath();
-                painter.MoveTo(new Vector2(0f, sy));
-                painter.LineTo(new Vector2(graphWidthPx, sy));
-                painter.LineTo(new Vector2(graphWidthPx, sy + RowHeight));
-                painter.LineTo(new Vector2(0f, sy + RowHeight));
-                painter.ClosePath();
-                painter.Fill();
-            }
-
-            // 1) 边（先画，节点压上）。统一"行内槽位"列口径：节点行起点=节点带内槽位、在途边=行内槽位
-            for (var r = 0; r < printer.Rows; r++)
-            {
-                foreach (var e in printer.GetEdgesInRow(r))
-                {
-                    var fromNode = e.IsDown ? e.UpNode : e.DownNode;
-                    var x1 = LaneWidth * (fromNode == r ? printer.GetNodePosition(r) : e.FromPosition) + LaneWidth / 2f;
-                    var y1 = r * RowHeight + RowHeight / 2f;
-                    if (e.Kind == RowPrinter.RenderKind.ArrowDown || e.Kind == RowPrinter.RenderKind.ArrowUp)
-                    {
-                        // 长边端点箭头（JetBrains long-edge：中部不画，两端箭头指示方向；同色=所属泳道色）
-                        // 命中区已由方法开头的 RebuildArrowHits() 统一生成，此处只负责绘制。
-                        painter.strokeColor = LaneColor(printer.LayoutIndex(e.UpNode));
-                        PaintArrow(painter, x1, y1, e.Kind == RowPrinter.RenderKind.ArrowDown);
-                        continue;
-                    }
-                    var selected = (r == selectedRow || (e.IsDown ? e.DownNode == selectedRow : e.UpNode == selectedRow));
-                    painter.lineWidth = selected ? 1.0f : 0.4f;
-                    painter.strokeColor = LaneColor(printer.LayoutIndex(e.UpNode >= 0 ? e.UpNode : r));
-                    // 落点：命中端节点 -> 该节点在邻行的带内槽位（跨泳道即出现拐角）；否则按邻行槽位
-                    var x2 = LaneWidth * (e.NodeTargetRow >= 0 ? printer.GetNodePosition(e.NodeTargetRow) : e.ToPosition) + LaneWidth / 2f;
-                    var y2 = (e.IsDown ? (r + 1) : (r - 1)) * RowHeight + RowHeight / 2f;
-                    if (y2 < -RowHeight || y2 > printer.Rows * RowHeight + RowHeight) continue;
-
-                    painter.BeginPath();
-                    painter.MoveTo(new Vector2(x1, y1));
-                    painter.LineTo(new Vector2(x2, y2));
-                    painter.Stroke();
-                }
-            }
-
-            // 2) 节点
-            for (var r = 0; r < printer.Rows; r++)
-            {
-                foreach (var n in printer.GetNodesInRow(r))
-                {
-                    var x0 = LaneWidth * printer.GetNodePosition(r) + LaneWidth / 2f; // 节点画在行内槽位（压缩列口径）
-                    var y0 = r * RowHeight + RowHeight / 2f;
-                    var color = LaneColor(printer.LayoutIndex(r));
-                    if (r == selectedRow)
-                    {
-                        // 选中：节点本体不动，用同色圆环套在点外（无黑边，JetBrains 观感）
-                        painter.lineWidth = 1.4f;
-                        painter.strokeColor = color;
-                        painter.BeginPath();
-                        painter.Arc(new Vector2(x0, y0), NodeRadius + 2.5f, Angle.Degrees(0f), Angle.Degrees(360f), ArcDirection.Clockwise);
-                        painter.Stroke();
-                    }
-                    painter.fillColor = color;
-                    painter.BeginPath();
-                    painter.Arc(new Vector2(x0, y0), NodeRadius, Angle.Degrees(0f), Angle.Degrees(360f), ArcDirection.Clockwise);
-                    painter.Fill();
-
-                    // head：加白色内点（OUTLINE_AND_FILL 语义)
-                    if (n.IsHead)
-                    {
-                        painter.fillColor = Color.white;
-                        painter.BeginPath();
-                        painter.Arc(new Vector2(x0, y0), 1.8f, Angle.Degrees(0f), Angle.Degrees(360f), ArcDirection.Clockwise);
-                        painter.Fill();
-                    }
-                }
-            }
-        }
     }
 }
