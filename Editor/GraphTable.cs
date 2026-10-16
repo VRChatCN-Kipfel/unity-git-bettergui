@@ -379,14 +379,33 @@ namespace KF.GitUI
         /// </summary>
         public VisualElement BuildMessageCell(int index)
         {
-            if (index < 0 || index >= (log?.Count ?? 0)) return new VisualElement();
-            var e = log[index];
-
             var row = new VisualElement();
+            PopulateMessageCell(row, index);
+            return row;
+        }
+
+        /// <summary>
+        /// bindCell 用：就地填充**已创建**的消息 cell。
+        /// 与 <see cref="BuildMessageCell"/> 同源，差别只在复用既有元素——虚拟化下
+        /// cell 会被跨行复用，"新建元素再拷子元素"的做法会丢掉 wrapper 的 flex 样式。
+        /// </summary>
+        public void BindMessageCell(VisualElement element, int index)
+        {
+            PopulateMessageCell(element, index);
+        }
+
+        private void PopulateMessageCell(VisualElement row, int index)
+        {
+            // 复用先清：清掉上一行的 chip/label。清的是子元素，挂在 row 自身的
+            // 事件回调（点击/右键）不受影响——它们由 AttachMessageCellHooks 在
+            // makeCell 阶段一次性挂好（反复挂会叠加 manipulator）。
+            row.Clear();
             row.style.flexDirection = FlexDirection.Row;
             row.style.height = RowHeight;
             row.style.alignItems = Align.Center;
             ApplyRowBackground(row, index);
+            if (index < 0 || index >= (log?.Count ?? 0)) return;
+            var e = log[index];
 
             if (refsByCommit != null && refsByCommit.TryGetValue(e.CommitID, out var refs))
             {
@@ -404,19 +423,52 @@ namespace KF.GitUI
             label.tooltip = string.Format(I18n.L(I18n.Keys.GraphTooltipParents), string.Join(",", e.Parents))
                 + "\n" + string.Format(I18n.L(I18n.Keys.GraphTooltipFiles), e.Changes?.Count ?? 0);
             row.Add(label);
+        }
 
-            // 选中底色（S0-3 的"只改旧/新两行"能力在此复用：cell 级即天然只影响一行）
-            if (index == selectedRow)
-                row.style.backgroundColor = new Color(0.25f, 0.45f, 0.75f, 0.55f);
+        /// <summary>
+        /// makeCell 用：给图谱 cell 挂**一次性**绘制回调与点击，行号从 userData 读。
+        /// 绘制回调必须在 makeCell 挂且只挂一次——cell 会跨行复用，若在 bindCell 里
+        /// <c>+=</c> 会随滚动无限累积（既泄漏又每帧重复绘制）。
+        /// </summary>
+        public void AttachGraphCellHooks(VisualElement cell)
+        {
+            cell.generateVisualContent += mgc => PaintRow(mgc, CellRow(cell));
+            cell.RegisterCallback<ClickEvent>(ev => OnGraphCellClicked(ev, CellRow(cell)));
+        }
 
-            var rowNo = index;
-            row.RegisterCallback<ClickEvent>(_ => Select(rowNo));
-            GitContextMenu.Attach(row, () =>
+        /// <summary>
+        /// makeCell 用：给消息 cell 挂**一次性**事件（点击选中 + 右键菜单）。
+        /// 同理不可在 bindCell 反复挂——<c>GitContextMenu.Attach</c> 每次都
+        /// <c>AddManipulator</c>，重复调用会让一次右键弹出多套相同菜单项。
+        /// </summary>
+        public void AttachMessageCellHooks(VisualElement cell)
+        {
+            cell.RegisterCallback<ClickEvent>(_ => Select(CellRow(cell)));
+            GitContextMenu.Attach(cell, () =>
             {
-                Select(rowNo);
-                return ContextActionProvider?.Invoke(rowNo) ?? NoActions;
+                var row = CellRow(cell);
+                Select(row);   // JetBrains 语义：右键弹出前先选中该行
+                return ContextActionProvider?.Invoke(row) ?? NoActions;
             });
-            return row;
+        }
+
+        /// <summary>从 cell 的 userData 读行号（bindCell 每次更新它）。</summary>
+        private static int CellRow(VisualElement cell) => cell.userData is int r ? r : -1;
+
+        /// <summary>
+        /// bindCell 用：就地配置**已创建**的图谱 cell。
+        /// 之所以不能像初版那样"把 <see cref="BuildGraphCell"/> 的返回值拷子元素进来"：
+        /// 那个返回元素自身**没有任何子元素**——它靠自己的 generateVisualContent 自绘，
+        /// 拷子元素等于把绘制回调一并丢弃，结果是图谱列整列空白
+        /// （本次视觉验收发现的根因）。
+        /// </summary>
+        public void BindGraphCell(VisualElement element, int index)
+        {
+            element.userData = index;
+            element.style.width = graphWidthPx;
+            element.style.height = RowHeight;
+            ApplyRowBackground(element, index);
+            element.MarkDirtyRepaint();
         }
 
         private Dictionary<string, List<GitSession.GitRefInfo>> refsByCommit;

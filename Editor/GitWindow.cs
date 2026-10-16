@@ -1888,14 +1888,9 @@ namespace KF.GitUI
             branchFilterBtn.name = "btn-branches";
             branchFilterBtn.tooltip = I18n.L(I18n.Keys.BranchFilterAll);
             toolbar.Add(branchFilterBtn);
-            // M4 支柱四：一键 ignore 模板（与仓库状态无关，独立窗口）
-            var ignoreTemplatesBtn = new Button(IgnoreTemplateWindow.Open)
-            {
-                text = I18n.L(I18n.Keys.IgnoreTemplatesButton)
-            };
-            ignoreTemplatesBtn.name = "btn-ignore-templates";
-            ignoreTemplatesBtn.tooltip = I18n.L(I18n.Keys.IgnoreTemplatesTitle);
-            toolbar.Add(ignoreTemplatesBtn);
+            // M4 的「忽略模板」入口只在 Window → Git 子菜单（MenuItem），
+            // 不再占工具条——工具条只放与当前仓库状态相关的操作
+            // （模板管理与仓库状态无关，且菜单已有入口）。
             // S3-2：per-parent 变更开关（合并提交的详情面板）。工具条常驻，
             // 用户不用进设置就能切——JetBrains 亦在 Log 工具条直接给 BooleanPropertyToggleAction
             var changesParentsBtn = new Button(() => ShowChangesFromParents = !ShowChangesFromParents)
@@ -2086,26 +2081,24 @@ namespace KF.GitUI
             switch (def.Id)
             {
                 case GraphColumnId.Graph:
-                    col.makeCell = () => new VisualElement { name = "graph-cell" };
-                    col.bindCell = (element, row) =>
+                    // 绘制回调只在 makeCell 挂一次（cell 跨行复用，bindCell 里 += 会累积）；
+                    // bindCell 只改 userData 行号 + 宽度/底色 + 请求重绘。
+                    col.makeCell = () =>
                     {
-                        // 清掉上一行复用残留再填本行；列宽在 bind 时设（此时 SetData 必已完成）
-                        element.style.width = graphTable.GraphColumnWidthPx;
-                        element.style.height = GraphTable.RowHeight;
-                        element.Clear();
-                        var content = graphTable.BuildGraphCell(row);
-                        for (var i = 0; i < content.childCount; i++) element.Add(content[i]);
+                        var cell = new VisualElement { name = "graph-cell" };
+                        graphTable.AttachGraphCellHooks(cell);
+                        return cell;
                     };
+                    col.bindCell = (element, row) => graphTable.BindGraphCell(element, row);
                     break;
                 case GraphColumnId.Message:
-                    col.makeCell = () => new VisualElement { name = "message-cell" };
-                    col.bindCell = (element, row) =>
+                    col.makeCell = () =>
                     {
-                        element.style.height = GraphTable.RowHeight;
-                        element.Clear();
-                        var content = graphTable.BuildMessageCell(row);
-                        for (var i = 0; i < content.childCount; i++) element.Add(content[i]);
+                        var cell = new VisualElement { name = "message-cell" };
+                        graphTable.AttachMessageCellHooks(cell);
+                        return cell;
                     };
+                    col.bindCell = (element, row) => graphTable.BindMessageCell(element, row);
                     break;
                 default:
                     // Author / Date：纯文本 cell（转义后单 Label）
@@ -2190,6 +2183,10 @@ namespace KF.GitUI
             if (parent != null && index >= 0) parent.Insert(index, fresh);
             graphList.RemoveFromHierarchy();
             graphList = fresh;
+            // 数据源必须重接：新建的列表不带 itemsSource，漏了会整列空白
+            // （视觉验收实测：勾 Author/Date 后列表全空就是这个原因）
+            fresh.itemsSource = logEntries;
+            fresh.Rebuild();
             WireGraphList();
         }
 

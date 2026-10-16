@@ -513,6 +513,19 @@ namespace KF.GitUI
         /// <summary>取键值；缺失键返回键名（+一次性告警），冒烟可断言 All 覆盖全部使用键。</summary>
         public static string L(string key)
         {
+            // null 键单独处理：Dictionary.TryGetValue(null) 抛 ArgumentNullException，
+            // 而本方法契约是"缺失返回键名 + 告警、不抛"——一个坏键不该炸掉整个菜单
+            // （实测：Graph 列 I18nKey 为 null 时点 Columns 按钮整个菜单弹不出来）。
+            // WarnedMissingKeys 也不接受 null 元素，故必须在此分支拦掉。
+            if (key == null)
+            {
+                lock (WarnedMissingKeys)
+                {
+                    if (WarnedMissingKeys.Add("<null>"))
+                        Debug.LogWarning("[i18n] L(null): key is null");
+                }
+                return string.Empty;
+            }
             if (Table.TryGetValue(key, out var text)) return text;
             lock (WarnedMissingKeys)
             {

@@ -21,7 +21,7 @@ namespace KF.GitUI
     {
         public GraphColumnId Id;
         public string PrefKey;      // EditorPrefs 后缀（空 = 该列不可隐藏）
-        public string I18nKey;      // 标题（空 = 无标题列，如 graph）
+        public string I18nKey;      // 标题（每列都要有；null 会让列菜单崩，见 BuildDefaults 注释）
         public bool DefaultVisible = true;
         public bool Stretchable;    // true = 弹性吃剩余宽度（只应有一列）
         public int DefaultWidth;    // 非弹性列默认宽（px）
@@ -48,7 +48,10 @@ namespace KF.GitUI
             {
                 new GraphColumnDef
                 {
-                    Id = GraphColumnId.Graph, PrefKey = null, I18nKey = null,
+                    // I18nKey 必须给值：ShowColumnsMenu 要对每列出菜单标签，而 I18n.L(null)
+                    // 会抛 ArgumentNullException（本次视觉验收：点 Columns 直接崩）。
+                    // GraphColumnTitle 这个键本就存在且此前无人使用——属漏接，不是新增。
+                    Id = GraphColumnId.Graph, PrefKey = null, I18nKey = I18n.Keys.GraphColumnTitle,
                     DefaultVisible = true, Stretchable = false, DefaultWidth = 96, MinWidth = 48,
                 },
                 new GraphColumnDef
@@ -83,7 +86,9 @@ namespace KF.GitUI
                 d.Visible = d.PrefKey == null
                     ? d.DefaultVisible
                     : EditorPrefs.GetBool(PrefPrefix + d.PrefKey, d.DefaultVisible);
-                d.Width = EditorPrefs.GetInt(PrefPrefix + d.Id + ".width", d.DefaultWidth);
+                d.Width = d.PrefKey == null
+                    ? d.DefaultWidth
+                    : EditorPrefs.GetInt(PrefPrefix + d.PrefKey + ".width", d.DefaultWidth);
                 if (d.Width < d.MinWidth) d.Width = d.MinWidth;
             }
         }
@@ -91,14 +96,21 @@ namespace KF.GitUI
         /// <summary>写回一列的可见性（列菜单调用）。</summary>
         public static void SaveVisible(GraphColumnDef def)
         {
-            if (def.PrefKey == null) return; // graph/message 不可隐藏
+            if (def?.PrefKey == null) return; // graph/message 不可隐藏
             EditorPrefs.SetBool(PrefPrefix + def.PrefKey, def.Visible);
         }
 
-        /// <summary>写回一列宽度。</summary>
+        /// <summary>
+        /// 写回一列宽度。键名与 <see cref="LoadState"/>/<see cref="SaveVisible"/> 同源
+        /// （都用 <c>PrefKey</c>）——早先版本此处误用 <c>def.Id</c>（枚举名，首字母大写），
+        /// 于是同列存出两套键：<c>col.author</c> 与 <c>col.Author.width</c>。
+        /// 宽度写不回去（读的是小写键），用户拖宽的列重开就丢。
+        /// PrefKey 为 null 的列（graph/message）宽度由布局决定，不持久化。
+        /// </summary>
         public static void SaveWidth(GraphColumnDef def)
         {
-            EditorPrefs.SetInt(PrefPrefix + def.Id + ".width", def.Width);
+            if (def?.PrefKey == null) return;
+            EditorPrefs.SetInt(PrefPrefix + def.PrefKey + ".width", def.Width);
         }
 
         /// <summary>只保留可见列（UI 构建用）。</summary>

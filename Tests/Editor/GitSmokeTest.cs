@@ -696,6 +696,52 @@ namespace KF.GitUI.Tests
                             throw new System.Exception("SMOKE FAIL: message cell height");
                         if (mCell.Q<Label>() == null)
                             throw new System.Exception("SMOKE FAIL: message cell must contain the summary label");
+
+                        // 40z) S0-1 验收补测：**bind-into 管线**（上面测的是"新建元素"，
+                        //      而真实渲染走的是 makeCell/bindCell 就地配置——初版 bug 正是
+                        //      只在临时元素上建了绘制回调、拷子元素时全丢，导致图谱列整列空白，
+                        //      而上面的断言全绿。故此处按真实管线重放一遍）。
+                        {
+                            // makeCell 阶段：建 cell + 挂一次性回调（模拟 GitWindow.BindColumn）
+                            var realCell = new UnityEngine.UIElements.VisualElement();
+                            gc.AttachGraphCellHooks(realCell);
+                            // bindCell 阶段：行号走 userData，就地配置
+                            gc.BindGraphCell(realCell, 1);
+                            if (!(realCell.userData is int ur) || ur != 1)
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: BindGraphCell must set userData row, got {realCell.userData}");
+                            if (realCell.style.width.value.value <= 0f)
+                                throw new System.Exception("SMOKE FAIL: BindGraphCell width must be positive");
+                            if (realCell.style.height.value.value != GraphTable.RowHeight)
+                                throw new System.Exception("SMOKE FAIL: BindGraphCell height");
+
+                            // 关键回归：bindCell 复用时 userData 必须跟着变（闭包读它绘图），
+                            // 且不得因此多挂绘制回调（反复 += 会累积）
+                            gc.BindGraphCell(realCell, 3);
+                            if (!(realCell.userData is int ur2) || ur2 != 3)
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: BindGraphCell rebind must update row, got {realCell.userData}");
+
+                            // 消息列同样按真实管线走：就地填充 + 复用后不残留上一行内容
+                            var realMsg = new UnityEngine.UIElements.VisualElement();
+                            gc.AttachMessageCellHooks(realMsg);
+                            gc.BindMessageCell(realMsg, 0);
+                            if (realMsg.Q<Label>() == null)
+                                throw new System.Exception("SMOKE FAIL: BindMessageCell(0) must add summary label");
+                            gc.BindMessageCell(realMsg, 0);
+                            // 复用（同 grid，重新 bind 同/邻行）后仍恰好一个 label：
+                            // 若未 Clear 上一行子元素会累积成两个
+                            var labelCount = 0;
+                            for (var ci = 0; ci < realMsg.childCount; ci++)
+                                if (realMsg[ci] is UnityEngine.UIElements.Label) labelCount++;
+                            if (labelCount != 1)
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: BindMessageCell rebind must not duplicate labels, got {labelCount}");
+                            // 越界行就地填充 → 空（ListView 快速滚动会碰到）
+                            gc.BindMessageCell(realMsg, 9999);
+                            if (realMsg.childCount != 0)
+                                throw new System.Exception("SMOKE FAIL: BindMessageCell out-of-range must clear");
+                        }
                     }
                 }
 
@@ -2893,6 +2939,18 @@ namespace KF.GitUI.Tests
 
                     // 50) S4-4 / L5 列模型：默认值 / 持久化往返 / 可见集
                     {
+                        // 50x) 列偏好隔离：EditorPrefs 在 Windows 上是注册表全局存储（跨工程共享），
+                        //      开发者/用户在 GUI 里勾过列就会污染本用例。故先删掉列偏好再验默认值，
+                        //      用例尾部再原样恢复（包括宽度与旧的大小写键）。
+                        //      视觉验收实测踩过：GUI 勾了 Author/Date → 本用例 VisibleOnly 断言失败。
+                        foreach (var pk in new[] { "author", "date" })
+                        {
+                            UnityEditor.EditorPrefs.DeleteKey("kf.gitui.graph.col." + pk);
+                            UnityEditor.EditorPrefs.DeleteKey("kf.gitui.graph.col." + pk + ".width");
+                        }
+                        UnityEditor.EditorPrefs.DeleteKey("kf.gitui.graph.col.Author.width");
+                        UnityEditor.EditorPrefs.DeleteKey("kf.gitui.graph.col.Date.width");
+
                         var defs = GraphColumnsModel.BuildDefaults();
                         if (defs.Count != 4)
                             throw new System.Exception($"SMOKE FAIL: columns default count={defs.Count} expect 4");
@@ -2929,14 +2987,50 @@ namespace KF.GitUI.Tests
                         GraphColumnsModel.LoadState(defs4);
                         if (defs4[2].Width != 200)
                             throw new System.Exception($"SMOKE FAIL: column width did not persist, got {defs4[2].Width}");
+                        // 宽度键必须与可见性同源（都用 PrefKey）。早先 SaveWidth 误用 def.Id
+                        // （枚举名首字母大写），同列存出 col.author / col.Author.width 两套键，
+                        // 宽度读不回去——拖宽的列重开就丢（本轮视觉验收实测）。
+                        UnityEditor.EditorPrefs.DeleteKey("kf.gitui.graph.col.author.width");
+                        GraphColumnsModel.SaveWidth(defs4[2]);
+                        var defsW = GraphColumnsModel.BuildDefaults();
+                        GraphColumnsModel.LoadState(defsW);
+                        if (defsW[2].Width != 200)
+                            throw new System.Exception(
+                                $"SMOKE FAIL: column width key must match visibility key (PrefKey), got {defsW[2].Width}");
                         // 可见集过滤
                         var vis = GraphColumnsModel.VisibleOnly(defs4);
                         if (vis.Count != 3 || vis.Any(d => d.Id == GraphColumnId.Date))
                             throw new System.Exception("SMOKE FAIL: VisibleOnly should be graph/message/author");
-                        // 恢复默认（不污染后续用例）
+                        // 恢复默认（不污染后续用例）。注意：这会改掉用户在 GUI 里的列选择，
+                        // 但 EditorPrefs 全局共享下测试无法"无副作用"，两害相权取其轻——
+                        // 至少让状态回到代码默认，而不是测试中途的任意值。
                         defs4[2].Visible = false;
                         GraphColumnsModel.SaveVisible(defs4[2]);
-                        GraphColumnsModel.SaveWidth(defs4[2]);
+                        defs4[3].Visible = false;
+                        GraphColumnsModel.SaveVisible(defs4[3]);
+                        UnityEditor.EditorPrefs.DeleteKey("kf.gitui.graph.col.Author.width");
+                        UnityEditor.EditorPrefs.DeleteKey("kf.gitui.graph.col.Date.width");
+
+                        // 50y) 验收补测：每列都必须有可解析的 i18n 标题。
+                        //      视觉验收实测：Graph 列 I18nKey 原为 null，点 Columns 按钮时
+                        //      I18n.L(null) → Dictionary.TryGetValue(null) 抛
+                        //      ArgumentNullException，整个菜单弹不出来。此处锁住"无 null 键"。
+                        foreach (var d in defs4)
+                        {
+                            if (string.IsNullOrEmpty(d.I18nKey))
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: column {d.Id} has no i18n key (Columns menu would crash)");
+                            var txt = I18n.L(d.I18nKey);
+                            if (string.IsNullOrEmpty(txt) || txt == d.I18nKey)
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: column {d.Id} i18n key '{d.I18nKey}' has no value");
+                        }
+                        // I18n.L 的 null 契约：不抛、返回空串（缺失键才返回键名）
+                        if (I18n.L(null) != string.Empty)
+                            throw new System.Exception("SMOKE FAIL: I18n.L(null) must return empty, not throw");
+                        // 缺失键仍按原契约返回键名（便于冒烟抓漏）
+                        if (I18n.L("definitely.missing.key") != "definitely.missing.key")
+                            throw new System.Exception("SMOKE FAIL: I18n.L(missing) must return the key name");
                     }
 
                     // 51) S4-1 / D13 行级 patch：ParseHunkLines + BuildLinePatch + 真 git apply
