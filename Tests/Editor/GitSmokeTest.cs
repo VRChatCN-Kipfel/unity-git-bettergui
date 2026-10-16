@@ -686,6 +686,20 @@ namespace KF.GitUI.Tests
                                 $"SMOKE FAIL: graph cell height {gCell?.style.height.value.value} expect {GraphTable.RowHeight}");
                         if (gCell.style.width.value.value <= 0f)
                             throw new System.Exception("SMOKE FAIL: graph cell width must be positive (fixed column)");
+                        // 40z2) 泳道宽度口径（作者 2026-10-16 GUI 验收定案：自适应加宽）。
+                        //      原 LaneWidth=16px / MaxGraphLanes=6 → 总宽仅 104px，
+                        //      节点与长边箭头全挤在一竖条（作者三次截图所指）。
+                        //      现每泳道 26px、上限 10 泳道 → 4 泳道 114px、8 泳道 218px。
+                        if (GraphTable.LaneWidth < 24f)
+                            throw new System.Exception(
+                                $"SMOKE FAIL: LaneWidth {GraphTable.LaneWidth} too narrow for nodes+arrows (expect >= 24)");
+                        if (GraphTable.MaxGraphLanes < 8)
+                            throw new System.Exception(
+                                $"SMOKE FAIL: MaxGraphLanes default {GraphTable.MaxGraphLanes} too small (expect >= 8)");
+                        // 单泳道仓也必须有基本宽度（节点不贴左边缘）
+                        if (gCell.style.width.value.value < GraphTable.LaneWidth)
+                            throw new System.Exception(
+                                $"SMOKE FAIL: single-lane graph width {gCell.style.width.value.value} < LaneWidth {GraphTable.LaneWidth}");
                         // 越界行必须给空 cell 而非抛（ListView 复用/快速滚动会碰到）
                         var oob = gc.BuildMessageCell(9999);
                         if (oob == null || oob.childCount != 0)

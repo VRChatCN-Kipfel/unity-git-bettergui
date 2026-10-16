@@ -16,14 +16,18 @@ namespace KF.GitUI
     public sealed class GraphTable : VisualElement
     {
         public const float RowHeight = 22f;
-        public const float LaneWidth = 16f;
+        /// <summary>每泳道水平像素。16px 时节点（直径 8px）虽不重叠，但长边箭头
+        /// 几乎无水平空间可画——作者 GUI 验收定案加到 26px（自适应加宽）。</summary>
+        public const float LaneWidth = 26f;
         public const float NodeRadius = 4f;
+        /// <summary>图谱列右侧留白（给最右泳道的箭头/节点边缘）。</summary>
+        public const int GraphColumnPaddingPx = 10;
 
         /// <summary>图谱列泳道数上限（L4 / S3-7；JetBrains MAX_GRAPH_WIDTH=6）。
         /// 无上限时一条超宽行会把所有行的消息列推右；超限行长边交给 printer 的
         /// VeryLongEdgeSize/DecideLongEdge 处理，不靠无限撑列。
         /// 每次读 EditorPrefs（改动即时生效，与其它 kf.gitui.* 开关同形状）。</summary>
-        public static int MaxGraphLanes => EditorPrefs.GetInt(PrefMaxGraphLanes, 6);
+        public static int MaxGraphLanes => EditorPrefs.GetInt(PrefMaxGraphLanes, 10);
 
         /// <summary>EditorPrefs 开关键（列宽泳道上限；默认 6）。</summary>
         public const string PrefMaxGraphLanes = "kf.gitui.graph.maxLanes";
@@ -182,8 +186,13 @@ namespace KF.GitUI
             // min(MAX_GRAPH_WIDTH, recommendedWidth)）。没有上限时，一条有 14 个并行分支的
             // 宽行会把「所有行」的消息列推得极右——而绝大多数行只占 1-2 个泳道。
             // 超限的行靠 printer 的 VeryLongEdgeSize / DecideLongEdge 处理长边，不靠撑列。
+            //
+            // 作者 2026-10-16 GUI 验收定案：**按泳道数自适应加宽**（原 16px/泳道 +
+            // MaxGraphLanes=6 → 总宽仅 104px，节点与长边箭头全挤在一竖条内）。
+            // 现每泳道 26px、上限 10 泳道（260px）——4 泳道时 112px、8 泳道时 216px，
+            // 节点（直径 8px）与箭头都有足够水平空间；超 10 泳道仍靠长边折叠而非撑列。
             if (maxWidth > MaxGraphLanes) maxWidth = MaxGraphLanes;
-            graphWidthPx = (int)(LaneWidth * maxWidth) + 8;
+            graphWidthPx = (int)(LaneWidth * maxWidth) + GraphColumnPaddingPx;
 
             var rowOffsets = new float[log.Count];
             for (var r = 0; r < printer.Rows; r++)
