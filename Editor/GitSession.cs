@@ -1130,6 +1130,30 @@ namespace KF.GitUI
         }
 
         /// <summary>
+        /// 列某个子目录（子仓）内的改动（S4-5 批6：树中展开的懒加载数据源）。
+        /// 目录不是仓时 git 报错 → 抛 InvalidOperationException（调用方显示"不可展开"）。
+        /// </summary>
+        public List<KF.GitUI.GitExt.DirStatusEntry> StatusInDir(string directory)
+        {
+            var task = new KF.GitUI.GitExt.GitStatusInDirTask(platform, directory)
+                .Configure(platform.ProcessManager);
+            Prepare(task);
+            List<KF.GitUI.GitExt.DirStatusEntry> list;
+            try
+            {
+                list = task.RunSynchronously();
+            }
+            catch (ProcessException ex)
+            {
+                // 目录不是仓 / 不存在时 git 非零退出 → 按 RunOp 约定转译
+                throw new InvalidOperationException("git status in dir failed: " + ex.Message, ex);
+            }
+            if (!task.Successful || list == null)
+                throw new InvalidOperationException("git status in dir failed: " + task.Errors);
+            return list;
+        }
+
+        /// <summary>
         /// unstash 失败归因（上游 <c>unstash</c> 的四个 detector 移植：判定顺序即上游顺序）。
         /// </summary>
         public enum StashApplyFailure

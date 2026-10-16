@@ -2464,6 +2464,80 @@ namespace KF.GitUI.Tests
                     }
                     }
 
+
+                    // 59) S4-5 批6 子目录 status：StatusInDir 端到端（子仓内改动）
+                    {
+                        var n6Child = System.IO.Path.Combine(
+                            System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-n6-child");
+                        var n6Parent = System.IO.Path.Combine(
+                            System.IO.Path.GetDirectoryName(s.ProjectPath), "e2e-n6-parent");
+                        try
+                        {
+                            var cf = RepoFixture.Create(n6Child, s.Platform.Environment.GitExecutablePath);
+                                cf.Require("config core.autocrlf false");
+                                cf.WriteAndCommit("a.txt", "v1\n", "child base");
+                            using (var pf6 = RepoFixture.Create(n6Parent, s.Platform.Environment.GitExecutablePath))
+                            {
+                                pf6.Require("config core.autocrlf false");
+                                pf6.WriteAndCommit("root.txt", "root\n", "root base");
+                                var n6ChildUrl = n6Child.Replace("\\", "/");
+                                FixtureUtil.RunCli(
+                                    s.Platform.Environment.GitExecutablePath,
+                                    "-c protocol.file.allow=always submodule add -q \"" + n6ChildUrl + "\" libs/child",
+                                    n6Parent, out var n6AddErr, out var _);
+                                if (!string.IsNullOrEmpty(n6AddErr))
+                                    throw new System.Exception("SMOKE FAIL: n6 submodule add: " + n6AddErr);
+                                pf6.Require("add -A");
+                                pf6.Require("commit -q -m add-submodule");
+
+                                // 改子仓内容 → 子仓内应有 modified + untracked
+                                var subDir = System.IO.Path.Combine(n6Parent, "libs", "child");
+                                System.IO.File.WriteAllText(System.IO.Path.Combine(subDir, "a.txt"), "v2\n");
+                                System.IO.File.WriteAllText(System.IO.Path.Combine(subDir, "new.txt"), "n\n");
+
+                                using (var sp = GitSession.Open(n6Parent))
+                                {
+                                    var entries = sp.StatusInDir(subDir);
+                                    if (entries.Count != 2)
+                                        throw new System.Exception(
+                                            $"SMOKE FAIL: StatusInDir count={entries.Count} expect 2");
+                                    var modified = entries.Find(e => e.Path == "a.txt");
+                                    var untracked = entries.Find(e => e.Path == "new.txt");
+                                    if (modified == null || modified.Untracked || modified.Staged)
+                                        throw new System.Exception("SMOKE FAIL: StatusInDir a.txt should be modified only");
+                                    if (untracked == null || !untracked.Untracked)
+                                        throw new System.Exception("SMOKE FAIL: StatusInDir new.txt should be untracked");
+                                    if (untracked.Staged)
+                                        throw new System.Exception("SMOKE FAIL: StatusInDir untracked must not be Staged");
+
+                                    // 非仓目录 → 抛 InvalidOperationException（RunOp 约定）。
+                                    // 注意：git -C 会沿目录层级向上找仓，故普通子目录（libs/）
+                                    // 会落到父仓而不报错。要触发真失败得用坏 .git 文件的目录。
+                                    var badGitDir = System.IO.Path.Combine(n6Parent, "libs", "notagit");
+                                    System.IO.Directory.CreateDirectory(badGitDir);
+                                    System.IO.File.WriteAllText(
+                                        System.IO.Path.Combine(badGitDir, ".git"), "not a repo");
+                                    var threw = false;
+                                    try { sp.StatusInDir(badGitDir); }
+                                    catch (InvalidOperationException) { threw = true; }
+                                    if (!threw)
+                                        throw new System.Exception("SMOKE FAIL: StatusInDir on non-repo must throw");
+
+                                    // 父仓自身的 status 不应被子仓改动污染（-C 隔离验证）
+                                    var parentStatus = sp.LoadStatus();
+                                    if (parentStatus.Entries.Any(e => e.path == "a.txt"))
+                                        throw new System.Exception(
+                                            "SMOKE FAIL: parent status leaked submodule inner file");
+                                }
+                            }
+                        }
+                        finally
+                        {
+                            FixtureUtil.DeleteDir(n6Child);
+                            FixtureUtil.DeleteDir(n6Parent);
+                        }
+                    }
+
                     // 46) S2-11 Ignored 分区：.gitignore 命中的文件必须进 ignored 而非 untracked
                     {
                         var igDir = System.IO.Path.Combine(
