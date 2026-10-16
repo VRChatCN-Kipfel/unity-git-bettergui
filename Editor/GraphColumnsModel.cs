@@ -61,13 +61,16 @@ namespace KF.GitUI
                 },
                 new GraphColumnDef
                 {
-                    Id = GraphColumnId.Author, PrefKey = "author", I18nKey = "graph.authorColumnTitle",
-                    DefaultVisible = false, Stretchable = false, DefaultWidth = 120, MinWidth = 60,
+                    Id = GraphColumnId.Author, PrefKey = "author", I18nKey = I18n.Keys.AuthorColumnTitle,
+                    DefaultVisible = false, Stretchable = false, DefaultWidth = 130, MinWidth = 60,
                 },
                 new GraphColumnDef
                 {
-                    Id = GraphColumnId.Date, PrefKey = "date", I18nKey = "graph.dateColumnTitle",
-                    DefaultVisible = false, Stretchable = false, DefaultWidth = 96, MinWidth = 60,
+                    // 150px：FormatGraphDate 出 "yyyy-MM-dd HH:mm"（16 字符），
+                    // Unity 默认字体约 7px/字符 ≈ 112px，加表头排序箭头余量。
+                    // 早先 96px 放不下，作者 GUI 验收见文本被裁成 "2026-"。
+                    Id = GraphColumnId.Date, PrefKey = "date", I18nKey = I18n.Keys.DateColumnTitle,
+                    DefaultVisible = false, Stretchable = false, DefaultWidth = 150, MinWidth = 90,
                 },
             };
             foreach (var d in defs)

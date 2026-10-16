@@ -178,6 +178,7 @@ namespace KF.GitUI
                 [Keys.AuthorColumnTitle] = "Author",
                 [Keys.DateColumnTitle] = "Date",
                 [Keys.GraphColumnsMenu] = "Columns",
+                [Keys.GraphColumnWidthItem] = "Set width: {0}",
                 [Keys.TabNested] = "Nested",
                 [Keys.NestedStashGroup] = "Stashes",
                 [Keys.NestedStashEmpty] = "No stashes yet. Use \"Save Stash…\" to shelve current changes.",

@@ -3001,6 +3001,39 @@ namespace KF.GitUI.Tests
                         var vis = GraphColumnsModel.VisibleOnly(defs4);
                         if (vis.Count != 3 || vis.Any(d => d.Id == GraphColumnId.Date))
                             throw new System.Exception("SMOKE FAIL: VisibleOnly should be graph/message/author");
+                        // 50w) 宽度必须够放内容（作者 GUI 验收实测：Author/Date 各只分到
+                        //      约 40px，文本被裁成 "smok"/"2026-"——根因是 Column.width
+                        //      没设，Length.Auto 下 UITK 按剩余空间分）。
+                        //      Date 出 "yyyy-MM-dd HH:mm"（16 字符，约 7px/字符 ≈ 112px），
+                        //      故默认宽须 >= 140 留余量。
+                        var dateDef = defs4.First(d => d.Id == GraphColumnId.Date);
+                        if (dateDef.DefaultWidth < 140)
+                            throw new System.Exception(
+                                $"SMOKE FAIL: Date default width {dateDef.DefaultWidth} too narrow for yyyy-MM-dd HH:mm");
+                        if (dateDef.MinWidth > dateDef.DefaultWidth)
+                            throw new System.Exception("SMOKE FAIL: Date MinWidth must not exceed DefaultWidth");
+                        var authorDef = defs4.First(d => d.Id == GraphColumnId.Author);
+                        if (authorDef.DefaultWidth < 100)
+                            throw new System.Exception(
+                                $"SMOKE FAIL: Author default width {authorDef.DefaultWidth} too narrow");
+
+                        // 50x2) Date 格式化：本地时区 + MinValue + 跨时区换算
+                        if (GitWindow.FormatGraphDate(DateTimeOffset.MinValue) != string.Empty)
+                            throw new System.Exception("SMOKE FAIL: FormatGraphDate(MinValue) must be empty");
+                        // 同一时刻用 UTC 表示 → 结果应与本机时区表示一致（本地时区转换正确）
+                        var utc = new DateTimeOffset(2026, 10, 12, 7, 18, 16, TimeSpan.Zero);
+                        var asUtc = GitWindow.FormatGraphDate(utc);
+                        var asLocal = GitWindow.FormatGraphDate(utc.ToLocalTime());
+                        if (asUtc != asLocal)
+                            throw new System.Exception(
+                                $"SMOKE FAIL: FormatGraphDate must normalize to local time: [{asUtc}] vs [{asLocal}]");
+                        // 不带时区后缀与秒（人扫的列，别把 "+08:00" 和 ".000" 塞进来）
+                        if (asLocal.Contains('+') || asLocal.Contains('Z') || asLocal.Contains('.'))
+                            throw new System.Exception(
+                                $"SMOKE FAIL: FormatGraphDate must drop tz/second suffix: [{asLocal}]");
+                        if (asLocal.Length != 16)
+                            throw new System.Exception(
+                                $"SMOKE FAIL: FormatGraphDate expect yyyy-MM-dd HH:mm (16 chars), got [{asLocal}]");
                         // 恢复默认（不污染后续用例）。注意：这会改掉用户在 GUI 里的列选择，
                         // 但 EditorPrefs 全局共享下测试无法"无副作用"，两害相权取其轻——
                         // 至少让状态回到代码默认，而不是测试中途的任意值。

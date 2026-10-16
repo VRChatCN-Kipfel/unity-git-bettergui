@@ -2102,23 +2102,43 @@ namespace KF.GitUI
                     break;
                 default:
                     // Author / Date：纯文本 cell（转义后单 Label）
-                    col.makeCell = () => new Label { name = def.Id + "-cell" };
+                    col.makeCell = () =>
+                    {
+                        var l = new Label { name = def.Id + "-cell" };
+                        // 单行省略 + tooltip：万一列宽仍不够（窄屏/长作者名），
+                        // 用户至少能 hover 看全，而不是文本被无声裁掉
+                        l.style.textOverflow = TextOverflow.Ellipsis;
+                        l.style.unityTextAlign = TextAnchor.MiddleLeft;
+                        l.style.paddingLeft = 4;
+                        return l;
+                    };
                     col.bindCell = (element, row) =>
                     {
                         var lbl = (Label)element;
                         lbl.style.height = GraphTable.RowHeight;
-                        if (row < 0 || row >= logEntries.Count) { lbl.text = string.Empty; return; }
+                        if (row < 0 || row >= logEntries.Count)
+                        {
+                            lbl.text = string.Empty;
+                            lbl.tooltip = string.Empty;
+                            return;
+                        }
                         var e = logEntries[row];
                         lbl.text = def.Id == GraphColumnId.Author
                             ? (e.AuthorName ?? string.Empty)
                             : FormatGraphDate(e.Time);
+                        lbl.tooltip = lbl.text;
                     };
                     break;
             }
         }
 
         /// <summary>图谱 Date 列格式（S4-4 / L5；本地时区，与详情面板一致）。</summary>
-        private static string FormatGraphDate(DateTimeOffset time)
+        /// <summary>
+        /// 图谱 Date 列格式（S4-4 / L5）。本地时区——详情面板的 TimeString 是原始
+        /// ISO 串（含时区后缀），而这一列是给人扫的，故转本地时间并去掉后缀。
+        /// public + static 供冒烟跨 asmdef 直接断言（纯函数，无 UI 依赖）。
+        /// </summary>
+        public static string FormatGraphDate(DateTimeOffset time)
         {
             if (time == DateTimeOffset.MinValue) return string.Empty;
             return time.LocalDateTime.ToString("yyyy-MM-dd HH:mm");
@@ -2140,14 +2160,43 @@ namespace KF.GitUI
                     continue;
                 }
                 var capture = def;
-                menu.AddItem(new GUIContent(I18n.L(capture.I18nKey)), capture.Visible, () =>
+                // 菜单文本带当前宽度：MultiColumnListView 没有列边界拖拽
+                // （实测 Column.resizable 存在但被忽略，MultiColumnListView 无
+                // width-changed 事件），故宽度只能在此显式设置——拖拽是做不到的。
+                menu.AddItem(new GUIContent(
+                        I18n.L(capture.I18nKey) + "  (" + capture.Width + "px)"),
+                    capture.Visible, () =>
                 {
                     capture.Visible = !capture.Visible;
                     GraphColumnsModel.SaveVisible(capture);
                     RebuildGraphColumns();
                 });
+                // 第二项：改宽度（有 PrefKey 才可持久化）
+                if (capture.PrefKey != null)
+                {
+                    var w = capture;
+                    menu.AddItem(new GUIContent(
+                            I18n.L(I18n.Keys.GraphColumnWidthItem, I18n.L(capture.I18nKey))),
+                        false, () => ShowColumnWidthDialog(w));
+                }
             }
             menu.ShowAsContext();
+        }
+
+        /// <summary>列宽输入框（拖拽不可用时的替代入口）。</summary>
+        private void ShowColumnWidthDialog(GraphColumnDef def)
+        {
+            var text = PromptDialog.Show(I18n.L(I18n.Keys.GraphColumnWidthItem, I18n.L(def.I18nKey)),
+                I18n.L(I18n.Keys.GraphColumnWidthItem, I18n.L(def.I18nKey)),
+                def.Width.ToString());
+            if (string.IsNullOrEmpty(text)) return;
+            int px;
+            if (!int.TryParse(text.Trim(), out px)) return;
+            if (px < def.MinWidth) px = def.MinWidth;
+            if (px > 600) px = 600;
+            def.Width = px;
+            GraphColumnsModel.SaveWidth(def);
+            RebuildGraphColumns();
         }
 
         /// <summary>列显隐变化后重建列表列（数据源不变，只换 Columns）。</summary>
@@ -2164,7 +2213,12 @@ namespace KF.GitUI
                     name = def.Id + "-col",
                     title = def.I18nKey == null ? string.Empty : I18n.L(def.I18nKey),
                     stretchable = def.Stretchable,
-                    resizable = !def.Stretchable,
+                    // 显式宽度：不设则 Column.width 为 Length.Auto，UITK 按内容/剩余空间分，
+                    // 实测 Author/Date 各只分到约 40px，文本被裁成 "smok"/"2026-"
+                    // （作者 GUI 验收所见）。故每列给死宽度；弹性列吃剩余空间除外。
+                    width = def.Stretchable ? new Length(0) : def.Width,
+                    minWidth = def.MinWidth,
+                    maxWidth = def.Stretchable ? new Length(0) : 600,
                 };
                 BindColumn(col, def);
                 columns.Add(col);
@@ -2396,7 +2450,9 @@ namespace KF.GitUI
                     name = def.Id + "-col",
                     title = def.I18nKey == null ? string.Empty : I18n.L(def.I18nKey),
                     stretchable = def.Stretchable,
-                    resizable = !def.Stretchable,
+                    width = def.Stretchable ? new Length(0) : def.Width,
+                    minWidth = def.MinWidth,
+                    maxWidth = def.Stretchable ? new Length(0) : 600,
                 };
                 BindColumn(col, def);
                 graphColumns.Add(col);
