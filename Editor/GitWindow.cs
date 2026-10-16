@@ -2213,17 +2213,19 @@ namespace KF.GitUI
                     name = def.Id + "-col",
                     title = def.I18nKey == null ? string.Empty : I18n.L(def.I18nKey),
                     stretchable = def.Stretchable,
-                    // 宽度分配实测（作者 GUI 验收两轮）：
-                    //   · 完全不设 width → UITK 按内容/剩余分，Author/Date 各只分到
-                    //     约 40px，文本被裁成 "smok"/"2026-"
-                    //   · 给 stretchable 列设 Length(0) → 更糟：图谱列被拉到超宽，
-                    //     Message 被挤成一条缝（stretchable 列的宽度实际由 width 决定）
-                    // 结论：只给**非弹性**列设死宽度，弹性列不设（让 UITK 吃剩余）。
-                    // minWidth/maxWidth 同理只对非弹性列有意义。
-                    width = def.Stretchable ? Length.Auto() : def.Width,
-                    minWidth = def.Stretchable ? 0 : def.MinWidth,
-                    maxWidth = def.Stretchable ? Length.Auto() : 600,
                 };
+                // 宽度分配（作者 GUI 验收三轮实测，非猜测）：
+                //   不设 width              → Author/Date 各只分到约 40px，文本被裁
+                //   stretchable 列 Length(0) → 图谱列超宽、Message 被挤成缝
+                //   stretchable 列 Length.Auto() → **Message 整列消失**
+                // 结论：width 只给**非弹性**列；弹性列（message）碰都不碰它的 width，
+                // 让 UITK 自己按 stretchable 吃剩余。minWidth/maxWidth 同理。
+                if (!def.Stretchable)
+                {
+                    col.width = def.Width;
+                    col.minWidth = def.MinWidth;
+                    col.maxWidth = 600;
+                }
                 BindColumn(col, def);
                 columns.Add(col);
             }
@@ -2454,11 +2456,15 @@ namespace KF.GitUI
                     name = def.Id + "-col",
                     title = def.I18nKey == null ? string.Empty : I18n.L(def.I18nKey),
                     stretchable = def.Stretchable,
-                    // 宽度分配见 RebuildGraphColumns 里的实测结论：只给非弹性列设死宽度。
-                    width = def.Stretchable ? Length.Auto() : def.Width,
-                    minWidth = def.Stretchable ? 0 : def.MinWidth,
-                    maxWidth = def.Stretchable ? Length.Auto() : 600,
                 };
+                // 宽度分配见 RebuildGraphColumns 里的三轮实测结论：
+                // width 只给非弹性列，弹性列不碰（否则 Message 列会消失）。
+                if (!def.Stretchable)
+                {
+                    col.width = def.Width;
+                    col.minWidth = def.MinWidth;
+                    col.maxWidth = 600;
+                }
                 BindColumn(col, def);
                 graphColumns.Add(col);
             }
