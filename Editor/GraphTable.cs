@@ -16,24 +16,27 @@ namespace KF.GitUI
     public sealed class GraphTable : VisualElement
     {
         public const float RowHeight = 22f;
-        /// <summary>每泳道水平像素。16px 时节点（直径 8px）虽不重叠，但长边箭头
-        /// 几乎无水平空间可画——作者 GUI 验收定案加到 26px（自适应加宽）。</summary>
-        public const float LaneWidth = 26f;
+        /// <summary>每泳道水平像素。**16 是 JetBrains 口径**（PaintParameters.WIDTH_NODE=16，
+        /// 半径 4、行高 22 同比例缩放）。曾因"列太窄"加到 26，但那是折线造成的错觉
+        /// （接缝处两行半格错位 1px）；折线修好后应回到 16，否则列过宽、
+        /// 与 Rebased 观感不一致（作者 2026-10-16 GUI 验收指出）。</summary>
+        public const float LaneWidth = 16f;
         public const float NodeRadius = 4f;
-        /// <summary>图谱列右侧留白（给最右泳道的箭头/节点边缘）。</summary>
-        public const int GraphColumnPaddingPx = 10;
+        /// <summary>图谱列右侧留白（JetBrains GRAPH_TEXT_GAP=2；含最右泳道箭头余量故略放）。</summary>
+        public const int GraphColumnPaddingPx = 4;
 
-        /// <summary>图谱列泳道数上限（L4 / S3-7；JetBrains MAX_GRAPH_WIDTH=6）。
+        /// <summary>图谱列泳道数上限（L4 / S3-7）。**6 = JetBrains MAX_GRAPH_WIDTH**。
         /// 无上限时一条超宽行会把所有行的消息列推右；超限行长边交给 printer 的
         /// VeryLongEdgeSize/DecideLongEdge 处理，不靠无限撑列。
         /// 每次读 EditorPrefs（改动即时生效，与其它 kf.gitui.* 开关同形状）。</summary>
-        public static int MaxGraphLanes => EditorPrefs.GetInt(PrefMaxGraphLanes, 10);
+        public static int MaxGraphLanes => EditorPrefs.GetInt(PrefMaxGraphLanes, 6);
 
         /// <summary>EditorPrefs 开关键（列宽泳道上限；默认 6）。</summary>
         public const string PrefMaxGraphLanes = "kf.gitui.graph.maxLanes";
 
         private RowPrinter printer;
         private List<GitLogEntry> log;
+        private float[] rowOffsets;   // 每行消息缩进（= 本行节点右缘），SetData 算、bindCell 读
         private int selectedRow = -1;
         private int graphWidthPx;
 
@@ -194,7 +197,9 @@ namespace KF.GitUI
             if (maxWidth > MaxGraphLanes) maxWidth = MaxGraphLanes;
             graphWidthPx = (int)(LaneWidth * maxWidth) + GraphColumnPaddingPx;
 
-            var rowOffsets = new float[log.Count];
+            // 每行的消息缩进（= 本行节点右缘）：文字贴合节点用。提成字段是因为
+            // PopulateMessageCell（bindCell 路径）要读它，而那是另一个方法。
+            rowOffsets = new float[log.Count];
             for (var r = 0; r < printer.Rows; r++)
             {
                 // 与列宽同一口径夹取：超上限的行其消息缩进也不得超过列宽
@@ -360,6 +365,12 @@ namespace KF.GitUI
             if (index < 0 || index >= (log?.Count ?? 0)) return;
             var e = log[index];
 
+            // 文字贴合节点（作者 2026-10-16 GUI 验收要求，JetBrains per-cell graphWidth
+            // 语义：cd4d494「图谱列紧凑化」的同格机制）。两列拆分后该机制一度失效
+            // （rowOffsets 算了没人用），此处接回：消息文字按**本行节点右缘**缩进，
+            // 于是文字紧贴各自节点，而非整列从图谱列右缘齐排。
+            row.style.paddingLeft = RowOffsetPx(index);
+
             if (refsByCommit != null && refsByCommit.TryGetValue(e.CommitID, out var refs))
             {
                 // S3-1 / L14：Head→Tracked→Local→Remote→Tag 分组顺序
@@ -407,6 +418,13 @@ namespace KF.GitUI
 
         /// <summary>从 cell 的 userData 读行号（bindCell 每次更新它）。</summary>
         private static int CellRow(VisualElement cell) => cell.userData is int r ? r : -1;
+
+        /// <summary>该行消息文字的缩进（px）= 本行节点右缘。越界/未 SetData 时 0。</summary>
+        private float RowOffsetPx(int row)
+        {
+            if (rowOffsets == null || row < 0 || row >= rowOffsets.Length) return 0f;
+            return rowOffsets[row];
+        }
 
         /// <summary>
         /// bindCell 用：就地配置**已创建**的图谱 cell。

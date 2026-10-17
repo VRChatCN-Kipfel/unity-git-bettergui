@@ -733,16 +733,18 @@ namespace KF.GitUI.Tests
                         if (rh <= 0f || (rh % 2f) != 0f)
                             throw new System.Exception(
                                 $"SMOKE FAIL: RowHeight {rh} must be positive and even for half-cell edges");
-                        // 40z2) 泳道宽度口径（作者 2026-10-16 GUI 验收定案：自适应加宽）。
-                        //      原 LaneWidth=16px / MaxGraphLanes=6 → 总宽仅 104px，
-                        //      节点与长边箭头全挤在一竖条（作者三次截图所指）。
-                        //      现每泳道 26px、上限 10 泳道 → 4 泳道 114px、8 泳道 218px。
-                        if (GraphTable.LaneWidth < 24f)
+                        // 40z2) 泳道宽度口径：**16px 是 JetBrains 口径**（PaintParameters.WIDTH_NODE=16，
+                        //      CIRCLE_RADIUS=4，ROW_HEIGHT=22 同比例）。曾据"列太窄"把它加到 26，
+                        //      但那是折线造成的错觉（接缝两行半格错位 1px）；折线修好后
+                        //      （31a2847 斜线过画半格）应回到 16，否则列过宽、与 Rebased 不一致。
+                        //      此处锁 14..20 区间：允许微调，但不许再凭"看起来窄"翻倍。
+                        if (GraphTable.LaneWidth < 14f || GraphTable.LaneWidth > 20f)
                             throw new System.Exception(
-                                $"SMOKE FAIL: LaneWidth {GraphTable.LaneWidth} too narrow for nodes+arrows (expect >= 24)");
-                        if (GraphTable.MaxGraphLanes < 8)
+                                $"SMOKE FAIL: LaneWidth {GraphTable.LaneWidth} out of JetBrains range 14..20");
+                        // 上限 6 即 JetBrains MAX_GRAPH_WIDTH；超限行长边折叠，不撑列
+                        if (GraphTable.MaxGraphLanes < 4)
                             throw new System.Exception(
-                                $"SMOKE FAIL: MaxGraphLanes default {GraphTable.MaxGraphLanes} too small (expect >= 8)");
+                                $"SMOKE FAIL: MaxGraphLanes default {GraphTable.MaxGraphLanes} too small (expect >= 4)");
                         // 单泳道仓也必须有基本宽度（节点不贴左边缘）
                         if (gCell.style.width.value.value < GraphTable.LaneWidth)
                             throw new System.Exception(
