@@ -3004,15 +3004,13 @@ namespace KF.GitUI.Tests
                     {
                         // 50x) 列偏好隔离：EditorPrefs 在 Windows 上是注册表全局存储（跨工程共享），
                         //      开发者/用户在 GUI 里勾过列就会污染本用例。故先删掉列偏好再验默认值，
-                        //      用例尾部再原样恢复（包括宽度与旧的大小写键）。
+                        //      用例尾部再恢复代码默认。
                         //      视觉验收实测踩过：GUI 勾了 Author/Date → 本用例 VisibleOnly 断言失败。
                         foreach (var pk in new[] { "author", "date" })
                         {
                             UnityEditor.EditorPrefs.DeleteKey("kf.gitui.graph.col." + pk);
                             UnityEditor.EditorPrefs.DeleteKey("kf.gitui.graph.col." + pk + ".width");
                         }
-                        UnityEditor.EditorPrefs.DeleteKey("kf.gitui.graph.col.Author.width");
-                        UnityEditor.EditorPrefs.DeleteKey("kf.gitui.graph.col.Date.width");
 
                         var defs = GraphColumnsModel.BuildDefaults();
                         if (defs.Count != 4)
@@ -3100,12 +3098,12 @@ namespace KF.GitUI.Tests
                         // 恢复默认（不污染后续用例）。注意：这会改掉用户在 GUI 里的列选择，
                         // 但 EditorPrefs 全局共享下测试无法"无副作用"，两害相权取其轻——
                         // 至少让状态回到代码默认，而不是测试中途的任意值。
+                        // （大写 Author.width/Date.width 的清理已移除：SaveWidth 早前误用
+                        //  def.Id 的 bug 已修、注册表脏键已清，留着是死代码。）
                         defs4[2].Visible = false;
                         GraphColumnsModel.SaveVisible(defs4[2]);
                         defs4[3].Visible = false;
                         GraphColumnsModel.SaveVisible(defs4[3]);
-                        UnityEditor.EditorPrefs.DeleteKey("kf.gitui.graph.col.Author.width");
-                        UnityEditor.EditorPrefs.DeleteKey("kf.gitui.graph.col.Date.width");
 
                         // 50y) 验收补测：每列都必须有可解析的 i18n 标题。
                         //      视觉验收实测：Graph 列 I18nKey 原为 null，点 Columns 按钮时
