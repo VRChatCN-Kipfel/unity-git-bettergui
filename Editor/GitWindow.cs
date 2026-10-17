@@ -2211,7 +2211,12 @@ namespace KF.GitUI
                 var col = new Column
                 {
                     name = def.Id + "-col",
-                    title = def.I18nKey == null ? string.Empty : I18n.L(def.I18nKey),
+                    // Graph 列不给列头：列宽固定、不可拖、无排序，一个被截断的
+                    // "Gr..." 纯属噪音（作者 GUI 验收指出可删）。Message/Author/Date
+                    // 仍保留列头（它们有实际宽度且可显隐）。
+                    title = def.Id == GraphColumnId.Graph
+                        ? string.Empty
+                        : (def.I18nKey == null ? string.Empty : I18n.L(def.I18nKey)),
                     stretchable = def.Stretchable,
                 };
                 // 宽度分配（作者 GUI 验收多轮实测，非猜测）：
@@ -2468,7 +2473,10 @@ namespace KF.GitUI
                 var col = new Column
                 {
                     name = def.Id + "-col",
-                    title = def.I18nKey == null ? string.Empty : I18n.L(def.I18nKey),
+                    // Graph 列不给列头（理由见 RebuildGraphColumns 内同处注释）
+                    title = def.Id == GraphColumnId.Graph
+                        ? string.Empty
+                        : (def.I18nKey == null ? string.Empty : I18n.L(def.I18nKey)),
                     stretchable = def.Stretchable,
                 };
                 // 宽度分配见 RebuildGraphColumns 里的实测结论：
