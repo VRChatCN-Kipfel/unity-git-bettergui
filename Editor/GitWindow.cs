@@ -89,18 +89,6 @@ namespace KF.GitUI
         }
 
         /// <summary>
-        /// S4-4 / L5：图谱列显隐与列宽（Window → Git → Columns…）。
-        /// 从工具条按钮改为菜单项（作者 GUI 验收：工具条只放仓库状态相关操作）。
-        /// 开关总则：可关的列在此能开回来，不得让用户只能手改 EditorPrefs。
-        /// </summary>
-        [MenuItem("Window/Git/Columns…")]
-        public static void OpenColumnsMenu()
-        {
-            var wnd = GetWindow<GitWindow>(false, "Git Better GUI", false);
-            wnd?.ShowColumnsMenu();
-        }
-
-        /// <summary>
         /// 界面语言（M4 多语言贡献框架）。同样不依赖 GitSession：语言包只影响界面文案。
         /// 菜单路径本身受 Unity 限制无法本地化，窗口内文案可以。
         /// </summary>
@@ -2154,48 +2142,62 @@ namespace KF.GitUI
         }
 
         /// <summary>
-        /// S4-4 / L5：列显隐菜单（Window → Git → Columns… 与列菜单共用）。
-        /// graph/message 两列不可关（图谱与消息是主体），Author/Date 可切；
-        /// 切换即写 EditorPrefs 并重建列表列。
+        /// S4-4 / L5：图谱列显隐与列宽，挂在 Window → Git → Columns 子树下
+        /// （作者 GUI 验收：要"可展开的项"，且菜单项里不能弹 GenericMenu）。
+        ///
+        /// 为何不用 GenericMenu.ShowAsContext()：它依赖右键菜单的事件上下文，
+        /// 从 MenuItem 点击进来时 Event.current 为空 → 静默无反应（实测）。
+        /// 故改用 Unity 原生 MenuItem + 校验方法打勾。
         /// </summary>
-        public void ShowColumnsMenu()
+        [MenuItem("Window/Git/Columns/Author", true)]
+        private static bool ColumnsAuthorValidate() => ColumnVisible(GraphColumnId.Author);
+
+        [MenuItem("Window/Git/Columns/Author")]
+        private static void ColumnsAuthor() => ToggleColumn(GraphColumnId.Author);
+
+        [MenuItem("Window/Git/Columns/Date", true)]
+        private static bool ColumnsDateValidate() => ColumnVisible(GraphColumnId.Date);
+
+        [MenuItem("Window/Git/Columns/Date")]
+        private static void ColumnsDate() => ToggleColumn(GraphColumnId.Date);
+
+        /// <summary>列宽输入（PromptDialog 在 MenuItem 上下文里可正常工作）。</summary>
+        [MenuItem("Window/Git/Columns/Set Width…")]
+        private static void ColumnsSetWidth() =>
+            GetWindow<GitWindow>(false, "Git Better GUI", false)?.ShowColumnWidthDialog(GraphColumnId.Author);
+
+        /// <summary>取某列的定义（反射私有字段；窗口未开时为 null）。</summary>
+        private static GraphColumnDef FindColumnDef(GraphColumnId id)
         {
-            if (graphColumnDefs == null) return;
-            var menu = new GenericMenu();
-            foreach (var def in graphColumnDefs)
-            {
-                if (def.PrefKey == null)
-                {
-                    menu.AddDisabledItem(new GUIContent(I18n.L(def.I18nKey)), true);
-                    continue;
-                }
-                var capture = def;
-                // 菜单文本带当前宽度：MultiColumnListView 没有列边界拖拽
-                // （实测 Column.resizable 存在但被忽略，MultiColumnListView 无
-                // width-changed 事件），故宽度只能在此显式设置——拖拽是做不到的。
-                menu.AddItem(new GUIContent(
-                        I18n.L(capture.I18nKey) + "  (" + capture.Width + "px)"),
-                    capture.Visible, () =>
-                {
-                    capture.Visible = !capture.Visible;
-                    GraphColumnsModel.SaveVisible(capture);
-                    RebuildGraphColumns();
-                });
-                // 第二项：改宽度（有 PrefKey 才可持久化）
-                if (capture.PrefKey != null)
-                {
-                    var w = capture;
-                    menu.AddItem(new GUIContent(
-                            I18n.L(I18n.Keys.GraphColumnWidthItem, I18n.L(capture.I18nKey))),
-                        false, () => ShowColumnWidthDialog(w));
-                }
-            }
-            menu.ShowAsContext();
+            var wnd = GetWindow<GitWindow>(false, "Git Better GUI", false);
+            var field = typeof(GitWindow).GetField("graphColumnDefs",
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
+            var defs = field?.GetValue(wnd) as IList<GraphColumnDef>;
+            if (defs == null) return null;
+            foreach (var d in defs) if (d.Id == id) return d;
+            return null;
+        }
+
+        private static bool ColumnVisible(GraphColumnId id)
+        {
+            var d = FindColumnDef(id);
+            return d != null && d.PrefKey != null && d.Visible;
+        }
+
+        private static void ToggleColumn(GraphColumnId id)
+        {
+            var d = FindColumnDef(id);
+            if (d == null || d.PrefKey == null) return;
+            d.Visible = !d.Visible;
+            GraphColumnsModel.SaveVisible(d);
+            GetWindow<GitWindow>(false, "Git Better GUI", false)?.RebuildGraphColumns();
         }
 
         /// <summary>列宽输入框（拖拽不可用时的替代入口）。</summary>
-        private void ShowColumnWidthDialog(GraphColumnDef def)
+        public void ShowColumnWidthDialog(GraphColumnId id)
         {
+            var def = graphColumnDefs?.FirstOrDefault(d => d.Id == id);
+            if (def == null || def.PrefKey == null) return;
             var text = PromptDialog.Show(I18n.L(I18n.Keys.GraphColumnWidthItem, I18n.L(def.I18nKey)),
                 I18n.L(I18n.Keys.GraphColumnWidthItem, I18n.L(def.I18nKey)),
                 def.Width.ToString());
@@ -2209,8 +2211,11 @@ namespace KF.GitUI
             RebuildGraphColumns();
         }
 
-        /// <summary>列显隐变化后重建列表列（数据源不变，只换 Columns）。</summary>
-        private void RebuildGraphColumns()
+        /// <summary>
+        /// S4-4 / L5：列显隐变化后重建列表列（数据源不变，只换 Columns）。
+        /// public：Window → Git → Columns 子树的静态 MenuItem 要调它。
+        /// </summary>
+        public void RebuildGraphColumns()
         {
             if (graphList == null || graphColumnDefs == null) return;
             var parent = graphList.parent;
