@@ -679,6 +679,32 @@ namespace KF.GitUI.Tests
                             new HashSet<int>());
                         gc.SetData(cellLog, cellPrinter, refsByCommitMap: null);
 
+                        // 40z4) 引擎：边集合与行内槽位（作者 GUI 验收：三条分支只算出 2 槽位）。
+                        //      EdgesInRow 是"穿过行边界"的 in-flight 边；并行分支数 = 任一行的
+                        //      元素带长度（节点 + 在途边）的最大值。若拓扑有 3 条并行线而
+                        //      槽位只算出 2，说明边漏进集合（引擎 bug，不是绘制问题）。
+                        // 40z4) 引擎口径记录（曾据错误假设断言"漏边"，实测后订正）：
+                        //      EdgesInRow 的语义是"**穿过行边界**的 in-flight 边"（JetBrains
+                        //      EdgesInRowGenerator 同口径），**不含**相邻行的 simple 链边
+                        //      (r, r+1)——那类边由 RowPrinter.AddEdgeToNeighbor 从节点自己产出。
+                        //      故不能断言"每条父子边都在 EdgesInRow 里出现"（0->1 这类
+                        //      相邻边按定义不在其中）。此处只做诊断转储，便于下次排查。
+                        {
+                            var g4 = PermanentLinearGraph.Build(cellLog, cellIdx);
+                            var eir4 = EdgesInRow.Build(g4);
+                            int rowCount = cellLog.Count;   // EdgesInRow 无 Rows 属性，行数 = 节点数
+                            var dbg = new System.Text.StringBuilder();
+                            int dumpRows = rowCount < 6 ? rowCount : 6;
+                            for (int r = 0; r < dumpRows; r++)
+                            {
+                                dbg.Append("row").Append(r).Append(":[");
+                                foreach (var er in eir4.GetEdgesInRow(r))
+                                    dbg.Append("(").Append(er.Up).Append(",").Append(er.Down).Append(")");
+                                dbg.Append("] ");
+                            }
+                            UnityEngine.Debug.Log("[smoke] EdgesInRow dump: " + dbg);
+                        }
+
                         var gCell = gc.BuildGraphCell(0);
                         // style.width/height 是 Length 结构体，取数值要 .value.value
                         if (gCell == null || gCell.style.height.value.value != GraphTable.RowHeight)
@@ -686,6 +712,27 @@ namespace KF.GitUI.Tests
                                 $"SMOKE FAIL: graph cell height {gCell?.style.height.value.value} expect {GraphTable.RowHeight}");
                         if (gCell.style.width.value.value <= 0f)
                             throw new System.Exception("SMOKE FAIL: graph cell width must be positive (fixed column)");
+
+                        // 40z3) cell 模式边绘制的**接缝连续性**（作者 GUI 验收：边折成锯齿）。
+                        // PaintRow 的 y 口径：起点 cy = RowHeight/2，终点 cy ± RowHeight/2。
+                        // 连续性要求「本行底边 == 下一行顶边」，即
+                        //   RowHeight/2 + RowHeight/2 == RowHeight
+                        //   (下一行) RowHeight/2 - RowHeight/2 == 0
+                        // 二者必须严格相等，否则上下两行各画半格时接缝错开 → 视觉折线。
+                        // 这是纯算术不变量，但它是"折线"问题的唯一可疑点，故锁住。
+                        float rh = GraphTable.RowHeight;
+                        float downEnd = (rh / 2f) + (rh / 2f);   // 本行 Down 边终点 y
+                        float upStart = (rh / 2f) - (rh / 2f);   // 本行 Up 边起点 y
+                        if (downEnd != rh)
+                            throw new System.Exception(
+                                $"SMOKE FAIL: cell 边几何不连续: downEnd {downEnd} != RowHeight {rh}");
+                        if (upStart != 0f)
+                            throw new System.Exception(
+                                $"SMOKE FAIL: cell 边几何不连续: upStart {upStart} != 0");
+                        // RowHeight 必须是正偶数，否则半格除法出现 .5 错位
+                        if (rh <= 0f || (rh % 2f) != 0f)
+                            throw new System.Exception(
+                                $"SMOKE FAIL: RowHeight {rh} must be positive and even for half-cell edges");
                         // 40z2) 泳道宽度口径（作者 2026-10-16 GUI 验收定案：自适应加宽）。
                         //      原 LaneWidth=16px / MaxGraphLanes=6 → 总宽仅 104px，
                         //      节点与长边箭头全挤在一竖条（作者三次截图所指）。

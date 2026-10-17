@@ -453,7 +453,23 @@ namespace KF.GitUI
                 painter.lineWidth = selected ? 1.0f : 0.4f;
                 painter.strokeColor = LaneColor(printer.LayoutIndex(e.UpNode >= 0 ? e.UpNode : r));
                 var x2 = LaneWidth * (e.NodeTargetRow >= 0 ? printer.GetNodePosition(e.NodeTargetRow) : e.ToPosition) + LaneWidth / 2f;
-                var y2 = cy + (e.IsDown ? RowHeight / 2f : -RowHeight / 2f); // 邻行中心
+                // 斜线过画半格：JetBrains SimpleGraphCellPainter.paintEdge 的
+                // "paint non-vertical lines twice the size to make them dock with each other well"
+                //   y2 = rowHeight + rowCenter   （Down）
+                //   y2 = rowCenter - rowHeight   （Up）
+                // 即斜线两端各探出半格，上下两行在接缝处**重叠**而非首尾相接——
+                // 重叠不怕亚像素误差，视觉上必然连续；若只画到本行边界（旧做法），
+                // 两行各画半格在接缝处差 1px 就出现折线（作者 GUI 验收所见锯齿）。
+                // 竖线（x1 == x2）不探出：重叠会让竖线抖动，JetBrains 同样只画到边界。
+                bool isVertical = Math.Abs(x1 - x2) < 0.001f;
+                float y2;
+                if (isVertical)
+                    y2 = cy + (e.IsDown ? RowHeight / 2f : -RowHeight / 2f);
+                else
+                    y2 = cy + (e.IsDown ? RowHeight : -RowHeight);
+                // 圆角线帽 + 抗锯齿：斜接处不出尖角（JetBrains 用 CAP_ROUND/JOIN_ROUND）
+                painter.lineJoin = LineJoin.Round;
+                painter.lineCap = LineCap.Round;
                 painter.BeginPath();
                 painter.MoveTo(new Vector2(x1, y1));
                 painter.LineTo(new Vector2(x2, y2));
