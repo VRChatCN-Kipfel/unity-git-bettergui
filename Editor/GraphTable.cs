@@ -464,7 +464,15 @@ namespace KF.GitUI
                 if (e.Kind == RowPrinter.RenderKind.ArrowDown || e.Kind == RowPrinter.RenderKind.ArrowUp)
                 {
                     painter.strokeColor = LaneColor(printer.LayoutIndex(e.UpNode));
-                    PaintArrow(painter, x1, y1, e.Kind == RowPrinter.RenderKind.ArrowDown);
+                    // 箭头画在**线段中点**而非行中心：行中心正是节点圆的位置
+                    // （半径 4），画在这里会被节点盖住——作者 GUI 验收所见
+                    // "看不出折叠"的直接原因。JetBrains 同样是线段中点
+                    // （paintLine 的 startArrow = ((x1+x2)/2, (y1+y2)/2)）。
+                    // Arrow 边的 x2 用同一槽位（长边折叠后槽位不变），故中点 x = x1。
+                    var arrowY = e.Kind == RowPrinter.RenderKind.ArrowDown
+                        ? cy + RowHeight / 2f
+                        : cy - RowHeight / 2f;
+                    PaintArrow(painter, x1, arrowY, e.Kind == RowPrinter.RenderKind.ArrowDown);
                     continue;
                 }
                 var selected = (r == selectedRow || (e.IsDown ? e.DownNode == selectedRow : e.UpNode == selectedRow));
@@ -580,28 +588,43 @@ namespace KF.GitUI
             return UnityEngine.Color.HSVToRGB(hue, 0.72f, 0.88f);
         }
 
-        /// <summary>长边端点箭头（两笔短线指向，指示边的走向）。</summary>
+        /// <summary>
+        /// 长边折叠处的箭头（JetBrains long-edge：中部不画，两端箭头指示方向）。
+        /// 口径照 <c>SimpleGraphCellPainter.paintLine</c>：
+        ///   · 大小 = ARROW_LENGTH * rowHeight（0.3 × 22 ≈ 6.6px），不是拍脑袋的 3.5/5
+        ///   · 两笔短线从"箭头尖"张开，指向边的走向
+        ///   · 线宽加粗到 1.2：折叠处长边只有这一个视觉标记，细了看不见
+        ///     （作者 GUI 验收：折叠要"让人看得出是被折叠了"）
+        /// 命中区由 RebuildArrowHits 生成（S0-3），点击可跳转对端提交（ArrowClicked）。
+        /// </summary>
         private static void PaintArrow(Painter2D painter, float x, float y, bool down)
         {
-            painter.lineWidth = 1.0f;
+            // 箭头尖在 (x, y)；两笔向斜上/斜下张开，长度 = 0.3 * RowHeight
+            var len = ArrowLength;
+            var half = len * 0.62f;   // 张开半宽（约 4px），视觉接近 JetBrains 的两笔角度
+            painter.lineWidth = 1.2f;
+            painter.BeginPath();
             if (down)
             {
-                painter.BeginPath();
-                painter.MoveTo(new Vector2(x - 3.5f, y));
-                painter.LineTo(new Vector2(x, y + 5f));
-                painter.MoveTo(new Vector2(x + 3.5f, y));
-                painter.LineTo(new Vector2(x, y + 5f));
+                // 尖在下方：两笔从尖向左上/右上张开
+                painter.MoveTo(new Vector2(x - half, y - len));
+                painter.LineTo(new Vector2(x, y));
+                painter.MoveTo(new Vector2(x + half, y - len));
+                painter.LineTo(new Vector2(x, y));
             }
             else
             {
-                painter.BeginPath();
-                painter.MoveTo(new Vector2(x - 3.5f, y));
-                painter.LineTo(new Vector2(x, y - 5f));
-                painter.MoveTo(new Vector2(x + 3.5f, y));
-                painter.LineTo(new Vector2(x, y - 5f));
+                // 尖在上方：两笔从尖向左下/右下张开
+                painter.MoveTo(new Vector2(x - half, y + len));
+                painter.LineTo(new Vector2(x, y));
+                painter.MoveTo(new Vector2(x + half, y + len));
+                painter.LineTo(new Vector2(x, y));
             }
             painter.Stroke();
         }
+
+        /// <summary>箭头长度（JetBrains ARROW_LENGTH=0.3 × rowHeight）。</summary>
+        private static float ArrowLength => 0.3f * RowHeight;
 
     }
 }

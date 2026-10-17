@@ -2481,6 +2481,16 @@ namespace KF.GitUI
             // 不再作为 VisualElement 挂进 ScrollView——行由 MultiColumnListView 虚拟化创建
             graphTable = new GraphTable();
             graphTable.RowSelected += ShowCommitDetail;
+            // 长边箭头点击跳转（作者 GUI 验收：折叠要"看得出 + 可点击跳转"）。
+            // GraphTable.OnGraphCellClicked 命中箭头时会 Select(arrowTarget)，
+            // 此处补两件它做不了的：把目标行滚进可见区 + 同步列表选中态。
+            graphTable.ArrowClicked += row =>
+            {
+                if (row < 0 || row >= logEntries.Count) return;
+                graphList?.ScrollToItem(row);
+                graphList?.SetSelection(row);
+                ShowCommitDetail(row);
+            };
             // S0-1 批3：选中/hover 变化时由 GraphTable 请求列表重建可见行
             // （它自己的旧 graphColumn/messageColumn 已删，无法自行重绘）
             graphTable.RepaintRequested = () => graphList?.Rebuild();
