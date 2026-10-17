@@ -2221,15 +2221,22 @@ namespace KF.GitUI
                 // 结论：弹性列（message）完全不碰 width，让 UITK 按 stretchable 吃剩余。
                 //
                 // Graph 列也不设 col.width：它的宽度由 cell 自己的 style.width
-                // （= GraphTable.GraphColumnWidthPx，按泳道数自适应：26px/泳道 + 10）
-                // 决定。模型里的 DefaultWidth=96 若设到 Column 上会把 cell 夹住——
-                // 作者 GUI 验收所见"改了 LaneWidth 仍窄"正是这个原因（两个宽度源打架）。
+                // （= GraphTable.GraphColumnWidthPx，按泳道数自适应）决定。模型里的
+                // DefaultWidth 若设到 Column 上会把 cell 夹住——作者 GUI 验收所见
+                // "改了 LaneWidth 仍窄"正是这个原因（两个宽度源打架）。
+                //
+                // 一律显式 resizable=false：Column.resizable **默认为 true**，
+                // 即 UITK 默认允许拖动列边界。作者 GUI 验收明确"不需要拖动、
+                // 自适应即可，拖动反而遮挡"（实测确实可拖，故此处必须显式关）。
+                // （订正：早前注释称"resizable 存在但被忽略"，系据"无 width-changed
+                //  事件"误推；作者实测证明拖拽可用。）
                 if (!def.Stretchable && def.Id != GraphColumnId.Graph)
                 {
                     col.width = def.Width;
                     col.minWidth = def.MinWidth;
                     col.maxWidth = 600;
                 }
+                col.resizable = false;
                 BindColumn(col, def);
                 columns.Add(col);
             }
@@ -2472,6 +2479,9 @@ namespace KF.GitUI
                     col.minWidth = def.MinWidth;
                     col.maxWidth = 600;
                 }
+                // 显式关掉列边界拖拽（Column.resizable 默认为 true，UITK 默认可拖）——
+                // 作者 GUI 验收：自适应即可，拖动反而遮挡。
+                col.resizable = false;
                 BindColumn(col, def);
                 graphColumns.Add(col);
             }
