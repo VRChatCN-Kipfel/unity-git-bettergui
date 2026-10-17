@@ -138,13 +138,21 @@ namespace KF.GitUI
                 var rowNodes = new List<NodePrint> { new NodePrint { Position = nodePos, IsHead = headSet.Contains(r) } };
                 var rowEdges = new List<EdgePrint>();
 
-                // 节点邻接边 -> 邻行（下行=父，上行=子）
+                // 1) 节点邻接边（短边走这里：画到相邻行）
+                //    仅处理 span < LongEdgeSize 的邻接边——长边交给下面的折叠逻辑。
+                //    旧版无条件为每个父/子产 Segment，导致长边（span>=30）被画成
+                //    满线条（作者 GUI 验收所见"每行一排斜线"），因为它绕过了 span 判定；
+                //    而下面的折叠循环对同一条边又产 Hidden，两份并存时 Segment 那份
+                //    照样画出来。修：邻接路径只收短边，长边唯一入口是折叠路径。
                 foreach (var p in graph.GetParentNodes(r))
-                    AddEdgeToNeighbor(r, nodePos, p, isDown: true, rowEdges);
+                    if (System.Math.Abs(p - r) < LongEdgeSize)
+                        AddEdgeToNeighbor(r, nodePos, p, isDown: true, rowEdges);
                 foreach (var c in graph.GetChildNodes(r))
-                    AddEdgeToNeighbor(r, nodePos, c, isDown: false, rowEdges);
+                    if (System.Math.Abs(c - r) < LongEdgeSize)
+                        AddEdgeToNeighbor(r, nodePos, c, isDown: false, rowEdges);
 
-                // 在途边跨行延续（长边只在近端行画箭头，中部 Hidden 但泳道位保留）
+                // 2) 在途边跨行延续（长边只在近端行画箭头，中部 Hidden 但泳道位保留）
+                //    这是长边的**唯一**产出路径。
                 for (var i = 0; i < list.Count; i++)
                 {
                     if (list[i].IsNode) continue;
