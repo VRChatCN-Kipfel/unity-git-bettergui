@@ -233,11 +233,30 @@ namespace KF.GitUI.Tests
                     throw new System.Exception($"SMOKE FAIL: nodePositions negative: {printer.GetNodePosition(0)}/{printer.GetNodePosition(1)}/{printer.GetNodePosition(2)}");
                 // 每个节点行有合法槽位（0 ≤ pos ≤ 该行 lane 数）
                 for (var i = 0; i < pGraph.NodesCount; i++)
-                    if (printer.GetNodePosition(i) < 0 || printer.GetNodePosition(i) > maxLane)
-                        throw new System.Exception($"SMOKE FAIL: node {i} pos={printer.GetNodePosition(i)} out of range 0..{maxLane}");
-                // head(0) 是 merge -> row0 应有 2 条下行边（两个父）
-                if (printer.GetEdgesInRow(0).Count != 2)
-                    throw new System.Exception($"SMOKE FAIL: row0 edges={printer.GetEdgesInRow(0).Count} expect 2");
+                {
+                    var posI = printer.GetNodePosition(i);
+                    if (posI < 0 || posI > maxLane)
+                    {
+                        // 失败时 dump 前 6 行的元素带构成，省得再猜是哪条边多收
+                        var dbg = new System.Text.StringBuilder();
+                        for (int r = 0; r < 6 && r < pGraph.NodesCount; r++)
+                        {
+                            dbg.Append("row").Append(r).Append(": RowWidth=").Append(printer.RowWidth(r))
+                                .Append(" nodePos=").Append(printer.GetNodePosition(r)).Append(" edges=[");
+                            foreach (var ee in eir.GetEdgesInRow(r)) dbg.Append(ee.ToString());
+                            dbg.Append("] ");
+                        }
+                        throw new System.Exception(
+                            $"SMOKE FAIL: node {i} pos={posI} out of range 0..{maxLane} | {dbg}");
+                    }
+                }
+                // head(0) 是 merge -> E(0) 应有 2 条向下的在途边（两个父）。
+                // 注意区分两个 API：EdgesInRow.GetEdgesInRow 是"穿过行边界的 in-flight 边"
+                // （本例 2 条）；RowPrinter.GetEdgesInRow 是"该行要绘制的 EdgePrint"
+                // （会把同一条 in-flight 边按父/子邻接关系展开，本例 4 条）。
+                // 曾混用导致断言失败——引擎其实是对的（实测 parents(0)=[1,2]、E(0)=[(0,1)(0,2)]）。
+                if (eir.GetEdgesInRow(0).Count != 2)
+                    throw new System.Exception($"SMOKE FAIL: E(0)={eir.GetEdgesInRow(0).Count} expect 2");
 
                 // 5) merge/root 变更按需加载（JetBrains DIFF_TO_PARENTS：合并视图 + 每父分组）
                 if (log[0].Parents.Count != 2)
