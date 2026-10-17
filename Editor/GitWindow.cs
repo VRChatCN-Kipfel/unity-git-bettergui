@@ -2147,24 +2147,35 @@ namespace KF.GitUI
         ///
         /// 为何不用 GenericMenu.ShowAsContext()：它依赖右键菜单的事件上下文，
         /// 从 MenuItem 点击进来时 Event.current 为空 → 静默无反应（实测）。
-        /// 故改用 Unity 原生 MenuItem + 校验方法打勾。
+        /// 故改用 Unity 原生 MenuItem。
+        ///
+        /// 校验方法**恒 true**（有 PrefKey 即可点）：曾把"是否勾选"当"是否可用"，
+        /// 结果默认隐藏的列校验返 false → 灰显 → 点不了 → 永远开不回来（死锁，
+        /// 作者 GUI 验收所见）。勾选状态由 MenuItem 的 validate 的第二返回值表达
+        /// —— Unity 的 MenuItem 校验方法只支持 bool（可用性），勾选需用
+        /// MenuCommand + Menu.SetChecked，成本高于收益；故此处只用可用性，
+        /// 列的当前显隐从列表本身即可看出（列在/不在）。
         /// </summary>
         [MenuItem("Window/Git/Columns/Author", true)]
-        private static bool ColumnsAuthorValidate() => ColumnVisible(GraphColumnId.Author);
+        private static bool ColumnsAuthorValidate() => ColumnToggleable(GraphColumnId.Author);
 
         [MenuItem("Window/Git/Columns/Author")]
         private static void ColumnsAuthor() => ToggleColumn(GraphColumnId.Author);
 
         [MenuItem("Window/Git/Columns/Date", true)]
-        private static bool ColumnsDateValidate() => ColumnVisible(GraphColumnId.Date);
+        private static bool ColumnsDateValidate() => ColumnToggleable(GraphColumnId.Date);
 
         [MenuItem("Window/Git/Columns/Date")]
         private static void ColumnsDate() => ToggleColumn(GraphColumnId.Date);
 
-        /// <summary>列宽输入（PromptDialog 在 MenuItem 上下文里可正常工作）。</summary>
-        [MenuItem("Window/Git/Columns/Set Width…")]
-        private static void ColumnsSetWidth() =>
+        /// <summary>列宽输入（每列一项；PromptDialog 在 MenuItem 上下文可正常工作）。</summary>
+        [MenuItem("Window/Git/Columns/Set Author Width…")]
+        private static void ColumnsSetAuthorWidth() =>
             GetWindow<GitWindow>(false, "Git Better GUI", false)?.ShowColumnWidthDialog(GraphColumnId.Author);
+
+        [MenuItem("Window/Git/Columns/Set Date Width…")]
+        private static void ColumnsSetDateWidth() =>
+            GetWindow<GitWindow>(false, "Git Better GUI", false)?.ShowColumnWidthDialog(GraphColumnId.Date);
 
         /// <summary>取某列的定义（反射私有字段；窗口未开时为 null）。</summary>
         private static GraphColumnDef FindColumnDef(GraphColumnId id)
@@ -2178,10 +2189,11 @@ namespace KF.GitUI
             return null;
         }
 
-        private static bool ColumnVisible(GraphColumnId id)
+        /// <summary>该列可否切换（有 PrefKey = 可持久化 = 可切；graph/message 不可关）。</summary>
+        private static bool ColumnToggleable(GraphColumnId id)
         {
             var d = FindColumnDef(id);
-            return d != null && d.PrefKey != null && d.Visible;
+            return d != null && d.PrefKey != null;
         }
 
         private static void ToggleColumn(GraphColumnId id)
