@@ -89,6 +89,18 @@ namespace KF.GitUI
         }
 
         /// <summary>
+        /// S4-4 / L5：图谱列显隐与列宽（Window → Git → Columns…）。
+        /// 从工具条按钮改为菜单项（作者 GUI 验收：工具条只放仓库状态相关操作）。
+        /// 开关总则：可关的列在此能开回来，不得让用户只能手改 EditorPrefs。
+        /// </summary>
+        [MenuItem("Window/Git/Columns…")]
+        public static void OpenColumnsMenu()
+        {
+            var wnd = GetWindow<GitWindow>(false, "Git Better GUI", false);
+            wnd?.ShowColumnsMenu();
+        }
+
+        /// <summary>
         /// 界面语言（M4 多语言贡献框架）。同样不依赖 GitSession：语言包只影响界面文案。
         /// 菜单路径本身受 Unity 限制无法本地化，窗口内文案可以。
         /// </summary>
@@ -1932,12 +1944,9 @@ namespace KF.GitUI
             navForwardBtn.SetEnabled(false);
             toolbar.Add(navForwardBtn);
 
-            // S4-4 / L5：列显隐菜单（开关总则：可关的列必须能在 UI 里开回来，
-            // 不得让用户只能手改 EditorPrefs）
-            var columnsBtn = new Button(ShowColumnsMenu) { text = I18n.L(I18n.Keys.GraphColumnsMenu) };
-            columnsBtn.name = "btn-columns";
-            columnsBtn.tooltip = I18n.L(I18n.Keys.GraphColumnsMenu);
-            toolbar.Add(columnsBtn);
+            // S4-4 / L5：列显隐菜单已从工具条移至 Window → Git → Columns…
+            // （作者 2026-10-16 GUI 验收：工具条只放与当前仓库状态相关的操作）。
+            // 开关总则仍满足：可关的列在菜单里能开回来，不会静默消失。
 
             // M3：冲突徽标（merge/rebase 冲突时出现，点击开 3-way 视图）
             conflictBadge = new Button(OpenMerge3) { text = "" };
@@ -2145,10 +2154,11 @@ namespace KF.GitUI
         }
 
         /// <summary>
-        /// S4-4 / L5：列显隐菜单。graph/message 两列不可关（图谱与消息是主体），
-        /// Author/Date 可切；切换即写 EditorPrefs 并重建列表列。
+        /// S4-4 / L5：列显隐菜单（Window → Git → Columns… 与列菜单共用）。
+        /// graph/message 两列不可关（图谱与消息是主体），Author/Date 可切；
+        /// 切换即写 EditorPrefs 并重建列表列。
         /// </summary>
-        private void ShowColumnsMenu()
+        public void ShowColumnsMenu()
         {
             if (graphColumnDefs == null) return;
             var menu = new GenericMenu();

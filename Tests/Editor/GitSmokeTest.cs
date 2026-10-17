@@ -3034,13 +3034,15 @@ namespace KF.GitUI.Tests
                         GraphColumnsModel.LoadState(defs2);
                         if (!defs2[2].Visible)
                             throw new System.Exception("SMOKE FAIL: column visibility did not persist");
-                        // 宽度持久化 + 下限夹取
-                        defs2[2].Width = 5; // 低于 MinWidth(60)
+                        // 宽度持久化 + 下限夹取（夹取下限读 def 自身，不写死数值——
+                        // 作者 2026-10-16 把 Author MinWidth 从 60 调到 40，写死会误报）
+                        defs2[2].Width = 5; // 低于 MinWidth
                         GraphColumnsModel.SaveWidth(defs2[2]);
                         var defs3 = GraphColumnsModel.BuildDefaults();
                         GraphColumnsModel.LoadState(defs3);
-                        if (defs3[2].Width < 60)
-                            throw new System.Exception($"SMOKE FAIL: column width must clamp to MinWidth, got {defs3[2].Width}");
+                        if (defs3[2].Width < defs3[2].MinWidth)
+                            throw new System.Exception(
+                                $"SMOKE FAIL: column width must clamp to MinWidth, got {defs3[2].Width} < {defs3[2].MinWidth}");
                         // 正常宽度往返
                         defs3[2].Width = 200;
                         GraphColumnsModel.SaveWidth(defs3[2]);
@@ -3062,21 +3064,22 @@ namespace KF.GitUI.Tests
                         var vis = GraphColumnsModel.VisibleOnly(defs4);
                         if (vis.Count != 3 || vis.Any(d => d.Id == GraphColumnId.Date))
                             throw new System.Exception("SMOKE FAIL: VisibleOnly should be graph/message/author");
-                        // 50w) 宽度必须够放内容（作者 GUI 验收实测：Author/Date 各只分到
-                        //      约 40px，文本被裁成 "smok"/"2026-"——根因是 Column.width
-                        //      没设，Length.Auto 下 UITK 按剩余空间分）。
-                        //      Date 出 "yyyy-MM-dd HH:mm"（16 字符，约 7px/字符 ≈ 112px），
-                        //      故默认宽须 >= 140 留余量。
+                        // 50w) 列宽口径（作者 2026-10-16 GUI 验收定值）：
+                        //      Author 50 / Date 120 —— 作者明确要求窄列，优先保证图谱与
+                        //      消息的空间。代价：Date 的 "yyyy-MM-dd HH:mm"（16 字符 ≈ 112px
+                        //      + padding 4 ≈ 116px）在 120 下贴边，极端情况 ellipsis 截一个
+                        //      字符，完整值在 tooltip。此处锁作者定值，不偷偷改大。
+                        //      （曾锁 Date>=140 / Author>=100，与作者定值冲突，已订正。）
                         var dateDef = defs4.First(d => d.Id == GraphColumnId.Date);
-                        if (dateDef.DefaultWidth < 140)
+                        if (dateDef.DefaultWidth != 120)
                             throw new System.Exception(
-                                $"SMOKE FAIL: Date default width {dateDef.DefaultWidth} too narrow for yyyy-MM-dd HH:mm");
+                                $"SMOKE FAIL: Date default width {dateDef.DefaultWidth} expect author-set 120");
                         if (dateDef.MinWidth > dateDef.DefaultWidth)
                             throw new System.Exception("SMOKE FAIL: Date MinWidth must not exceed DefaultWidth");
                         var authorDef = defs4.First(d => d.Id == GraphColumnId.Author);
-                        if (authorDef.DefaultWidth < 100)
+                        if (authorDef.DefaultWidth != 50)
                             throw new System.Exception(
-                                $"SMOKE FAIL: Author default width {authorDef.DefaultWidth} too narrow");
+                                $"SMOKE FAIL: Author default width {authorDef.DefaultWidth} expect author-set 50");
 
                         // 50x2) Date 格式化：本地时区 + MinValue + 跨时区换算
                         if (GitWindow.FormatGraphDate(DateTimeOffset.MinValue) != string.Empty)

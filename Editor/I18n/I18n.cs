@@ -177,7 +177,6 @@ namespace KF.GitUI
                 [Keys.MessageColumnTitle] = "Message",
                 [Keys.AuthorColumnTitle] = "Author",
                 [Keys.DateColumnTitle] = "Date",
-                [Keys.GraphColumnsMenu] = "Columns",
                 [Keys.GraphColumnWidthItem] = "Set width: {0}",
                 [Keys.TabNested] = "Nested",
                 [Keys.NestedStashGroup] = "Stashes",

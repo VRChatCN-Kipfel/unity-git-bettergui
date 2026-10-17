@@ -66,16 +66,19 @@ namespace KF.GitUI
                 },
                 new GraphColumnDef
                 {
+                    // 作者 2026-10-16 GUI 验收定宽 50：只够放 "smoke" 这类短名，
+                    // 长作者名走 ellipsis + tooltip（窄屏优先保证图谱与消息的空间）。
                     Id = GraphColumnId.Author, PrefKey = "author", I18nKey = I18n.Keys.AuthorColumnTitle,
-                    DefaultVisible = false, Stretchable = false, DefaultWidth = 130, MinWidth = 60,
+                    DefaultVisible = false, Stretchable = false, DefaultWidth = 50, MinWidth = 40,
                 },
                 new GraphColumnDef
                 {
-                    // 150px：FormatGraphDate 出 "yyyy-MM-dd HH:mm"（16 字符），
-                    // Unity 默认字体约 7px/字符 ≈ 112px，加表头排序箭头余量。
-                    // 早先 96px 放不下，作者 GUI 验收见文本被裁成 "2026-"。
+                    // 作者 2026-10-16 GUI 验收定宽 120。注意：FormatGraphDate 出
+                    // "yyyy-MM-dd HH:mm"（16 字符 ≈ 112px）+ 左 padding 4 ≈ 116px，
+                    // 120 刚好贴边——极端情况下末尾被 ellipsis 截一个字符，
+                    // 完整值在 tooltip 里。若要保证绝不截，需 >= 140。
                     Id = GraphColumnId.Date, PrefKey = "date", I18nKey = I18n.Keys.DateColumnTitle,
-                    DefaultVisible = false, Stretchable = false, DefaultWidth = 150, MinWidth = 90,
+                    DefaultVisible = false, Stretchable = false, DefaultWidth = 120, MinWidth = 90,
                 },
             };
             foreach (var d in defs)
