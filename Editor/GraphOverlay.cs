@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
+using UnityEditor;
 using UnityEngine;
 using UnityEngine.UIElements;
 using Debug = UnityEngine.Debug;
@@ -53,6 +54,20 @@ namespace KF.GitUI
         public double LastBuildMs { get; private set; }
         /// <summary>是否启用异步几何（false = 同帧同步算，用于对照/降级）。</summary>
         public bool UseAsyncGeometry = true;
+
+        /// <summary>
+        /// 性能日志开关（EditorPrefs `kf.gitui.graph.profile`，默认关）。
+        /// 开时每次绘制打一行：几何耗时 / 绘制耗时 / 颜色组 / 线段数 / Stroke 数。
+        /// **默认关**是为了不给 Console 制造噪音；排查卡顿时打开即可。
+        /// 目标要求"带耗时日志"——属性本身看不到，必须真的输出才算落实。
+        /// </summary>
+        public const string PrefProfile = "kf.gitui.graph.profile";
+        private static bool ProfileEnabled => UnityEditor.EditorPrefs.GetBool(PrefProfile, false);
+        /// <summary>日志节流：距上次输出超过 1s 才再打，避免刷屏。</summary>
+        private double lastProfileAt;
+
+        /// <summary>最近一次性能采样（冒烟/诊断可读，不依赖日志开关）。</summary>
+        public string LastProfileLine { get; private set; }
 
         public GraphOverlay(MultiColumnListView list, GraphTable table)
         {
@@ -250,6 +265,21 @@ namespace KF.GitUI
             }
 
             LastPaintMs = sw.Elapsed.TotalMilliseconds;
+
+            // 性能采样 +（可选）日志。无论开关与否都更新 LastProfileLine，
+            // 这样诊断/冒烟能读到数据，而 Console 只在用户开启时才有输出。
+            LastProfileLine = $"build={LastBuildMs:F3}ms paint={LastPaintMs:F3}ms"
+                + $" colors={drawPlan.ColorGroupCount} lines={geo.Lines.Count}"
+                + $" strokes={drawPlan.StrokeCount} circles={geo.Circles.Count}";
+            if (ProfileEnabled)
+            {
+                var now = EditorApplication.timeSinceStartup;
+                if (now - lastProfileAt >= 1.0)
+                {
+                    lastProfileAt = now;
+                    Debug.Log("[gitui/graph] " + LastProfileLine);
+                }
+            }
         }
 
         /// <summary>绘制计划缓存（复用，避免每帧分配）。</summary>

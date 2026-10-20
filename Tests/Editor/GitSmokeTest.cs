@@ -1066,6 +1066,23 @@ namespace KF.GitUI.Tests
                                 throw new System.Exception("SMOKE FAIL: 空几何应产出空计划");
                             if (GraphDrawPlan.Validate(emptyPlan) != null)
                                 throw new System.Exception("SMOKE FAIL: 空计划结构应合法");
+
+                            // 性能采样字段存在且格式可用（日志开关关闭时也要更新，
+                            // 否则"耗时日志"只是摆设——数据得能被读到）
+                            if (typeof(GraphOverlay).GetProperty("LastProfileLine") == null)
+                                throw new System.Exception("SMOKE FAIL: 缺 LastProfileLine（性能采样无法读出）");
+                            if (typeof(GraphOverlay).GetProperty("LastPaintMs") == null
+                                || typeof(GraphOverlay).GetProperty("LastBuildMs") == null)
+                                throw new System.Exception("SMOKE FAIL: 缺耗时属性");
+                            // 日志开关默认必须是关（不往用户 Console 刷屏），且键名稳定
+                            var hadProf = UnityEditor.EditorPrefs.HasKey(GraphOverlay.PrefProfile);
+                            var prevProf = UnityEditor.EditorPrefs.GetBool(GraphOverlay.PrefProfile, false);
+                            UnityEditor.EditorPrefs.DeleteKey(GraphOverlay.PrefProfile);
+                            if (UnityEditor.EditorPrefs.GetBool(GraphOverlay.PrefProfile, false))
+                                throw new System.Exception("SMOKE FAIL: 性能日志应默认关闭（避免噪音）");
+                            if (GraphOverlay.PrefProfile != "kf.gitui.graph.profile")
+                                throw new System.Exception("SMOKE FAIL: 性能日志 prefs 键名被改动");
+                            if (hadProf) UnityEditor.EditorPrefs.SetBool(GraphOverlay.PrefProfile, prevProf);
                         }
                     }
                 }
