@@ -249,6 +249,13 @@ namespace KF.GitUI
                     }
                     else
                     {
+                        // **节点自己的邻接边不在本循环画**：它已由上面的
+                        // AddEdgeToNeighbor（节点路径）产出。若这里再画一遍，
+                        // 同一条边会以两种起点槽位各画一次——节点路径用**节点槽位**，
+                        // 本循环用**边自己的槽位**，两者不同时就是一条多余的斜线。
+                        // 作者 GUI 实测：主干每一行都多出一条红斜线，正是这个重复
+                        //（row1 的 EdgePrint 同时含 from=0 to=0 与 from=1 to=0，同为边 (1,2)）。
+                        if (ev.Up == r || ev.Down == r) continue;
                         if (r + 1 < n) AddEdgeBetween(r, i, ev, r + 1, isDown: true, rowEdges);
                         if (r - 1 >= 0) AddEdgeBetween(r, i, ev, r - 1, isDown: false, rowEdges);
                     }
@@ -263,19 +270,38 @@ namespace KF.GitUI
         {
             var targetRow = isDown ? sourceRow + 1 : sourceRow - 1;
             if (targetRow < 0 || targetRow >= sortedElements.Length) return;
-            // 邻行按边查找；找不到回退到端节点槽位
             //   DOWN 边 (sourceRow -> neighborNode)；UP 边 (neighborNode -> sourceRow)
             var ev = isDown ? new RowItem { Up = sourceRow, Down = neighborNode }
                             : new RowItem { Up = neighborNode, Down = sourceRow };
-            var to = FindEdgePosition(targetRow, ev);
-            var nodeTarget = -1;
-            if (to == -1)
+
+            // **端点节点优先**：若邻行正是该边端点节点所在的行，落点必须用**节点槽位**。
+            // 否则会用"边在邻行的在途槽位"——而邻行自己那一半是从**节点**起画的，
+            // 两个半段起点不同 → 接缝处错位成斜线。
+            // 作者 GUI 实测：主干每行一条红斜线，根因就是这里
+            //（row0 用 tgt=1 的节点槽位 0，row1 却用 FindEdgePosition 得到 1 → (8,33)->(24,11) 斜线）。
+            // 仅当邻居是本行紧邻行时才命中（远距离父子走下面的在途槽位查找，
+            // 以保证与中间各行的在途位置一致）。
+            var nodePosHere = NodePositionInRow(targetRow, neighborNode);
+            if (nodePosHere != -1)
             {
-                to = NodePositionInRow(targetRow, neighborNode);
-                if (to != -1) nodeTarget = neighborNode; // 命中端节点：按该节点泳道定位
+                into.Add(new EdgePrint
+                {
+                    FromPosition = fromPosition, ToPosition = nodePosHere, IsDown = isDown,
+                    UpNode = ev.Up, DownNode = ev.Down, Kind = RenderKind.Segment,
+                    NodeTargetRow = neighborNode,
+                });
+                return;
             }
+
+            // 邻行不是端节点所在行：按边查找其在途槽位
+            var to = FindEdgePosition(targetRow, ev);
             if (to != -1)
-                into.Add(new EdgePrint { FromPosition = fromPosition, ToPosition = to, IsDown = isDown, UpNode = ev.Up, DownNode = ev.Down, Kind = RenderKind.Segment, NodeTargetRow = nodeTarget });
+                into.Add(new EdgePrint
+                {
+                    FromPosition = fromPosition, ToPosition = to, IsDown = isDown,
+                    UpNode = ev.Up, DownNode = ev.Down, Kind = RenderKind.Segment,
+                    NodeTargetRow = -1,
+                });
         }
 
         private void AddEdgeBetween(int sourceRow, int fromPosition, RowItem ev, int targetRow, bool isDown, List<EdgePrint> into)

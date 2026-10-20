@@ -1084,6 +1084,18 @@ namespace KF.GitUI.Tests
                                 throw new System.Exception("SMOKE FAIL: 性能日志 prefs 键名被改动");
                             if (hadProf) UnityEditor.EditorPrefs.SetBool(GraphOverlay.PrefProfile, prevProf);
                         }
+
+                        // 40z9) 浮层**必须不可拾取**：它铺满整个可见区，
+                        //      一旦 PickingMode.Position 就会吞掉所有 WheelEvent，
+                        //      导致列表滚轮完全失灵（作者 GUI 实测到的回归）。
+                        //      图谱区点击改由 message cell 转发（cell 覆盖整行含左侧留白）。
+                        {
+                            var ov = new GraphOverlay(null, null);
+                            if (ov.pickingMode != UnityEngine.UIElements.PickingMode.Ignore)
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: GraphOverlay 必须 Ignore 拾取（否则吞掉滚轮），"
+                                    + $"实际 {ov.pickingMode}");
+                        }
                     }
                 }
 

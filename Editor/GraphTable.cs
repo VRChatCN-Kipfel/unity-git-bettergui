@@ -412,13 +412,40 @@ namespace KF.GitUI
         /// </summary>
         public void AttachMessageCellHooks(VisualElement cell)
         {
-            cell.RegisterCallback<ClickEvent>(_ => Select(CellRow(cell)));
+            cell.RegisterCallback<ClickEvent>(ev =>
+            {
+                var row = CellRow(cell);
+                if (row < 0) return;
+                // 左侧图谱区（cell 的 paddingLeft 范围内）先做箭头命中：
+                // 浮层是 PickingMode.Ignore（它铺满可见区，一旦拾取就会吞掉
+                // WheelEvent 导致滚轮失灵），所以图谱区的点击由本 cell 转发。
+                if (ev.localPosition.x <= RowGraphWidthPx(row))
+                {
+                    if (HandleRowGraphClick(ev.localPosition, row)) return;
+                }
+                Select(row);
+            });
             GitContextMenu.Attach(cell, () =>
             {
                 var row = CellRow(cell);
                 Select(row);   // JetBrains 语义：右键弹出前先选中该行
                 return ContextActionProvider?.Invoke(row) ?? NoActions;
             });
+        }
+
+        /// <summary>
+        /// 图谱区点击（行内相对坐标）：命中长边箭头则跳转对端提交并返回 true，
+        /// 否则返回 false（由调用方走普通选中）。
+        /// </summary>
+        private bool HandleRowGraphClick(Vector2 rowLocal, int row)
+        {
+            arrowHits.RemoveAll(h => h.Row == row);
+            AppendArrowHitsForRow(row);
+            var target = HitTestArrow(arrowHits, rowLocal);
+            if (target < 0) return false;
+            Select(target);
+            ArrowClicked?.Invoke(target);
+            return true;
         }
 
         /// <summary>从 cell 的 userData 读行号（bindCell 每次更新它）。</summary>
