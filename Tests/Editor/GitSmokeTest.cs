@@ -898,6 +898,59 @@ namespace KF.GitUI.Tests
                                 GraphTable.RowHeight, 0f, 0f, 0, 0, -1, geo);
                             if (geo.Circles.Count != 0 || geo.Lines.Count != 0)
                                 throw new System.Exception("SMOKE FAIL: printer=null 时应清空结果且不抛");
+
+                            // 40z5b) **并发安全**：GraphGeometry 跑在线程池（GraphOverlay
+                            //        用 Task.Run），所以必须能在多线程下并发调用而互不干扰。
+                            //        这里用 8 线程各建各的 Result 同时跑，验证：
+                            //          · 不抛（无共享状态/竞态）
+                            //          · 每个线程的结果与自己串行跑的一致（无跨线程污染）
+                            //        只读 printer + 各自 Result 是设计前提；若有人以后往
+                            //        GraphGeometry 里塞静态缓存，这条会立刻红。
+                            {
+                                var baseline = new GraphGeometry.Result();
+                                GraphGeometry.Build(cellPrinter, laneXFn, laneColorFn,
+                                    GraphTable.RowHeight, 21f, 0f, 0, 4, 0, baseline);
+                                var expectLines = baseline.Lines.Count;
+                                var expectCircles = baseline.Circles.Count;
+
+                                var errors = new System.Collections.Concurrent.ConcurrentBag<string>();
+                                var tasks = new System.Threading.Tasks.Task[8];
+                                for (var ti = 0; ti < tasks.Length; ti++)
+                                {
+                                    tasks[ti] = System.Threading.Tasks.Task.Run(() =>
+                                    {
+                                        try
+                                        {
+                                            var local = new GraphGeometry.Result();
+                                            for (var iter = 0; iter < 50; iter++)
+                                            {
+                                                GraphGeometry.Build(cellPrinter, laneXFn, laneColorFn,
+                                                    GraphTable.RowHeight, 21f, 0f, 0, 4, 0, local);
+                                                if (local.Lines.Count != expectLines
+                                                    || local.Circles.Count != expectCircles)
+                                                {
+                                                    errors.Add($"并发结果不一致 lines={local.Lines.Count}"
+                                                        + $"(expect {expectLines}) circles={local.Circles.Count}"
+                                                        + $"(expect {expectCircles})");
+                                                    return;
+                                                }
+                                            }
+                                        }
+                                        catch (System.Exception ex)
+                                        {
+                                            errors.Add("并发抛异常: " + ex.GetType().Name + " " + ex.Message);
+                                        }
+                                    });
+                                }
+                                if (!System.Threading.Tasks.Task.WaitAll(tasks, 30000))
+                                    throw new System.Exception("SMOKE FAIL: 并发几何构建 30s 未完成（疑似死锁）");
+                                if (!errors.IsEmpty)
+                                {
+                                    string first;
+                                    errors.TryPeek(out first);
+                                    throw new System.Exception("SMOKE FAIL: " + first);
+                                }
+                            }
                         }
 
                         // 40z6) 图谱浮层开关（纪律 §5：凡"可关/先不显示"的项必须有
