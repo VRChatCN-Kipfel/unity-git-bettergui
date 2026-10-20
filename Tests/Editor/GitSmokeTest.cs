@@ -288,15 +288,45 @@ namespace KF.GitUI.Tests
                 if (!byName.ContainsKey("feature/x") || !byName.ContainsKey("feature/y"))
                     throw new System.Exception("SMOKE FAIL: feature branches missing from refs");
 
-                // 7) 长边箭头判定（JetBrains long-edge：span>=30 的近端 ±1 行画箭头，中部 Hidden；<30 全部 Segment）
+                // 7) 长边箭头判定（JetBrains PrintElementGeneratorImpl.getArrowType /
+                //    isEdgeVisibleInRow）。开模式阈值：longEdgeSize=1000, visiblePartSize=250,
+                //    edgeWithArrowSize=30 —— 即跨度≥30 的边在紧贴端点 1 行处画箭头，
+                //    其余（到端点 ≤250 行内）画线段；超过 250 行才 Hidden。
+                //    （旧断言按"中部一律 Hidden"写，是错的——250 行以内都可见。）
                 if (RowPrinter.DecideLongEdge(32, 1, 0, 40) != RowPrinter.RenderKind.ArrowDown)
                     throw new System.Exception("SMOKE FAIL: DecideLongEdge ArrowDown");
                 if (RowPrinter.DecideLongEdge(32, 39, 0, 40) != RowPrinter.RenderKind.ArrowUp)
                     throw new System.Exception("SMOKE FAIL: DecideLongEdge ArrowUp");
-                if (RowPrinter.DecideLongEdge(32, 20, 0, 40) != RowPrinter.RenderKind.Hidden)
-                    throw new System.Exception("SMOKE FAIL: DecideLongEdge Hidden");
+                // 开模式下 20 行处距端点 20 < 250 → 仍可见（Segment），不是 Hidden
+                if (RowPrinter.DecideLongEdge(32, 20, 0, 40) != RowPrinter.RenderKind.Segment)
+                    throw new System.Exception("SMOKE FAIL: DecideLongEdge 中段在 250 行内应可见（Segment）");
+                // 真正 Hidden 需要同时满足：span ≥ longEdgeSize(1000) 且距两端都 > visiblePartSize(250)。
+                // 取 span=2000、row=1000：upOffset=1000>250、downOffset=1000>250 → Hidden
+                if (RowPrinter.DecideLongEdge(2000, 1000, 0, 2000) != RowPrinter.RenderKind.Hidden)
+                    throw new System.Exception("SMOKE FAIL: DecideLongEdge 超长边中段应 Hidden");
                 if (RowPrinter.DecideLongEdge(29, 20, 0, 29) != RowPrinter.RenderKind.Segment)
                     throw new System.Exception("SMOKE FAIL: DecideLongEdge Segment");
+                // 关模式（showLongEdges=false）：longEdgeSize=30, visiblePartSize=1,
+                // edgeWithArrowSize=MAX。因 visiblePartSize=1，getArrowType 第一块
+                // 在**紧贴端点 1 行**处就命中 → 关模式同样画箭头（只是位置从 ±1 变 ±1，
+                // 而开模式由第二块 edgeWithArrowSize=30 在 ±1 行处交出）。
+                // 关键差异：关模式 longEdgeSize=30 使"距端点 ≤1 行"以外全部 Hidden，
+                // 而开模式 longEdgeSize=1000 让 250 行以内都可见。
+                if (RowPrinter.DecideLongEdge(35, 0, 0, 35, false) != RowPrinter.RenderKind.Segment)
+                    throw new System.Exception("SMOKE FAIL: 关模式起点行应为可见线段");
+                if (RowPrinter.DecideLongEdge(35, 1, 0, 35, false) != RowPrinter.RenderKind.ArrowDown)
+                    throw new System.Exception("SMOKE FAIL: 关模式端点内 1 行应为 ArrowDown");
+                if (RowPrinter.DecideLongEdge(35, 20, 0, 35, false) != RowPrinter.RenderKind.Hidden)
+                    throw new System.Exception("SMOKE FAIL: 关模式中段应 Hidden");
+                if (RowPrinter.DecideLongEdge(35, 34, 0, 35, false) != RowPrinter.RenderKind.ArrowUp)
+                    throw new System.Exception("SMOKE FAIL: 关模式终点前 1 行应为 ArrowUp");
+                if (RowPrinter.DecideLongEdge(35, 35, 0, 35, false) != RowPrinter.RenderKind.Segment)
+                    throw new System.Exception("SMOKE FAIL: 关模式终点行应为可见线段");
+                // 关模式的可视范围必须比开模式**窄**（这是两个模式的本质差异，
+                // 旧实现把"关"当成全隐、把"开"当成只有箭头，两个都不对）
+                if (RowPrinter.DecideLongEdge(35, 20, 0, 35, false) == RowPrinter.RenderKind.Segment
+                    && RowPrinter.DecideLongEdge(35, 20, 0, 35, true) == RowPrinter.RenderKind.Segment)
+                    throw new System.Exception("SMOKE FAIL: 关模式中段不应与开模式同样可见");
 
                 // 8) i18n 键表（缺失键返回键名可抓漏；使用中的键全部有值；格式键可格式化）
                 // 语言已在方法开头统一设为英文基线（见 smokeLangBefore/smokeLangRestore），此处直接断言英文文案。
@@ -1759,32 +1789,48 @@ namespace KF.GitUI.Tests
                 //      Unmerged/Untracked/Ignored —— 四区互斥由数据层保证，UI 层只做兜底分流。
                 //      此锁住 UI 侧兜底分支，防将来有人改动推导顺序。
 
-                // 40m) S3-3 长边开关语义（RowPrinter.DecideLongEdge 五参重载）。
-                //      开关关闭时 span 语义反转：长跨度全隐（含两端箭头），只有短跨度仍画 Segment。
+                // 40m) 长边开关语义（RowPrinter.DecideLongEdge 五参重载）。
+                //      **照搬 JetBrains PrintElementGeneratorImpl**，两个模式是
+                //      两组不同阈值，而不是"显示 / 全隐"：
+                //        开: longEdgeSize=1000, visiblePartSize=250, edgeWithArrowSize=30
+                //        关: longEdgeSize=30,   visiblePartSize=1,   edgeWithArrowSize=MAX
+                //      因此 ①两个模式都不会把长边整条隐掉（端点处总有可见段）
+                //          ②开模式可见范围更宽（250 行内都可见），关模式只有端点 ±1 行
                 {
-                    // 短跨度（< 30）与开关无关
+                    // 短跨度（< 30）与开关无关，两个模式都是 Segment
                     if (RowPrinter.DecideLongEdge(10, 5, 4, 14, false) != RowPrinter.RenderKind.Segment)
                         throw new System.Exception("SMOKE FAIL: short span must stay Segment regardless of toggle");
                     if (RowPrinter.DecideLongEdge(10, 5, 4, 14, true) != RowPrinter.RenderKind.Segment)
                         throw new System.Exception("SMOKE FAIL: short span must stay Segment when toggle on");
-                    // 开模式：长边两端出箭头、中部 Hidden（与原四参版一致）
+
+                    // 开模式（span=50, up=4, down=54）：紧贴端点 1 行出箭头
                     if (RowPrinter.DecideLongEdge(50, 5, 4, 54, true) != RowPrinter.RenderKind.ArrowDown)
                         throw new System.Exception("SMOKE FAIL: long edge top should be ArrowDown when toggle on");
                     if (RowPrinter.DecideLongEdge(50, 53, 4, 54, true) != RowPrinter.RenderKind.ArrowUp)
                         throw new System.Exception("SMOKE FAIL: long edge bottom should be ArrowUp when toggle on");
-                    if (RowPrinter.DecideLongEdge(50, 30, 4, 54, true) != RowPrinter.RenderKind.Hidden)
-                        throw new System.Exception("SMOKE FAIL: long edge middle should be Hidden when toggle on");
-                    // 关模式：长跨度全 Hidden（连箭头也不出）
-                    if (RowPrinter.DecideLongEdge(50, 5, 4, 54, false) != RowPrinter.RenderKind.Hidden)
-                        throw new System.Exception("SMOKE FAIL: toggle off must hide long-edge arrow (top)");
-                    if (RowPrinter.DecideLongEdge(50, 53, 4, 54, false) != RowPrinter.RenderKind.Hidden)
-                        throw new System.Exception("SMOKE FAIL: toggle off must hide long-edge arrow (bottom)");
+                    // 开模式中部：距端点 26 < visiblePartSize(250) → **可见 Segment**，不是 Hidden
+                    if (RowPrinter.DecideLongEdge(50, 30, 4, 54, true) != RowPrinter.RenderKind.Segment)
+                        throw new System.Exception("SMOKE FAIL: 开模式可见段应为 Segment（250 行内都可见）");
+
+                    // 关模式（longEdgeSize=30, visiblePartSize=1, edgeWithArrowSize=MAX）
+                    // 紧贴端点 1 行：left 命中 getArrowType 第一块 → 出箭头
+                    if (RowPrinter.DecideLongEdge(50, 5, 4, 54, false) != RowPrinter.RenderKind.ArrowDown)
+                        throw new System.Exception("SMOKE FAIL: toggle off 端点内 1 行应 ArrowDown");
+                    if (RowPrinter.DecideLongEdge(50, 53, 4, 54, false) != RowPrinter.RenderKind.ArrowUp)
+                        throw new System.Exception("SMOKE FAIL: toggle off 端点内 1 行应 ArrowUp");
+                    // 关模式中部：超出 ±1 行 → Hidden（这是与开模式的本质差异）
                     if (RowPrinter.DecideLongEdge(50, 30, 4, 54, false) != RowPrinter.RenderKind.Hidden)
-                        throw new System.Exception("SMOKE FAIL: toggle off must hide long-edge middle");
-                    // 跨度恰好等于阈值：仍算长边（< LongEdgeSize 才短）
+                        throw new System.Exception("SMOKE FAIL: toggle off 中段应 Hidden");
+                    // 关模式端点行本身仍可见（紧贴节点，不能断）
+                    if (RowPrinter.DecideLongEdge(50, 4, 4, 54, false) != RowPrinter.RenderKind.Segment)
+                        throw new System.Exception("SMOKE FAIL: toggle off 起点行应保留可见线段");
+                    if (RowPrinter.DecideLongEdge(50, 54, 4, 54, false) != RowPrinter.RenderKind.Segment)
+                        throw new System.Exception("SMOKE FAIL: toggle off 终点行应保留可见线段");
+
+                    // 跨度恰好等于阈值：仍算长边（开模式 edgeWithArrowSize=30 在 ±1 出箭头）
                     if (RowPrinter.DecideLongEdge(RowPrinter.LongEdgeSize, 5, 4, 34, true) != RowPrinter.RenderKind.ArrowDown)
                         throw new System.Exception("SMOKE FAIL: span == LongEdgeSize must count as long edge");
-                    // 第二阈值常量存在且大于首阈值（关 mode 的 VeryLongEdgeSize 语义占位）
+                    // 第二阈值常量存在且大于首阈值（超长边专用，见 VeryLongEdgeSize 注释）
                     if (RowPrinter.VeryLongEdgeSize <= RowPrinter.LongEdgeSize)
                         throw new System.Exception("SMOKE FAIL: VeryLongEdgeSize must exceed LongEdgeSize");
                 }

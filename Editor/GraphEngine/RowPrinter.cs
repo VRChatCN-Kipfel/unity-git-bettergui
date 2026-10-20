@@ -38,24 +38,62 @@ namespace KF.GitUI
         // 跨度超过它时连两端箭头也不画，只保留泳道位
         public const int VeryLongEdgeSize = 1000;
 
-        /// <summary>长边渲染判定（纯函数，冒烟可断言）。</summary>
+        /// <summary>
+        /// 长边渲染判定（纯函数，冒烟可断言）。**照搬 JetBrains** 而不是自己发明。
+        /// </summary>
         public static RenderKind DecideLongEdge(int span, int row, int up, int down)
         {
             return DecideLongEdge(span, row, up, down, true);
         }
 
         /// <summary>
-        /// 带长边开关的判定（S3-3）。
-        /// showLongEdges=false = 关模式：span 语义反转——跨度越大越要隐藏
-        /// （连两端箭头也不画），只有短跨度边才画 Segment。
+        /// 带长边开关的判定。**语义严格照搬 JetBrains
+        /// PrintElementGeneratorImpl.getArrowType / isEdgeVisibleInRow**：
+        ///
+        /// JetBrains 用三个参数控制，而不是"开/关"：
+        ///   showLongEdges=true  → longEdgeSize=1000, visiblePartSize=250, edgeWithArrowSize=30
+        ///   showLongEdges=false → longEdgeSize=30,   visiblePartSize=1,   edgeWithArrowSize=MAX
+        ///
+        /// 于是：
+        ///  · **开**：跨度 ≥ 30 的边在两端各画箭头（中段隐藏）——"折叠"
+        ///  · **关**：只有紧贴端点 **1 行**的线段可见（跨度≥30 才算长边），
+        ///    且**不画箭头**——不是全隐！
+        ///
+        /// 旧实现把"关"当成全部 Hidden，导致长边连同端点线段一起消失，
+        /// 画面上只剩断在半空的线（作者 GUI 验收反复指出的问题之一）。
         /// </summary>
         public static RenderKind DecideLongEdge(int span, int row, int up, int down, bool showLongEdges)
         {
-            if (span < LongEdgeSize) return RenderKind.Segment;
-            if (!showLongEdges) return RenderKind.Hidden;
-            if (row == up + 1) return RenderKind.ArrowDown;
-            if (row == down - 1) return RenderKind.ArrowUp;
-            return RenderKind.Hidden;
+            // 两个模式下各自的三个阈值（与 PrintElementGeneratorImpl 构造器一一对应）
+            var longEdgeSize = showLongEdges ? 1000 : LongEdgeSize;      // 30
+            var visiblePartSize = showLongEdges ? 250 : 1;
+            var edgeWithArrowSize = showLongEdges ? LongEdgeSize : int.MaxValue;
+
+            var upOffset = row - up;
+            var downOffset = down - row;
+
+            // ---- 1) 第一段箭头（getArrowType 第一块）：跨度 ≥ longEdgeSize 时，
+            //        端点内 visiblePartSize 行处画箭头 ----
+            if (span >= longEdgeSize)
+            {
+                if (upOffset == visiblePartSize) return RenderKind.ArrowDown;
+                if (downOffset == visiblePartSize) return RenderKind.ArrowUp;
+            }
+
+            // ---- 2) 第二段箭头（getArrowType 第二块）：跨度 ≥ edgeWithArrowSize 时，
+            //        紧贴端点 1 行处画箭头。开模式（30）由这里产出近端箭头 ----
+            if (span >= edgeWithArrowSize)
+            {
+                if (upOffset == 1) return RenderKind.ArrowDown;
+                if (downOffset == 1) return RenderKind.ArrowUp;
+            }
+
+            // ---- 3) 可见性（isEdgeVisibleInRow）：
+            //        down-up < longEdgeSize || 到任一端距离 <= visiblePartSize ----
+            var visible = span < longEdgeSize
+                || upOffset <= visiblePartSize
+                || downOffset <= visiblePartSize;
+            return visible ? RenderKind.Segment : RenderKind.Hidden;
         }
 
         struct RowItem
@@ -190,7 +228,23 @@ namespace KF.GitUI
                     {
                         var kind = DecideLongEdge(span, r, ev.Up, ev.Down, showLongEdges);
                         if (kind == RenderKind.ArrowDown || kind == RenderKind.ArrowUp)
-                            rowEdges.Add(new EdgePrint { FromPosition = i, ToPosition = -1, IsDown = kind == RenderKind.ArrowDown, UpNode = ev.Up, DownNode = ev.Down, Kind = kind });
+                        {
+                            // 折叠处：只画箭头（位置取线段中点，避开节点圆）
+                            rowEdges.Add(new EdgePrint
+                            {
+                                FromPosition = i, ToPosition = -1,
+                                IsDown = kind == RenderKind.ArrowDown,
+                                UpNode = ev.Up, DownNode = ev.Down, Kind = kind,
+                            });
+                        }
+                        else if (kind == RenderKind.Segment)
+                        {
+                            // 关模式下紧贴端点的可见线段（JetBrains visiblePartSize 语义）：
+                            // 必须真的画出来，否则长边两端连节点都接不上（旧实现漏了这支，
+                            // 导致画面上只剩断在半空的线）。
+                            if (r + 1 < n) AddEdgeBetween(r, i, ev, r + 1, isDown: true, rowEdges);
+                            if (r - 1 >= 0) AddEdgeBetween(r, i, ev, r - 1, isDown: false, rowEdges);
+                        }
                         // Hidden：本行不产出绘制元素
                     }
                     else
