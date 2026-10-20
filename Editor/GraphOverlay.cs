@@ -220,112 +220,43 @@ namespace KF.GitUI
             GraphGeometry.Result geo;
             lock (geometryLock) { geo = readyGeometry; }
 
-            // 1) 线段：按颜色分组，同色合并成一条 Path（draw call 与颜色数相关）
-            var byColor = new Dictionary<int, List<GraphGeometry.Line>>();
-            for (var i = 0; i < geo.Lines.Count; i++)
-            {
-                var ln = geo.Lines[i];
-                List<GraphGeometry.Line> bucket;
-                if (!byColor.TryGetValue(ln.ColorKey, out bucket))
-                {
-                    bucket = new List<GraphGeometry.Line>(16);
-                    byColor[ln.ColorKey] = bucket;
-                }
-                bucket.Add(ln);
-            }
+            // 绘制计划与"实际发指令"分离：计划是纯数据（GraphDrawPlan），
+            // 这里只负责把计划翻译成 Painter2D 调用。好处是绘制逻辑
+            // （路径合并、BeginPath/Stroke 配对、颜色分组）能在冒烟里断言，
+            // 而 Painter2D 在 batchmode 下根本不执行。
+            GraphDrawPlan.Build(geo, table.LaneColor, GraphTable.RowHeight, drawPlan);
+
+            var cmds = drawPlan.Cmds;
             painter.lineJoin = LineJoin.Round;
             painter.lineCap = LineCap.Round;
-            foreach (var kv in byColor)
+            for (var i = 0; i < cmds.Count; i++)
             {
-                // 选中边加粗：同一颜色里可能混有选中/未选中，故分两遍画
-                painter.strokeColor = table.LaneColor(kv.Key);
-                painter.lineWidth = 0.4f;
-                painter.BeginPath();
-                for (var i = 0; i < kv.Value.Count; i++)
+                var c = cmds[i];
+                switch (c.Op)
                 {
-                    var ln = kv.Value[i];
-                    if (ln.Selected) continue;
-                    painter.MoveTo(new Vector2(ln.X1, ln.Y1));
-                    painter.LineTo(new Vector2(ln.X2, ln.Y2));
-                }
-                painter.Stroke();
-
-                painter.lineWidth = 1.0f;
-                painter.BeginPath();
-                var anySelected = false;
-                for (var i = 0; i < kv.Value.Count; i++)
-                {
-                    var ln = kv.Value[i];
-                    if (!ln.Selected) continue;
-                    anySelected = true;
-                    painter.MoveTo(new Vector2(ln.X1, ln.Y1));
-                    painter.LineTo(new Vector2(ln.X2, ln.Y2));
-                }
-                if (anySelected) painter.Stroke();
-            }
-
-            // 2) 箭头
-            painter.lineWidth = 1.2f;
-            for (var i = 0; i < geo.Arrows.Count; i++)
-            {
-                var a = geo.Arrows[i];
-                painter.strokeColor = table.LaneColor(a.ColorKey);
-                PaintArrow(painter, a.X, a.Y, a.Down);
-            }
-
-            // 3) 节点（压在最上层）
-            for (var i = 0; i < geo.Circles.Count; i++)
-            {
-                var c = geo.Circles[i];
-                if (c.Ring)
-                {
-                    painter.lineWidth = 1.4f;
-                    painter.strokeColor = c.Color;
-                    painter.BeginPath();
-                    painter.Arc(new Vector2(c.X, c.Y), c.Radius + 2.5f,
-                        Angle.Degrees(0f), Angle.Degrees(360f), ArcDirection.Clockwise);
-                    painter.Stroke();
-                }
-                painter.fillColor = c.Color;
-                painter.BeginPath();
-                painter.Arc(new Vector2(c.X, c.Y), c.Radius,
-                    Angle.Degrees(0f), Angle.Degrees(360f), ArcDirection.Clockwise);
-                painter.Fill();
-
-                if (c.HeadDot)
-                {
-                    painter.fillColor = Color.white;
-                    painter.BeginPath();
-                    painter.Arc(new Vector2(c.X, c.Y), 1.8f,
-                        Angle.Degrees(0f), Angle.Degrees(360f), ArcDirection.Clockwise);
-                    painter.Fill();
+                    case GraphDrawPlan.Op.SetStrokeColor: painter.strokeColor = c.Color; break;
+                    case GraphDrawPlan.Op.SetFillColor: painter.fillColor = c.Color; break;
+                    case GraphDrawPlan.Op.SetLineWidth: painter.lineWidth = c.Width; break;
+                    case GraphDrawPlan.Op.BeginPath: painter.BeginPath(); break;
+                    case GraphDrawPlan.Op.MoveTo: painter.MoveTo(c.P); break;
+                    case GraphDrawPlan.Op.LineTo: painter.LineTo(c.P); break;
+                    case GraphDrawPlan.Op.Arc:
+                        painter.Arc(c.P, c.Radius, Angle.Degrees(0f), Angle.Degrees(360f),
+                            ArcDirection.Clockwise);
+                        break;
+                    case GraphDrawPlan.Op.Stroke: painter.Stroke(); break;
+                    case GraphDrawPlan.Op.Fill: painter.Fill(); break;
                 }
             }
 
             LastPaintMs = sw.Elapsed.TotalMilliseconds;
         }
 
-        /// <summary>箭头（JetBrains ARROW_LENGTH=0.3×rowHeight；两笔从尖张开）。</summary>
-        private static void PaintArrow(Painter2D painter, float x, float y, bool down)
-        {
-            var len = 0.3f * GraphTable.RowHeight;
-            var half = len * 0.62f;
-            painter.BeginPath();
-            if (down)
-            {
-                painter.MoveTo(new Vector2(x - half, y - len));
-                painter.LineTo(new Vector2(x, y));
-                painter.MoveTo(new Vector2(x + half, y - len));
-                painter.LineTo(new Vector2(x, y));
-            }
-            else
-            {
-                painter.MoveTo(new Vector2(x - half, y + len));
-                painter.LineTo(new Vector2(x, y));
-                painter.MoveTo(new Vector2(x + half, y + len));
-                painter.LineTo(new Vector2(x, y));
-            }
-            painter.Stroke();
-        }
+        /// <summary>绘制计划缓存（复用，避免每帧分配）。</summary>
+        private readonly GraphDrawPlan.Plan drawPlan = new GraphDrawPlan.Plan();
+
+        /// <summary>当前绘制计划（供诊断/冒烟读取 Stroke 数等指标）。</summary>
+        public GraphDrawPlan.Plan CurrentDrawPlan => drawPlan;
+
     }
 }

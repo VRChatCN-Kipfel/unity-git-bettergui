@@ -998,6 +998,75 @@ namespace KF.GitUI.Tests
                                 - GraphTable.RowHeight) > 0.001f)
                                 throw new System.Exception("SMOKE FAIL: Down 箭头 y 口径应为行底（RowHeight）");
                         }
+
+                        // 40z8) 绘制计划（GraphDrawPlan）：Painter2D 在 batchmode 下不执行，
+                        //      绘制路径此前**完全无覆盖**。抽出"指令列表"后可断言：
+                        //        · BeginPath 与 Stroke/Fill 严格配对（无未闭合路径）
+                        //        · 同色线段合并 → 线段 Stroke 数 = 颜色组数（性能设计核心）
+                        {
+                            var geoD = new GraphGeometry.Result();
+                            var lxF = new System.Func<int, float>(i => GraphTable.LaneWidth * i + GraphTable.LaneWidth * 0.5f);
+                            var lcF = new System.Func<int, UnityEngine.Color>(i => UnityEngine.Color.white);
+                            GraphGeometry.Build(cellPrinter, lxF, lcF,
+                                GraphTable.RowHeight, 21f, 0f, 0, 8, -1, geoD);
+
+                            var plan = new GraphDrawPlan.Plan();
+                            GraphDrawPlan.Build(geoD, lcF, GraphTable.RowHeight, plan);
+
+                            var bad = GraphDrawPlan.Validate(plan);
+                            if (bad != null)
+                                throw new System.Exception("SMOKE FAIL: 绘制计划结构非法 → " + bad);
+                            if (plan.Cmds.Count == 0)
+                                throw new System.Exception("SMOKE FAIL: 绘制计划为空");
+
+                            // 每条线段一次 MoveTo，每个箭头两笔 MoveTo
+                            var moveCount = 0;
+                            for (var i = 0; i < plan.Cmds.Count; i++)
+                                if (plan.Cmds[i].Op == GraphDrawPlan.Op.MoveTo) moveCount++;
+                            var expectMove = geoD.Lines.Count + geoD.Arrows.Count * 2;
+                            if (moveCount != expectMove)
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: MoveTo {moveCount} != 线段 {geoD.Lines.Count} + 箭头*2 {geoD.Arrows.Count * 2}");
+
+                            // 同色合并核心断言：线段 Stroke 数 == 颜色组数
+                            var ringCount = 0;
+                            for (var i = 0; i < geoD.Circles.Count; i++) if (geoD.Circles[i].Ring) ringCount++;
+                            var expectStroke = plan.ColorGroupCount + geoD.Arrows.Count + ringCount;
+                            if (plan.StrokeCount != expectStroke)
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: Stroke {plan.StrokeCount} != 颜色组 {plan.ColorGroupCount}"
+                                    + $" + 箭头 {geoD.Arrows.Count} + 选中环 {ringCount}"
+                                    + "（同色合并失效会让 Stroke 数≈边数）");
+
+                            // 节点 Fill = 节点数 + HEAD 白点
+                            var headDots = 0;
+                            for (var i = 0; i < geoD.Circles.Count; i++) if (geoD.Circles[i].HeadDot) headDots++;
+                            if (plan.FillCount != geoD.Circles.Count + headDots)
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: Fill {plan.FillCount} != 节点 {geoD.Circles.Count} + HEAD {headDots}");
+
+                            // 选中行：Ring 生效且计划仍结构合法
+                            var geoR = new GraphGeometry.Result();
+                            GraphGeometry.Build(cellPrinter, lxF, lcF,
+                                GraphTable.RowHeight, 21f, 0f, 0, 8, 0, geoR);
+                            var planR = new GraphDrawPlan.Plan();
+                            GraphDrawPlan.Build(geoR, lcF, GraphTable.RowHeight, planR);
+                            var badR = GraphDrawPlan.Validate(planR);
+                            if (badR != null)
+                                throw new System.Exception("SMOKE FAIL: 选中态计划结构非法 → " + badR);
+                            var hasRingR = false;
+                            for (var i = 0; i < geoR.Circles.Count; i++) if (geoR.Circles[i].Ring) hasRingR = true;
+                            if (!hasRingR)
+                                throw new System.Exception("SMOKE FAIL: selectedRow=0 应产出 Ring");
+
+                            // 空几何：空计划、结构合法、不抛
+                            var emptyPlan = new GraphDrawPlan.Plan();
+                            GraphDrawPlan.Build(new GraphGeometry.Result(), lcF, GraphTable.RowHeight, emptyPlan);
+                            if (emptyPlan.Cmds.Count != 0)
+                                throw new System.Exception("SMOKE FAIL: 空几何应产出空计划");
+                            if (GraphDrawPlan.Validate(emptyPlan) != null)
+                                throw new System.Exception("SMOKE FAIL: 空计划结构应合法");
+                        }
                     }
                 }
 
