@@ -25,14 +25,23 @@ namespace KF.GitUI
         /// <summary>图谱列右侧留白（JetBrains GRAPH_TEXT_GAP=2；含最右泳道箭头余量故略放）。</summary>
         public const int GraphColumnPaddingPx = 4;
 
-        /// <summary>图谱列泳道数上限（L4 / S3-7）。**6 = JetBrains MAX_GRAPH_WIDTH**。
-        /// 无上限时一条超宽行会把所有行的消息列推右；超限行长边交给 printer 的
-        /// VeryLongEdgeSize/DecideLongEdge 处理，不靠无限撑列。
-        /// 每次读 EditorPrefs（改动即时生效，与其它 kf.gitui.* 开关同形状）。</summary>
-        public static int MaxGraphLanes => EditorPrefs.GetInt(PrefMaxGraphLanes, 6);
+        /// <summary>
+        /// 图谱列泳道数上限（L4 / S3-7）。JetBrains 用 MAX_GRAPH_WIDTH=6，但那是配合
+        /// 它的 collapsing 引擎（可见图泳道数天然有界）；我们没有 collapsing，
+        /// 6 在真实的多分支仓里会把第 7 条以后的泳道画到列外被裁掉——作者 GUI 验收
+        /// 在 80-commit fixture 上所见"边向右延伸后硬切断"。
+        /// 故默认放宽到 12（16px/泳道 = 196px，仍属可接受），并配合 PaintRow 的
+        /// 位置钳制作为安全网：无论上限多少，都不会画出列外。
+        /// 每次读 EditorPrefs，用户可自行调（kf.gitui.graph.maxLanes）。
+        /// </summary>
+        public static int MaxGraphLanes => EditorPrefs.GetInt(PrefMaxGraphLanes, 12);
 
-        /// <summary>EditorPrefs 开关键（列宽泳道上限；默认 6）。</summary>
+        /// <summary>EditorPrefs 开关键（列宽泳道上限；默认 12）。</summary>
         public const string PrefMaxGraphLanes = "kf.gitui.graph.maxLanes";
+
+        /// <summary>实际用于布局的泳道上限（SetData 时按 MaxGraphLanes 定格）。
+        /// PaintRow 用它钳制绘制位置，保证任何情况下都不画到列外。</summary>
+        private int clampedLanes = 12;
 
         private RowPrinter printer;
         private List<GitLogEntry> log;
@@ -188,13 +197,11 @@ namespace KF.GitUI
             // L4 / S3-7：列宽上限（JetBrains GraphCommitCellUtil.kt:14-33 的
             // min(MAX_GRAPH_WIDTH, recommendedWidth)）。没有上限时，一条有 14 个并行分支的
             // 宽行会把「所有行」的消息列推得极右——而绝大多数行只占 1-2 个泳道。
-            // 超限的行靠 printer 的 VeryLongEdgeSize / DecideLongEdge 处理长边，不靠撑列。
             //
-            // 作者 2026-10-16 GUI 验收定案：**按泳道数自适应加宽**（原 16px/泳道 +
-            // MaxGraphLanes=6 → 总宽仅 104px，节点与长边箭头全挤在一竖条内）。
-            // 现每泳道 26px、上限 10 泳道（260px）——4 泳道时 112px、8 泳道时 216px，
-            // 节点（直径 8px）与箭头都有足够水平空间；超 10 泳道仍靠长边折叠而非撑列。
-            if (maxWidth > MaxGraphLanes) maxWidth = MaxGraphLanes;
+            // 作者 2026-10-16 GUI 验收：LaneWidth 16（JetBrains 口径）、上限 12 泳道。
+            // 超限的泳道**不撑列**，由 PaintRow 的位置钳制收进列内（见 clampedLanes）。
+            clampedLanes = MaxGraphLanes < 1 ? 1 : MaxGraphLanes;
+            if (maxWidth > clampedLanes) maxWidth = clampedLanes;
             graphWidthPx = (int)(LaneWidth * maxWidth) + GraphColumnPaddingPx;
 
             // 每行的消息缩进（= 本行节点右缘）：文字贴合节点用。提成字段是因为
@@ -204,7 +211,7 @@ namespace KF.GitUI
             {
                 // 与列宽同一口径夹取：超上限的行其消息缩进也不得超过列宽
                 var w = printer.RowWidth(r);
-                if (w > MaxGraphLanes) w = MaxGraphLanes;
+                if (w > clampedLanes) w = clampedLanes;
                 rowOffsets[r] = w * LaneWidth + 2;
             }
 
@@ -445,6 +452,20 @@ namespace KF.GitUI
         private Dictionary<string, List<GitSession.GitRefInfo>> refsByCommit;
 
         /// <summary>
+        /// 泳道号 → cell 内 x 坐标（行内相对）。**钳制到 [0, clampedLanes-1]**：
+        /// 没有 collapsing 引擎时，泳道数可能超过列宽上限，若照原样计算就会画到
+        /// 列外被 cell 裁掉——表现为"边向右延伸后硬切断"（作者 GUI 验收所见）。
+        /// 钳制后超限泳道挤在最右一列，虽密集但不再是破线；
+        /// 用户可提高 kf.gitui.graph.maxLanes 让它们展开。
+        /// </summary>
+        private float LaneX(int lanePos)
+        {
+            if (lanePos < 0) lanePos = 0;
+            if (lanePos >= clampedLanes) lanePos = clampedLanes - 1;
+            return LaneWidth * lanePos + LaneWidth / 2f;
+        }
+
+        /// <summary>
         /// 单行图谱绘制（S0-1）：行内相对坐标，只画该行的节点 + 在途边。
         /// 与 PaintGraph 的区别仅在坐标系（y=0 为行中心），几何/配色/箭头逻辑完全一致。
         /// </summary>
@@ -459,7 +480,7 @@ namespace KF.GitUI
             foreach (var e in printer.GetEdgesInRow(r))
             {
                 var fromNode = e.IsDown ? e.UpNode : e.DownNode;
-                var x1 = LaneWidth * (fromNode == r ? printer.GetNodePosition(r) : e.FromPosition) + LaneWidth / 2f;
+                var x1 = LaneX(fromNode == r ? printer.GetNodePosition(r) : e.FromPosition);
                 var y1 = cy;
                 if (e.Kind == RowPrinter.RenderKind.ArrowDown || e.Kind == RowPrinter.RenderKind.ArrowUp)
                 {
@@ -478,7 +499,7 @@ namespace KF.GitUI
                 var selected = (r == selectedRow || (e.IsDown ? e.DownNode == selectedRow : e.UpNode == selectedRow));
                 painter.lineWidth = selected ? 1.0f : 0.4f;
                 painter.strokeColor = LaneColor(printer.LayoutIndex(e.UpNode >= 0 ? e.UpNode : r));
-                var x2 = LaneWidth * (e.NodeTargetRow >= 0 ? printer.GetNodePosition(e.NodeTargetRow) : e.ToPosition) + LaneWidth / 2f;
+                var x2 = LaneX(e.NodeTargetRow >= 0 ? printer.GetNodePosition(e.NodeTargetRow) : e.ToPosition);
                 // 斜线过画半格：JetBrains SimpleGraphCellPainter.paintEdge 的
                 // "paint non-vertical lines twice the size to make them dock with each other well"
                 //   y2 = rowHeight + rowCenter   （Down）
@@ -505,7 +526,7 @@ namespace KF.GitUI
             // 节点
             foreach (var n in printer.GetNodesInRow(r))
             {
-                var x0 = LaneWidth * printer.GetNodePosition(r) + LaneWidth / 2f;
+                var x0 = LaneX(printer.GetNodePosition(r));
                 var y0 = cy;
                 var color = LaneColor(printer.LayoutIndex(r));
                 if (r == selectedRow)

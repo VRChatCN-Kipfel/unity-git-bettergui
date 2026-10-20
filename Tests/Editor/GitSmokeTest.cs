@@ -702,26 +702,39 @@ namespace KF.GitUI.Tests
                         //      EdgesInRow 是"穿过行边界"的 in-flight 边；并行分支数 = 任一行的
                         //      元素带长度（节点 + 在途边）的最大值。若拓扑有 3 条并行线而
                         //      槽位只算出 2，说明边漏进集合（引擎 bug，不是绘制问题）。
-                        // 40z4) 引擎口径记录（曾据错误假设断言"漏边"，实测后订正）：
-                        //      EdgesInRow 的语义是"**穿过行边界**的 in-flight 边"（JetBrains
-                        //      EdgesInRowGenerator 同口径），**不含**相邻行的 simple 链边
-                        //      (r, r+1)——那类边由 RowPrinter.AddEdgeToNeighbor 从节点自己产出。
-                        //      故不能断言"每条父子边都在 EdgesInRow 里出现"（0->1 这类
-                        //      相邻边按定义不在其中）。此处只做诊断转储，便于下次排查。
+                        // 40z4) 引擎不变量：E(r) 只含"另一端在下方"的边（JetBrains
+                        //      NORMAL_DOWN 口径），且已去重。这两条是长边折叠与箭头
+                        //      能工作的前提——曾因混入反向边（Up>Down）导致 span 为负、
+                        //      永远达不到 LongEdgeSize，长边折叠全线失效（GUI 验收实测
+                        //      302 条边无一箭头）。
                         {
                             var g4 = PermanentLinearGraph.Build(cellLog, cellIdx);
                             var eir4 = EdgesInRow.Build(g4);
-                            int rowCount = cellLog.Count;   // EdgesInRow 无 Rows 属性，行数 = 节点数
-                            var dbg = new System.Text.StringBuilder();
-                            int dumpRows = rowCount < 6 ? rowCount : 6;
-                            for (int r = 0; r < dumpRows; r++)
+                            int rowCount = cellLog.Count;
+                            for (int r = 0; r < rowCount; r++)
                             {
-                                dbg.Append("row").Append(r).Append(":[");
+                                var seen4 = new HashSet<string>();
                                 foreach (var er in eir4.GetEdgesInRow(r))
-                                    dbg.Append("(").Append(er.Up).Append(",").Append(er.Down).Append(")");
-                                dbg.Append("] ");
+                                {
+                                    if (er.Up >= er.Down)
+                                        throw new System.Exception(
+                                            $"SMOKE FAIL: E({r}) 含非向下边 {er.Up}->{er.Down}（span 会算成负数）");
+                                    if (!seen4.Add(er.Up + ">" + er.Down))
+                                        throw new System.Exception(
+                                            $"SMOKE FAIL: E({r}) 有重复边 {er.Up}->{er.Down}");
+                                }
                             }
-                            UnityEngine.Debug.Log("[smoke] EdgesInRow dump: " + dbg);
+                            // 集合必须"有进有出"：若只增不减，E(r) 会退化成"所有历史边"
+                            // （曾实测 (0,1) 从 row0 一路留到 row5）。以总边数是否远小于
+                            // 行数×最宽行 为粗略但有效的判据。
+                            int totalIn = 0;
+                            for (int r = 0; r < rowCount; r++) totalIn += eir4.GetEdgesInRow(r).Count;
+                            int maxRow = 0;
+                            for (int r = 0; r < rowCount; r++)
+                                if (eir4.GetEdgesInRow(r).Count > maxRow) maxRow = eir4.GetEdgesInRow(r).Count;
+                            if (maxRow > 0 && totalIn > rowCount * (maxRow + 2))
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: E(r) 疑似只增不减 totalIn={totalIn} rows={rowCount} maxRow={maxRow}");
                         }
 
                         var gCell = gc.BuildGraphCell(0);
@@ -760,10 +773,10 @@ namespace KF.GitUI.Tests
                         if (GraphTable.LaneWidth < 14f || GraphTable.LaneWidth > 20f)
                             throw new System.Exception(
                                 $"SMOKE FAIL: LaneWidth {GraphTable.LaneWidth} out of JetBrains range 14..20");
-                        // 上限 6 即 JetBrains MAX_GRAPH_WIDTH；超限行长边折叠，不撑列
-                        if (GraphTable.MaxGraphLanes < 4)
+                        // 上限即列宽泳道上限；超限泳道由 PaintRow.LaneX 钳制进列内、不撑列
+                        if (GraphTable.MaxGraphLanes < 8)
                             throw new System.Exception(
-                                $"SMOKE FAIL: MaxGraphLanes default {GraphTable.MaxGraphLanes} too small (expect >= 4)");
+                                $"SMOKE FAIL: MaxGraphLanes default {GraphTable.MaxGraphLanes} too small (expect >= 8，JetBrains 的 6 撑不住多分支仓)");
                         // 单泳道仓也必须有基本宽度（节点不贴左边缘）
                         if (gCell.style.width.value.value < GraphTable.LaneWidth)
                             throw new System.Exception(
