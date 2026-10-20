@@ -155,6 +155,8 @@ namespace KF.GitUI
         public const string AuthorColumnTitle = "graph.authorColumnTitle";
         public const string DateColumnTitle = "graph.dateColumnTitle";
         public const string GraphColumnWidthItem = "graph.columnWidthItem";
+        public const string GraphShowGraph = "graph.showGraph";
+        public const string GraphShowGraphOff = "graph.showGraphOff";
         public const string TabNested = "tab.nested";
         public const string NestedStashGroup = "nested.stashGroup";
         public const string NestedStashEmpty = "nested.stashEmpty";

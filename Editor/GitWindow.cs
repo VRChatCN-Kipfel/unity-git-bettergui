@@ -1722,7 +1722,22 @@ namespace KF.GitUI
                 RefreshData();
             }
         }
+        // ---- 图谱浮层开关（开关总则：默认值明确 + UI 可改，不静默消失）----
+        /// <summary>是否绘制图谱浮层（默认开）。关掉只是不画图谱，消息列照常。</summary>
+        private bool ShowGraph
+        {
+            get => EditorPrefs.GetBool(PrefGraphOverlay, true);
+            set
+            {
+                EditorPrefs.SetBool(PrefGraphOverlay, value);
+                // 闭环：图谱显示/隐藏需立刻生效（浮层元素存在性在建页时决定，
+                // 故此处走整页重建；开销仅一次，不影响滚动路径）
+                RebuildUI();
+            }
+        }
+
         private Button tabCommit;
+        private Button graphBtn;             // 图谱浮层显隐（kf.gitui.graph.overlay）
         private Button tabNested;           // S4-5 / F7：第 3 Tab 按钮
         private ChangesTree commitTree;
         private ChangesTree stagedTree;   // Commit 页：已暂存折叠区（JetBrains 直觉，用户拍板 2026-10）
@@ -1914,6 +1929,16 @@ namespace KF.GitUI
             longEdgesBtn.name = "btn-long-edges";
             longEdgesBtn.tooltip = I18n.L(I18n.Keys.GraphShowLongEdges);
             toolbar.Add(longEdgesBtn);
+
+            // 图谱浮层显隐（开关总则：默认开、UI 可改、关掉不静默消失——
+            // 按钮文案本身就提示"已隐藏，点击显示"）
+            graphBtn = new Button(() => ShowGraph = !ShowGraph)
+            {
+                text = I18n.L(ShowGraph ? I18n.Keys.GraphShowGraph : I18n.Keys.GraphShowGraphOff),
+            };
+            graphBtn.name = "btn-show-graph";
+            graphBtn.tooltip = I18n.L(I18n.Keys.GraphShowGraph);
+            toolbar.Add(graphBtn);
 
             // S4-7：Go to hash/ref（JetBrains VcsLogUiUtil.java:115-123）
             var goToBtn = new Button(ShowGoToHashOrRef)

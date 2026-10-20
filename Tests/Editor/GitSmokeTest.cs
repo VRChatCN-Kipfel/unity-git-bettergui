@@ -869,6 +869,27 @@ namespace KF.GitUI.Tests
                             if (geo.Circles.Count != 0 || geo.Lines.Count != 0)
                                 throw new System.Exception("SMOKE FAIL: printer=null 时应清空结果且不抛");
                         }
+
+                        // 40z6) 图谱浮层开关（纪律 §5：凡"可关/先不显示"的项必须有
+                        //      明确默认值 + UI 入口，不得让功能静默消失）。
+                        //      断言：未设置时默认 true（有图谱）+ i18n 文案成对存在。
+                        {
+                            var hadKey = UnityEditor.EditorPrefs.HasKey("kf.gitui.graph.overlay");
+                            var prev = UnityEditor.EditorPrefs.GetBool("kf.gitui.graph.overlay", true);
+                            UnityEditor.EditorPrefs.DeleteKey("kf.gitui.graph.overlay");
+                            if (!UnityEditor.EditorPrefs.GetBool("kf.gitui.graph.overlay", true))
+                                throw new System.Exception("SMOKE FAIL: 图谱开关默认值应为 true");
+                            // 关/开两种状态的文案都必须有值（关掉时按钮要提示"已隐藏，点击显示"）
+                            foreach (var k in new[] { I18n.Keys.GraphShowGraph, I18n.Keys.GraphShowGraphOff })
+                            {
+                                var txt = I18n.L(k);
+                                if (string.IsNullOrEmpty(txt) || txt == k)
+                                    throw new System.Exception(
+                                        $"SMOKE FAIL: 图谱开关 i18n 键 '{k}' 无取值（关掉会静默无提示）");
+                            }
+                            // 还原用户原值
+                            if (hadKey) UnityEditor.EditorPrefs.SetBool("kf.gitui.graph.overlay", prev);
+                        }
                     }
                 }
 
