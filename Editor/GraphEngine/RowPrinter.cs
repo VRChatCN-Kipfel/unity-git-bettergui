@@ -79,11 +79,39 @@ namespace KF.GitUI
         public int RowElementCount(int r) => sortedElements[r].Count;
 
         /// <summary>
-        /// 该行元素带长度（= 行内最大槽位 + 1）。JetBrains GraphCommitCellRenderer 的
-        /// per-cell graphWidth 语义：渲染/文本缩进一律以"行内槽位"为列口径（每行按需压缩，
-        /// 不存在的泳道不占宽）；全局 lane 号只用于排序/着色。即用户要求的"实时计算需要占据的泳道"。
+        /// 该行元素带长度（= 行内元素个数）。**注意：这是"元素个数"不是"绘制宽度"**——
+        /// 槽位号可能不连续（合并后有空槽），且跨行边的 x2 指向邻行槽位、可能大于本行
+        /// 槽位数。要算"本行 cell 需要多宽"必须用 <see cref="RowDrawWidth"/>。
         /// </summary>
         public int RowWidth(int r) => sortedElements[r].Count;
+
+        /// <summary>
+        /// 该行**绘制所需**的槽位跨度（= 本行所有绘制元素涉及的最大槽位 + 1）。
+        ///
+        /// 为何不能直接用 <see cref="RowWidth"/>：同格方案下每行图谱宽度必须覆盖
+        /// "本行要画的全部 x"，包括：
+        ///   · 本行节点槽位
+        ///   · 每条边的起点槽位（FromPosition）
+        ///   · 每条边的终点槽位（ToPosition，**可能属于邻行**，比本行宽）
+        ///   · 命中端节点时，NodeTargetRow 的节点槽位
+        /// 只按本行元素个数算会让"跨行边的落点"落到宽度之外被裁掉——
+        /// 表现为作者 GUI 验收所见的"跨行连接在接缝处断掉"。
+        /// </summary>
+        public int RowDrawWidth(int r)
+        {
+            var max = nodePosition[r];
+            var rowEdges = edges[r];
+            for (var i = 0; i < rowEdges.Count; i++)
+            {
+                var e = rowEdges[i];
+                if (e.FromPosition > max) max = e.FromPosition;
+                if (e.ToPosition > max) max = e.ToPosition;
+                if (e.NodeTargetRow >= 0 && e.NodeTargetRow < nodePosition.Length
+                    && nodePosition[e.NodeTargetRow] > max)
+                    max = nodePosition[e.NodeTargetRow];
+            }
+            return max + 1;
+        }
         public int LayoutIndex(int nodeIndex) => layout.GetLayoutIndex(nodeIndex);
         public int GetNodePosition(int r) => nodePosition[r];
 

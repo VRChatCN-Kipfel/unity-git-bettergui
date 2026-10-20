@@ -201,8 +201,11 @@ namespace KF.GitUI
             rowOffsets = new float[log.Count];
             for (var r = 0; r < printer.Rows; r++)
             {
-                var w = printer.RowWidth(r);
-                // 上限保护：超过上限的泳道由 LaneX 钳制到最右一格，宽度口径保持一致
+                // 用 RowDrawWidth（绘制所需槽位跨度）而非 RowWidth（元素个数）：
+                // 跨行边的落点属于**邻行槽位**，可能大于本行元素数；只按本行个数算宽度
+                // 会让落点落到宽度之外被裁掉——表现为"跨行连接在接缝处断掉"
+                // （作者 GUI 验收所见）。
+                var w = printer.RowDrawWidth(r);
                 if (w > clampedLanes) w = clampedLanes;
                 rowOffsets[r] = w * LaneWidth + GraphTextGapPx;
             }
