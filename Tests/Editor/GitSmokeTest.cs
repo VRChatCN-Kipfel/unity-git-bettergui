@@ -737,35 +737,28 @@ namespace KF.GitUI.Tests
                                     $"SMOKE FAIL: E(r) 疑似只增不减 totalIn={totalIn} rows={rowCount} maxRow={maxRow}");
                         }
 
-                        // 40y2) 同格方案（作者 2026-10-16 GUI 验收定案）：图谱是 Message
-                        //      cell 内的子元素，不再是独立列。此处锁三件事：
-                        //      1) cell 内确有行内图谱子元素（name = InlineGraphName）
-                        //      2) 它是最左子元素（Insert(0)）
-                        //      3) 它的宽度 = 本行图谱宽度（per-row，宽行不推右别的行）
+                        // 40y2) 浮层方案（作者 2026-10-16 GUI 验收定案终态）：
+                        //      图谱由 GraphOverlay 在独立浮层上画（cell 会裁剪绘制内容，
+                        //      跨行边在 cell 内画不出来）。Message cell 内**不含**图谱元素，
+                        //      而是左侧留出图谱宽度（paddingLeft = 本行泳道跨度）。
                         var mCell0 = gc.BuildMessageCell(0);
                         if (mCell0 == null)
                             throw new System.Exception("SMOKE FAIL: BuildMessageCell(0) null");
-                        var inlineG = mCell0.Q(GraphTable.InlineGraphName);
-                        if (inlineG == null)
+                        // cell 内不应再有图谱子元素
+                        if (mCell0.Q("inline-graph") != null)
                             throw new System.Exception(
-                                "SMOKE FAIL: message cell 内缺行内图谱子元素（同格方案核心）");
-                        if (mCell0[0] != inlineG)
-                            throw new System.Exception("SMOKE FAIL: 行内图谱必须是 cell 的第一个子元素");
-                        if (inlineG.style.height.value.value != GraphTable.RowHeight)
+                                "SMOKE FAIL: 浮层方案下 Message cell 内不应再有图谱子元素");
+                        // 左侧 padding = 本行图谱宽度（> 0 才有意义）
+                        var pad0 = mCell0.style.paddingLeft.value.value;
+                        if (pad0 <= 0f)
                             throw new System.Exception(
-                                $"SMOKE FAIL: 行内图谱高 {inlineG.style.height.value.value} expect {GraphTable.RowHeight}");
-                        if (inlineG.style.width.value.value <= 0f)
-                            throw new System.Exception("SMOKE FAIL: 行内图谱宽度必须为正（本行泳道所需）");
-                        // 每行图谱宽度随本行泳道数变化 → 同一 cell 换绑不同行时宽度应变
-                        var w0 = inlineG.style.width.value.value;
+                                $"SMOKE FAIL: Message cell 左侧应留出图谱宽度，got {pad0}");
+                        // per-row：换绑另一行后 padding 应重新计算（可能不同）
                         gc.BindMessageCell(mCell0, 1);
-                        if (mCell0.Q(GraphTable.InlineGraphName) == null)
-                            throw new System.Exception("SMOKE FAIL: rebind 后行内图谱消失（被 PopulateMessageCell 清掉）");
-                        if (mCell0[0] != mCell0.Q(GraphTable.InlineGraphName))
-                            throw new System.Exception("SMOKE FAIL: rebind 后行内图谱不再是第一个子元素");
-                        var w1 = mCell0.Q(GraphTable.InlineGraphName).style.width.value.value;
-                        if (w0 <= 0f || w1 <= 0f)
-                            throw new System.Exception("SMOKE FAIL: per-row 图谱宽度必须为正");
+                        var pad1 = mCell0.style.paddingLeft.value.value;
+                        if (pad1 <= 0f)
+                            throw new System.Exception(
+                                $"SMOKE FAIL: rebind 后仍应留出图谱宽度，got {pad1}");
 
                         // 40z3) cell 模式边绘制的**接缝连续性**（作者 GUI 验收：边折成锯齿）。
                         // PaintRow 的 y 口径：起点 cy = RowHeight/2，终点 cy ± RowHeight/2。
@@ -810,41 +803,24 @@ namespace KF.GitUI.Tests
                         if (mCell.Q<Label>() == null)
                             throw new System.Exception("SMOKE FAIL: message cell must contain the summary label");
 
-                        // 40z) S0-1 验收补测：**真实 makeCell/bindCell 管线**（上面测的是
-                        //      "新建元素"，而真实渲染走就地配置——初版 bug 正是绘制回调
-                        //      挂在临时元素上、复制时丢失）。同格方案下 makeCell 做两件事：
-                        //      挂一次性消息事件 + 插图谱子元素；bindCell 只更新宽度/行号/内容。
+                        // 40z) S0-1 验收补测：**真实 makeCell/bindCell 管线**
+                        //      （上面测的是"新建元素"，真实渲染走就地配置）。
+                        //      浮层方案下 makeCell 只挂一次性消息事件，图谱不在 cell 内。
                         {
                             var realCell = new UnityEngine.UIElements.VisualElement();
                             gc.AttachMessageCellHooks(realCell);      // makeCell 阶段
-                            gc.AttachInlineGraph(realCell);            // makeCell 阶段：建图谱子元素
-                            if (realCell.Q(GraphTable.InlineGraphName) == null)
-                                throw new System.Exception("SMOKE FAIL: makeCell 后应有行内图谱子元素");
+                            if (realCell.Q("inline-graph") != null)
+                                throw new System.Exception("SMOKE FAIL: cell 内不应有图谱子元素");
 
-                            // bindCell 阶段：行号走图谱子元素的 userData，就地配置
+                            // bindCell 阶段：填充 chips + 正文 + 左侧图谱留白
                             gc.BindMessageCell(realCell, 1);
-                            var rg = realCell.Q(GraphTable.InlineGraphName);
-                            if (!(rg.userData is int ur) || ur != 1)
-                                throw new System.Exception(
-                                    $"SMOKE FAIL: bindCell 后图谱子元素 userData 应为 1，got {rg.userData}");
-                            if (rg.style.width.value.value <= 0f)
-                                throw new System.Exception("SMOKE FAIL: 图谱子元素宽度必须为正");
+                            if (realCell.Q<Label>() == null)
+                                throw new System.Exception("SMOKE FAIL: bindCell 后应有 summary label");
+                            if (realCell.style.paddingLeft.value.value <= 0f)
+                                throw new System.Exception("SMOKE FAIL: bindCell 后应留出图谱宽度");
 
-                            // 复用同一 cell 换绑另一行：userData 必须跟着变（闭包读它绘图），
-                            // 且图谱子元素不得被清掉（PopulateMessageCell 会清 chips/label，
-                            // 但要保留图谱——清掉就再也画不出来）
+                            // 复用同一 cell 换绑另一行：内容不残留、留白重算
                             gc.BindMessageCell(realCell, 3);
-                            var rg2 = realCell.Q(GraphTable.InlineGraphName);
-                            if (rg2 == null)
-                                throw new System.Exception("SMOKE FAIL: rebind 后图谱子元素被清掉了");
-                            if (!(rg2.userData is int ur2) || ur2 != 3)
-                                throw new System.Exception(
-                                    $"SMOKE FAIL: rebind 后图谱 userData 应为 3，got {rg2.userData}");
-                            if (realCell[0] != rg2)
-                                throw new System.Exception("SMOKE FAIL: rebind 后图谱不再是第一个子元素");
-
-                            // 消息内容复用不残留：重新 bind 同/邻行后仍恰好一个 summary label
-                            gc.BindMessageCell(realCell, 0);
                             var labelCount = 0;
                             for (var ci = 0; ci < realCell.childCount; ci++)
                                 if (realCell[ci] is UnityEngine.UIElements.Label) labelCount++;
@@ -852,14 +828,46 @@ namespace KF.GitUI.Tests
                                 throw new System.Exception(
                                     $"SMOKE FAIL: rebind 不得残留多余 label，got {labelCount}");
 
-                            // 越界行：图谱子元素保留（makeCell 建的），内容清空
+                            // 越界行：内容清空（无 summary label），留白保留
                             gc.BindMessageCell(realCell, 9999);
-                            if (realCell.Q(GraphTable.InlineGraphName) == null)
-                                throw new System.Exception("SMOKE FAIL: 越界行也不该清掉图谱子元素");
                             for (var ci = 0; ci < realCell.childCount; ci++)
-                                if (realCell[ci].name != GraphTable.InlineGraphName
-                                    && realCell[ci] is UnityEngine.UIElements.Label)
+                                if (realCell[ci] is UnityEngine.UIElements.Label)
                                     throw new System.Exception("SMOKE FAIL: 越界行应无 summary label");
+                        }
+
+                        // 40z5) 异步几何（GraphGeometry 纯函数）：可见区构建的正确性。
+                        //      它跑在线程池里，故必须与 UI 完全解耦——此处直接单测，
+                        //      不经过任何 VisualElement。
+                        {
+                            var geo = new GraphGeometry.Result();
+                            var laneXFn = new System.Func<int, float>(i => GraphTable.LaneWidth * i + GraphTable.LaneWidth * 0.5f);
+                            var laneColorFn = new System.Func<int, UnityEngine.Color>(i => UnityEngine.Color.white);
+                            GraphGeometry.Build(cellPrinter, laneXFn, laneColorFn,
+                                GraphTable.RowHeight, originY: 21f, scrollOffset: 0f,
+                                firstRow: 0, lastRow: 4, selectedRow: 0, result: geo);
+                            if (geo.Circles.Count == 0)
+                                throw new System.Exception("SMOKE FAIL: 几何应产出至少一个节点");
+                            if (geo.Lines.Count == 0 && geo.Arrows.Count == 0)
+                                throw new System.Exception("SMOKE FAIL: 几何应产出边或箭头");
+                            // 节点 y 必须落在 [originY, originY + 4*RowHeight] 内
+                            var originY2 = 21f;
+                            for (var i = 0; i < geo.Circles.Count; i++)
+                            {
+                                var cy = geo.Circles[i].Y;
+                                if (cy < originY2 - GraphTable.RowHeight || cy > originY2 + 4f * GraphTable.RowHeight)
+                                    throw new System.Exception(
+                                        $"SMOKE FAIL: 节点 y={cy} 越出可见区 [originY={originY2}, 4 行]");
+                            }
+                            // 选中行节点应带 Ring
+                            var hasRing = false;
+                            for (var i = 0; i < geo.Circles.Count; i++) if (geo.Circles[i].Ring) hasRing = true;
+                            if (!hasRing)
+                                throw new System.Exception("SMOKE FAIL: selectedRow 的节点应带 Ring");
+                            // 空输入不得抛
+                            GraphGeometry.Build(null, laneXFn, laneColorFn,
+                                GraphTable.RowHeight, 0f, 0f, 0, 0, -1, geo);
+                            if (geo.Circles.Count != 0 || geo.Lines.Count != 0)
+                                throw new System.Exception("SMOKE FAIL: printer=null 时应清空结果且不抛");
                         }
                     }
                 }

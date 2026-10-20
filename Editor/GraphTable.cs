@@ -87,6 +87,24 @@ namespace KF.GitUI
         /// </summary>
         public float RowGraphWidthPx(int row) => RowOffsetPx(row);
 
+        // ---- 以下访问器仅供 GraphOverlay / GraphGeometry（浮层方案）使用 ----
+
+        /// <summary>总行数（浮层用）。</summary>
+        public int RowCountForOverlay => printer?.Rows ?? 0;
+
+        /// <summary>该行节点槽位（浮层探针用；越界返回 -1）。</summary>
+        public int NodeSlotForOverlay(int row)
+        {
+            if (printer == null || row < 0 || row >= printer.Rows) return -1;
+            return printer.GetNodePosition(row);
+        }
+
+        /// <summary>行/边数据源（浮层几何构建用）。</summary>
+        public RowPrinter PrinterForOverlay => printer;
+
+        /// <summary>槽位 → x（含钳制；作为 GraphGeometry 的回调传入）。</summary>
+        public Func<int, float> LaneXForOverlay => LaneX;
+
         /// <summary>命中区当前条目数（public 供 Tests/GitSmokeTest 断言泄漏回归）。
         /// 该值应在每次重绘后与「本次绘制的箭头数」相等，不随重绘次数增长。</summary>
         public int ArrowHitCount => arrowHits.Count;
@@ -305,82 +323,43 @@ namespace KF.GitUI
                 isMerge, isCurrentBranch);
         }
 
-        /// <summary>
-        /// **行内图谱**：在 message cell 内建图谱子元素并挂一次性绘制回调
-        /// （JetBrains GraphCommitCellRenderer 同格方案 —— 图谱与消息在同一 cell，
-        /// 图谱宽度按**本行**泳道数走，天然实现 per-row 缩进，无需独立列）。
-        ///
-        /// 为何不再用独立 Graph 列（作者 2026-10-16 GUI 验收最终定案）：
-        /// 独立列的宽度是"整列统一"的，与"每行缩进不同"的需求天然冲突；
-        /// 且列裁剪会把超宽行的图谱切掉（表现为边延伸一半就断）。
-        /// 同格后图谱只吃本行所需宽度、消息紧跟其后，两个问题一起消失。
-        ///
-        /// 只在 makeCell 调一次：cell 会跨行复用，绘制回调若在 bindCell 里挂
-        /// 会随滚动无限累积（既泄漏又每帧重复绘制）。行号从 userData 读。
-        /// </summary>
-        public void AttachInlineGraph(VisualElement cell)
-        {
-            var g = new VisualElement { name = InlineGraphName };
-            g.style.height = RowHeight;
-            g.style.flexShrink = 0f;                    // 宽度按行给定，不参与压缩
-            g.style.marginRight = GraphTextGapPx;       // 图谱与 refs/文本的间距
-            g.generateVisualContent += mgc => PaintRow(mgc, CellRow(g));
-            // 图谱区域也要能点（命中长边箭头 / 选中本行）——与消息区同一套语义
-            g.RegisterCallback<ClickEvent>(ev => OnGraphCellClicked(ev, CellRow(g)));
-            cell.Insert(0, g);                           // 永远是最左子元素
-        }
-
-        /// <summary>行内图谱子元素的 name（bindCell 靠它取回并设宽度）。</summary>
-        public const string InlineGraphName = "inline-graph";
 
         /// <summary>图谱与 refs/文本之间的间距（JetBrains GRAPH_TEXT_GAP=2，略放至 4）。</summary>
         public const int GraphTextGapPx = 4;
 
         /// <summary>
-        /// 消息列 cell（含行内图谱）：图谱子元素 + refs 分组 chip + "ShortID Summary"。
+        /// 消息 cell（浮层方案，作者 2026-10-16 定案）：**左侧留出图谱区**，正文与 chips 排在其右。
+        /// 图谱本身在 GraphOverlay 浮层里画（cell 会裁剪自己的绘制内容，
+        /// 跨行边在 cell 内画不出来——实测接缝断线）。
         /// 供测试构造独立样本。
         /// </summary>
         public VisualElement BuildMessageCell(int index)
         {
             var row = new VisualElement();
-            AttachInlineGraph(row);
             BindMessageCell(row, index);
             return row;
         }
 
         /// <summary>
         /// bindCell 用：就地填充**已创建**的消息 cell。
-        /// 与 <see cref="BuildMessageCell"/> 同源，差别只在复用既有元素——虚拟化下
-        /// cell 会被跨行复用，"新建元素再拷子元素"的做法会丢掉 wrapper 的 flex 样式。
+        /// 浮层方案下 cell 内**不再有图谱元素**（图谱由 GraphOverlay 画），
+        /// 只负责：左侧留出图谱宽度 + chips + 正文。
         /// </summary>
         public void BindMessageCell(VisualElement element, int index)
         {
-            // 行内图谱：只更新宽度与行号，**不重建**（绘制回调由 makeCell 挂一次）
-            var g = element.Q(InlineGraphName);
-            if (g != null)
-            {
-                g.userData = index;
-                // 本行图谱宽度 = 本行泳道所需（per-row graphWidth）。这正是同格方案的
-                // 价值：每行按需，宽行不会把别的行推右。
-                g.style.width = RowOffsetPx(index);
-                g.MarkDirtyRepaint();
-            }
             PopulateMessageCell(element, index);
         }
 
         private void PopulateMessageCell(VisualElement row, int index)
         {
-            // 复用先清：清掉上一行的 chips/label，**但保留行内图谱子元素**——
-            // 它由 makeCell 建、绘制回调只挂一次，清掉就再也画不出来。
-            for (var i = row.childCount - 1; i >= 0; i--)
-            {
-                if (row[i].name == InlineGraphName) continue;
-                row.RemoveAt(i);
-            }
+            row.Clear();
             row.style.flexDirection = FlexDirection.Row;
             row.style.height = RowHeight;
             row.style.alignItems = Align.Center;
             ApplyRowBackground(row, index);
+            // 左侧留出图谱区：文字与 chips 从图谱右缘开始（图谱由浮层在同一列绘制）。
+            // 宽度按**本行**泳道跨度算（RowDrawWidth 口径），宽行只影响自己。
+            row.style.paddingLeft = RowOffsetPx(index);
             if (index < 0 || index >= (log?.Count ?? 0)) return;
             var e = log[index];
 
@@ -432,106 +411,18 @@ namespace KF.GitUI
         private Dictionary<string, List<GitSession.GitRefInfo>> refsByCommit;
 
         /// <summary>
-        /// 泳道号 → 图谱子元素内 x 坐标（行内相对）。**钳制到 [0, clampedLanes-1]**：
-        /// 没有 collapsing 引擎时，泳道数可能超过上限；超出时若不钳制会画到
-        /// 图谱子元素之外被裁掉——表现为"边延伸一半就断"（作者 GUI 验收所见）。
-        /// 钳制后超限泳道挤在最右一格，虽密集但不再是破线；
-        /// 用户可提高 kf.gitui.graph.maxLanes 让它们展开。
+        /// 泳道号 → 图谱区 x 坐标（行内相对）。**钳制到 [0, clampedLanes-1]**：
+        /// 没有 collapsing 引擎时泳道数可能超过上限，超出时若不钳制会画到
+        /// 图谱区之外被裁掉。钳制后超限泳道挤在最右一格。
+        /// public：GraphGeometry 的 laneX 回调要用（纯几何构建器不持有 GraphTable）。
         /// </summary>
-        private float LaneX(int lanePos)
+        public float LaneX(int lanePos)
         {
             if (lanePos < 0) lanePos = 0;
             if (lanePos >= clampedLanes) lanePos = clampedLanes - 1;
             return LaneWidth * lanePos + LaneWidth / 2f;
         }
 
-        /// <summary>
-        /// 单行图谱绘制（S0-1）：行内相对坐标，只画该行的节点 + 在途边。
-        /// 与 PaintGraph 的区别仅在坐标系（y=0 为行中心），几何/配色/箭头逻辑完全一致。
-        /// </summary>
-        private void PaintRow(MeshGenerationContext mgc, int r)
-        {
-            var painter = mgc.painter2D;
-            if (painter == null || printer == null || r < 0 || r >= printer.Rows) return;
-
-            var cy = RowHeight / 2f; // 行中心（相对坐标）
-
-            // 边（先画，节点压上）
-            foreach (var e in printer.GetEdgesInRow(r))
-            {
-                var fromNode = e.IsDown ? e.UpNode : e.DownNode;
-                var x1 = LaneX(fromNode == r ? printer.GetNodePosition(r) : e.FromPosition);
-                var y1 = cy;
-                if (e.Kind == RowPrinter.RenderKind.ArrowDown || e.Kind == RowPrinter.RenderKind.ArrowUp)
-                {
-                    painter.strokeColor = LaneColor(printer.LayoutIndex(e.UpNode));
-                    // 箭头画在**线段中点**而非行中心：行中心正是节点圆的位置
-                    // （半径 4），画在这里会被节点盖住——作者 GUI 验收所见
-                    // "看不出折叠"的直接原因。JetBrains 同样是线段中点
-                    // （paintLine 的 startArrow = ((x1+x2)/2, (y1+y2)/2)）。
-                    // Arrow 边的 x2 用同一槽位（长边折叠后槽位不变），故中点 x = x1。
-                    var arrowY = e.Kind == RowPrinter.RenderKind.ArrowDown
-                        ? cy + RowHeight / 2f
-                        : cy - RowHeight / 2f;
-                    PaintArrow(painter, x1, arrowY, e.Kind == RowPrinter.RenderKind.ArrowDown);
-                    continue;
-                }
-                var selected = (r == selectedRow || (e.IsDown ? e.DownNode == selectedRow : e.UpNode == selectedRow));
-                painter.lineWidth = selected ? 1.0f : 0.4f;
-                painter.strokeColor = LaneColor(printer.LayoutIndex(e.UpNode >= 0 ? e.UpNode : r));
-                var x2 = LaneX(e.NodeTargetRow >= 0 ? printer.GetNodePosition(e.NodeTargetRow) : e.ToPosition);
-                // 斜线过画半格：JetBrains SimpleGraphCellPainter.paintEdge 的
-                // "paint non-vertical lines twice the size to make them dock with each other well"
-                //   y2 = rowHeight + rowCenter   （Down）
-                //   y2 = rowCenter - rowHeight   （Up）
-                // 即斜线两端各探出半格，上下两行在接缝处**重叠**而非首尾相接——
-                // 重叠不怕亚像素误差，视觉上必然连续；若只画到本行边界（旧做法），
-                // 两行各画半格在接缝处差 1px 就出现折线（作者 GUI 验收所见锯齿）。
-                // 竖线（x1 == x2）不探出：重叠会让竖线抖动，JetBrains 同样只画到边界。
-                bool isVertical = Math.Abs(x1 - x2) < 0.001f;
-                float y2;
-                if (isVertical)
-                    y2 = cy + (e.IsDown ? RowHeight / 2f : -RowHeight / 2f);
-                else
-                    y2 = cy + (e.IsDown ? RowHeight : -RowHeight);
-                // 圆角线帽 + 抗锯齿：斜接处不出尖角（JetBrains 用 CAP_ROUND/JOIN_ROUND）
-                painter.lineJoin = LineJoin.Round;
-                painter.lineCap = LineCap.Round;
-                painter.BeginPath();
-                painter.MoveTo(new Vector2(x1, y1));
-                painter.LineTo(new Vector2(x2, y2));
-                painter.Stroke();
-            }
-
-            // 节点
-            foreach (var n in printer.GetNodesInRow(r))
-            {
-                var x0 = LaneX(printer.GetNodePosition(r));
-                var y0 = cy;
-                var color = LaneColor(printer.LayoutIndex(r));
-                if (r == selectedRow)
-                {
-                    // 选中：同色圆环套在点外（无黑边）
-                    painter.lineWidth = 1.4f;
-                    painter.strokeColor = color;
-                    painter.BeginPath();
-                    painter.Arc(new Vector2(x0, y0), NodeRadius + 2.5f, Angle.Degrees(0f), Angle.Degrees(360f), ArcDirection.Clockwise);
-                    painter.Stroke();
-                }
-                painter.fillColor = color;
-                painter.BeginPath();
-                painter.Arc(new Vector2(x0, y0), NodeRadius, Angle.Degrees(0f), Angle.Degrees(360f), ArcDirection.Clockwise);
-                painter.Fill();
-
-                if (n.IsHead)
-                {
-                    painter.fillColor = Color.white;
-                    painter.BeginPath();
-                    painter.Arc(new Vector2(x0, y0), 1.8f, Angle.Degrees(0f), Angle.Degrees(360f), ArcDirection.Clockwise);
-                    painter.Fill();
-                }
-            }
-        }
 
         /// <summary>hover 行（L6 / S3-7；-1 = 无）。S0-1 后行由 MultiColumnListView
         /// 虚拟化创建，故此处仅记录状态，实际背景色由 BuildGraphCell 应用。</summary>
@@ -582,50 +473,16 @@ namespace KF.GitUI
             RowSelected?.Invoke(row);
         }
 
-        private Color LaneColor(int lane)
+        /// <summary>泳道 → 色相（黄金角发散，任意 lane 数都区分）。
+        /// public：GraphGeometry 的 laneColor 回调要用。</summary>
+        public Color LaneColor(int lane)
         {
             // 泳道 -> 色相（黄金角发散，任意 lane 数都区分）
             var hue = (lane * 0.61803398875f) % 1f;
             return UnityEngine.Color.HSVToRGB(hue, 0.72f, 0.88f);
         }
 
-        /// <summary>
-        /// 长边折叠处的箭头（JetBrains long-edge：中部不画，两端箭头指示方向）。
-        /// 口径照 <c>SimpleGraphCellPainter.paintLine</c>：
-        ///   · 大小 = ARROW_LENGTH * rowHeight（0.3 × 22 ≈ 6.6px），不是拍脑袋的 3.5/5
-        ///   · 两笔短线从"箭头尖"张开，指向边的走向
-        ///   · 线宽加粗到 1.2：折叠处长边只有这一个视觉标记，细了看不见
-        ///     （作者 GUI 验收：折叠要"让人看得出是被折叠了"）
-        /// 命中区由 RebuildArrowHits 生成（S0-3），点击可跳转对端提交（ArrowClicked）。
-        /// </summary>
-        private static void PaintArrow(Painter2D painter, float x, float y, bool down)
-        {
-            // 箭头尖在 (x, y)；两笔向斜上/斜下张开，长度 = 0.3 * RowHeight
-            var len = ArrowLength;
-            var half = len * 0.62f;   // 张开半宽（约 4px），视觉接近 JetBrains 的两笔角度
-            painter.lineWidth = 1.2f;
-            painter.BeginPath();
-            if (down)
-            {
-                // 尖在下方：两笔从尖向左上/右上张开
-                painter.MoveTo(new Vector2(x - half, y - len));
-                painter.LineTo(new Vector2(x, y));
-                painter.MoveTo(new Vector2(x + half, y - len));
-                painter.LineTo(new Vector2(x, y));
-            }
-            else
-            {
-                // 尖在上方：两笔从尖向左下/右下张开
-                painter.MoveTo(new Vector2(x - half, y + len));
-                painter.LineTo(new Vector2(x, y));
-                painter.MoveTo(new Vector2(x + half, y + len));
-                painter.LineTo(new Vector2(x, y));
-            }
-            painter.Stroke();
-        }
 
-        /// <summary>箭头长度（JetBrains ARROW_LENGTH=0.3 × rowHeight）。</summary>
-        private static float ArrowLength => 0.3f * RowHeight;
 
     }
 }

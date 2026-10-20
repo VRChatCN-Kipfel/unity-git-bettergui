@@ -23,6 +23,10 @@ namespace KF.GitUI
         private List<GitLogEntry> logEntries = new List<GitLogEntry>();
         private GraphTable graphTable;
         private MultiColumnListView graphList; // S0-1：两列虚拟化列表（契约 (a)）
+        /// <summary>图谱浮层（正式实现；几何走线程池，见 GraphOverlay）。</summary>
+        private GraphOverlay overlay;
+        /// <summary>开关：是否绘制图谱浮层（默认开；关掉只是不画图，消息列不受影响）。</summary>
+        private const string PrefGraphOverlay = "kf.gitui.graph.overlay";
         private Label graphStatus;
         private ChangesTree changesTree;
         private Label detailText;
@@ -2078,14 +2082,14 @@ namespace KF.GitUI
             switch (def.Id)
             {
                 case GraphColumnId.Message:
-                    // 同格方案（作者 2026-10-16 定案）：Message 列 cell 内**含图谱子元素**。
-                    // makeCell 建 cell + 挂一次性事件 + 插图谱子元素（回调只挂一次，
-                    // cell 跨行复用不会累积）；bindCell 更新图谱宽度/行号并填充 chip+文本。
+                    // 浮层方案（作者 2026-10-16 定案）：cell 内**不含图谱**——
+                    // 图谱由 GraphOverlay 在独立浮层上画（cell 会裁剪绘制内容，
+                    // 跨行边在 cell 内画不出来）。cell 只负责 chips + 正文，
+                    // 左侧留出图谱宽度（BindMessageCell 里设 paddingLeft）。
                     col.makeCell = () =>
                     {
                         var cell = new VisualElement { name = "message-cell" };
                         graphTable.AttachMessageCellHooks(cell);
-                        graphTable.AttachInlineGraph(cell);
                         return cell;
                     };
                     col.bindCell = (element, row) => graphTable.BindMessageCell(element, row);
@@ -2529,6 +2533,28 @@ namespace KF.GitUI
 
             WireGraphList();
             graphPane.Add(graphList);
+
+            // ---- 图谱浮层（正式实现，作者 2026-10-16 定案）----
+            // 一个覆盖列表可见区的元素画全部节点与连续跨行边。
+            // 为何不能用"每 cell 画一行"：UITK 的 cell 会裁剪自己的绘制内容，
+            // 跨行边（落点在邻行）永远画不出来（实测接缝断线）。
+            // 几何计算走线程池（GraphGeometry 纯数据），主线程只发 Painter2D 指令。
+            // 开关 kf.gitui.graph.overlay：关掉则完全不画图谱（消息列仍在）。
+            if (EditorPrefs.GetBool(PrefGraphOverlay, true))
+            {
+                var overlayHost = new VisualElement { name = "graph-overlay-host" };
+                overlayHost.style.position = Position.Absolute;
+                overlayHost.style.left = 0;
+                overlayHost.style.top = 0;
+                overlayHost.style.right = 0;
+                overlayHost.style.bottom = 0;
+                overlayHost.pickingMode = PickingMode.Ignore;
+                overlay = new GraphOverlay(graphList, graphTable);
+                overlayHost.Add(overlay);
+                graphPane.Add(overlayHost);
+                overlay.Start();
+            }
+
             // S3-5：speed search 状态提示（输入中显示累积串）
             speedStatusLabel = new Label();
             speedStatusLabel.name = "speed-status";
