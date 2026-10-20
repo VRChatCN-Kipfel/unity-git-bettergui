@@ -173,7 +173,6 @@ namespace KF.GitUI
                 [Keys.MultiSelectHint] = "Single-commit files are hidden in multi-select mode.",
                 [Keys.NavBack] = "Back",
                 [Keys.NavForward] = "Forward",
-                [Keys.GraphColumnTitle] = "Graph",
                 [Keys.MessageColumnTitle] = "Message",
                 [Keys.AuthorColumnTitle] = "Author",
                 [Keys.DateColumnTitle] = "Date",

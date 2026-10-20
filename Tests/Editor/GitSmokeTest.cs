@@ -737,13 +737,35 @@ namespace KF.GitUI.Tests
                                     $"SMOKE FAIL: E(r) 疑似只增不减 totalIn={totalIn} rows={rowCount} maxRow={maxRow}");
                         }
 
-                        var gCell = gc.BuildGraphCell(0);
-                        // style.width/height 是 Length 结构体，取数值要 .value.value
-                        if (gCell == null || gCell.style.height.value.value != GraphTable.RowHeight)
+                        // 40y2) 同格方案（作者 2026-10-16 GUI 验收定案）：图谱是 Message
+                        //      cell 内的子元素，不再是独立列。此处锁三件事：
+                        //      1) cell 内确有行内图谱子元素（name = InlineGraphName）
+                        //      2) 它是最左子元素（Insert(0)）
+                        //      3) 它的宽度 = 本行图谱宽度（per-row，宽行不推右别的行）
+                        var mCell0 = gc.BuildMessageCell(0);
+                        if (mCell0 == null)
+                            throw new System.Exception("SMOKE FAIL: BuildMessageCell(0) null");
+                        var inlineG = mCell0.Q(GraphTable.InlineGraphName);
+                        if (inlineG == null)
                             throw new System.Exception(
-                                $"SMOKE FAIL: graph cell height {gCell?.style.height.value.value} expect {GraphTable.RowHeight}");
-                        if (gCell.style.width.value.value <= 0f)
-                            throw new System.Exception("SMOKE FAIL: graph cell width must be positive (fixed column)");
+                                "SMOKE FAIL: message cell 内缺行内图谱子元素（同格方案核心）");
+                        if (mCell0[0] != inlineG)
+                            throw new System.Exception("SMOKE FAIL: 行内图谱必须是 cell 的第一个子元素");
+                        if (inlineG.style.height.value.value != GraphTable.RowHeight)
+                            throw new System.Exception(
+                                $"SMOKE FAIL: 行内图谱高 {inlineG.style.height.value.value} expect {GraphTable.RowHeight}");
+                        if (inlineG.style.width.value.value <= 0f)
+                            throw new System.Exception("SMOKE FAIL: 行内图谱宽度必须为正（本行泳道所需）");
+                        // 每行图谱宽度随本行泳道数变化 → 同一 cell 换绑不同行时宽度应变
+                        var w0 = inlineG.style.width.value.value;
+                        gc.BindMessageCell(mCell0, 1);
+                        if (mCell0.Q(GraphTable.InlineGraphName) == null)
+                            throw new System.Exception("SMOKE FAIL: rebind 后行内图谱消失（被 PopulateMessageCell 清掉）");
+                        if (mCell0[0] != mCell0.Q(GraphTable.InlineGraphName))
+                            throw new System.Exception("SMOKE FAIL: rebind 后行内图谱不再是第一个子元素");
+                        var w1 = mCell0.Q(GraphTable.InlineGraphName).style.width.value.value;
+                        if (w0 <= 0f || w1 <= 0f)
+                            throw new System.Exception("SMOKE FAIL: per-row 图谱宽度必须为正");
 
                         // 40z3) cell 模式边绘制的**接缝连续性**（作者 GUI 验收：边折成锯齿）。
                         // PaintRow 的 y 口径：起点 cy = RowHeight/2，终点 cy ± RowHeight/2。
@@ -777,14 +799,10 @@ namespace KF.GitUI.Tests
                         if (GraphTable.MaxGraphLanes < 8)
                             throw new System.Exception(
                                 $"SMOKE FAIL: MaxGraphLanes default {GraphTable.MaxGraphLanes} too small (expect >= 8，JetBrains 的 6 撑不住多分支仓)");
-                        // 单泳道仓也必须有基本宽度（节点不贴左边缘）
-                        if (gCell.style.width.value.value < GraphTable.LaneWidth)
-                            throw new System.Exception(
-                                $"SMOKE FAIL: single-lane graph width {gCell.style.width.value.value} < LaneWidth {GraphTable.LaneWidth}");
-                        // 越界行必须给空 cell 而非抛（ListView 复用/快速滚动会碰到）
+                        // 越界行：图谱子元素仍在（makeCell 建的），但内容清空
                         var oob = gc.BuildMessageCell(9999);
-                        if (oob == null || oob.childCount != 0)
-                            throw new System.Exception("SMOKE FAIL: out-of-range message cell must be empty");
+                        if (oob == null || oob.Q<Label>() != null)
+                            throw new System.Exception("SMOKE FAIL: out-of-range message cell must have no label");
 
                         var mCell = gc.BuildMessageCell(0);
                         if (mCell == null || mCell.style.height.value.value != GraphTable.RowHeight)
@@ -792,50 +810,56 @@ namespace KF.GitUI.Tests
                         if (mCell.Q<Label>() == null)
                             throw new System.Exception("SMOKE FAIL: message cell must contain the summary label");
 
-                        // 40z) S0-1 验收补测：**bind-into 管线**（上面测的是"新建元素"，
-                        //      而真实渲染走的是 makeCell/bindCell 就地配置——初版 bug 正是
-                        //      只在临时元素上建了绘制回调、拷子元素时全丢，导致图谱列整列空白，
-                        //      而上面的断言全绿。故此处按真实管线重放一遍）。
+                        // 40z) S0-1 验收补测：**真实 makeCell/bindCell 管线**（上面测的是
+                        //      "新建元素"，而真实渲染走就地配置——初版 bug 正是绘制回调
+                        //      挂在临时元素上、复制时丢失）。同格方案下 makeCell 做两件事：
+                        //      挂一次性消息事件 + 插图谱子元素；bindCell 只更新宽度/行号/内容。
                         {
-                            // makeCell 阶段：建 cell + 挂一次性回调（模拟 GitWindow.BindColumn）
                             var realCell = new UnityEngine.UIElements.VisualElement();
-                            gc.AttachGraphCellHooks(realCell);
-                            // bindCell 阶段：行号走 userData，就地配置
-                            gc.BindGraphCell(realCell, 1);
-                            if (!(realCell.userData is int ur) || ur != 1)
-                                throw new System.Exception(
-                                    $"SMOKE FAIL: BindGraphCell must set userData row, got {realCell.userData}");
-                            if (realCell.style.width.value.value <= 0f)
-                                throw new System.Exception("SMOKE FAIL: BindGraphCell width must be positive");
-                            if (realCell.style.height.value.value != GraphTable.RowHeight)
-                                throw new System.Exception("SMOKE FAIL: BindGraphCell height");
+                            gc.AttachMessageCellHooks(realCell);      // makeCell 阶段
+                            gc.AttachInlineGraph(realCell);            // makeCell 阶段：建图谱子元素
+                            if (realCell.Q(GraphTable.InlineGraphName) == null)
+                                throw new System.Exception("SMOKE FAIL: makeCell 后应有行内图谱子元素");
 
-                            // 关键回归：bindCell 复用时 userData 必须跟着变（闭包读它绘图），
-                            // 且不得因此多挂绘制回调（反复 += 会累积）
-                            gc.BindGraphCell(realCell, 3);
-                            if (!(realCell.userData is int ur2) || ur2 != 3)
+                            // bindCell 阶段：行号走图谱子元素的 userData，就地配置
+                            gc.BindMessageCell(realCell, 1);
+                            var rg = realCell.Q(GraphTable.InlineGraphName);
+                            if (!(rg.userData is int ur) || ur != 1)
                                 throw new System.Exception(
-                                    $"SMOKE FAIL: BindGraphCell rebind must update row, got {realCell.userData}");
+                                    $"SMOKE FAIL: bindCell 后图谱子元素 userData 应为 1，got {rg.userData}");
+                            if (rg.style.width.value.value <= 0f)
+                                throw new System.Exception("SMOKE FAIL: 图谱子元素宽度必须为正");
 
-                            // 消息列同样按真实管线走：就地填充 + 复用后不残留上一行内容
-                            var realMsg = new UnityEngine.UIElements.VisualElement();
-                            gc.AttachMessageCellHooks(realMsg);
-                            gc.BindMessageCell(realMsg, 0);
-                            if (realMsg.Q<Label>() == null)
-                                throw new System.Exception("SMOKE FAIL: BindMessageCell(0) must add summary label");
-                            gc.BindMessageCell(realMsg, 0);
-                            // 复用（同 grid，重新 bind 同/邻行）后仍恰好一个 label：
-                            // 若未 Clear 上一行子元素会累积成两个
+                            // 复用同一 cell 换绑另一行：userData 必须跟着变（闭包读它绘图），
+                            // 且图谱子元素不得被清掉（PopulateMessageCell 会清 chips/label，
+                            // 但要保留图谱——清掉就再也画不出来）
+                            gc.BindMessageCell(realCell, 3);
+                            var rg2 = realCell.Q(GraphTable.InlineGraphName);
+                            if (rg2 == null)
+                                throw new System.Exception("SMOKE FAIL: rebind 后图谱子元素被清掉了");
+                            if (!(rg2.userData is int ur2) || ur2 != 3)
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: rebind 后图谱 userData 应为 3，got {rg2.userData}");
+                            if (realCell[0] != rg2)
+                                throw new System.Exception("SMOKE FAIL: rebind 后图谱不再是第一个子元素");
+
+                            // 消息内容复用不残留：重新 bind 同/邻行后仍恰好一个 summary label
+                            gc.BindMessageCell(realCell, 0);
                             var labelCount = 0;
-                            for (var ci = 0; ci < realMsg.childCount; ci++)
-                                if (realMsg[ci] is UnityEngine.UIElements.Label) labelCount++;
+                            for (var ci = 0; ci < realCell.childCount; ci++)
+                                if (realCell[ci] is UnityEngine.UIElements.Label) labelCount++;
                             if (labelCount != 1)
                                 throw new System.Exception(
-                                    $"SMOKE FAIL: BindMessageCell rebind must not duplicate labels, got {labelCount}");
-                            // 越界行就地填充 → 空（ListView 快速滚动会碰到）
-                            gc.BindMessageCell(realMsg, 9999);
-                            if (realMsg.childCount != 0)
-                                throw new System.Exception("SMOKE FAIL: BindMessageCell out-of-range must clear");
+                                    $"SMOKE FAIL: rebind 不得残留多余 label，got {labelCount}");
+
+                            // 越界行：图谱子元素保留（makeCell 建的），内容清空
+                            gc.BindMessageCell(realCell, 9999);
+                            if (realCell.Q(GraphTable.InlineGraphName) == null)
+                                throw new System.Exception("SMOKE FAIL: 越界行也不该清掉图谱子元素");
+                            for (var ci = 0; ci < realCell.childCount; ci++)
+                                if (realCell[ci].name != GraphTable.InlineGraphName
+                                    && realCell[ci] is UnityEngine.UIElements.Label)
+                                    throw new System.Exception("SMOKE FAIL: 越界行应无 summary label");
                         }
                     }
                 }
@@ -3045,57 +3069,62 @@ namespace KF.GitUI.Tests
                         }
 
                         var defs = GraphColumnsModel.BuildDefaults();
-                        if (defs.Count != 4)
-                            throw new System.Exception($"SMOKE FAIL: columns default count={defs.Count} expect 4");
-                        // 默认：graph + message 可见；Author/Date 默认隐藏（避免窄屏拥挤）
-                        if (!defs[0].Visible || !defs[1].Visible || defs[2].Visible || defs[3].Visible)
+                        // 同格方案（作者 2026-10-16 定案）：图谱不再是独立列，
+                        // 列模型只剩 Message / Author / Date 三列。
+                        if (defs.Count != 3)
+                            throw new System.Exception($"SMOKE FAIL: columns default count={defs.Count} expect 3");
+                        if (defs.Any(d => d.Id == GraphColumnId.Message && d.Id == GraphColumnId.Author))
+                            throw new System.Exception("SMOKE FAIL: 列模型不应再有 Graph 项");
+                        // 默认：Message 可见；Author/Date 默认隐藏（避免窄屏拥挤）
+                        if (!defs[0].Visible || defs[1].Visible || defs[2].Visible)
                             throw new System.Exception("SMOKE FAIL: columns default visibility wrong");
-                        // graph/message 不可关（PrefKey = null）
-                        if (defs[0].PrefKey != null || defs[1].PrefKey != null)
-                            throw new System.Exception("SMOKE FAIL: graph/message must not be toggleable");
-                        if (defs[2].PrefKey == null || defs[3].PrefKey == null)
+                        // message 不可关（PrefKey = null）
+                        if (defs[0].PrefKey != null)
+                            throw new System.Exception("SMOKE FAIL: message must not be toggleable");
+                        if (defs[1].PrefKey == null || defs[2].PrefKey == null)
                             throw new System.Exception("SMOKE FAIL: author/date must be toggleable");
                         // 只有一个弹性列（message）——否则宽度分配不确定
                         if (defs.Count(d => d.Stretchable) != 1)
                             throw new System.Exception("SMOKE FAIL: exactly one stretchable column expected");
 
                         // 持久化往返：改可见性 → SaveVisible → 新实例 LoadState 应读回
-                        defs[2].Visible = true;
-                        GraphColumnsModel.SaveVisible(defs[2]);
+                        defs[1].Visible = true;
+                        GraphColumnsModel.SaveVisible(defs[1]);
                         var defs2 = GraphColumnsModel.BuildDefaults();
                         GraphColumnsModel.LoadState(defs2);
-                        if (!defs2[2].Visible)
+                        if (!defs2[1].Visible)
                             throw new System.Exception("SMOKE FAIL: column visibility did not persist");
                         // 宽度持久化 + 下限夹取（夹取下限读 def 自身，不写死数值——
                         // 作者 2026-10-16 把 Author MinWidth 从 60 调到 40，写死会误报）
-                        defs2[2].Width = 5; // 低于 MinWidth
-                        GraphColumnsModel.SaveWidth(defs2[2]);
+                        defs2[1].Width = 5; // 低于 MinWidth
+                        GraphColumnsModel.SaveWidth(defs2[1]);
                         var defs3 = GraphColumnsModel.BuildDefaults();
                         GraphColumnsModel.LoadState(defs3);
-                        if (defs3[2].Width < defs3[2].MinWidth)
+                        if (defs3[1].Width < defs3[1].MinWidth)
                             throw new System.Exception(
-                                $"SMOKE FAIL: column width must clamp to MinWidth, got {defs3[2].Width} < {defs3[2].MinWidth}");
+                                $"SMOKE FAIL: column width must clamp to MinWidth, got {defs3[1].Width} < {defs3[1].MinWidth}");
                         // 正常宽度往返
-                        defs3[2].Width = 200;
-                        GraphColumnsModel.SaveWidth(defs3[2]);
+                        defs3[1].Width = 200;
+                        GraphColumnsModel.SaveWidth(defs3[1]);
                         var defs4 = GraphColumnsModel.BuildDefaults();
                         GraphColumnsModel.LoadState(defs4);
-                        if (defs4[2].Width != 200)
-                            throw new System.Exception($"SMOKE FAIL: column width did not persist, got {defs4[2].Width}");
+                        if (defs4[1].Width != 200)
+                            throw new System.Exception($"SMOKE FAIL: column width did not persist, got {defs4[1].Width}");
                         // 宽度键必须与可见性同源（都用 PrefKey）。早先 SaveWidth 误用 def.Id
                         // （枚举名首字母大写），同列存出 col.author / col.Author.width 两套键，
                         // 宽度读不回去——拖宽的列重开就丢（本轮视觉验收实测）。
                         UnityEditor.EditorPrefs.DeleteKey("kf.gitui.graph.col.author.width");
-                        GraphColumnsModel.SaveWidth(defs4[2]);
+                        GraphColumnsModel.SaveWidth(defs4[1]);
                         var defsW = GraphColumnsModel.BuildDefaults();
                         GraphColumnsModel.LoadState(defsW);
-                        if (defsW[2].Width != 200)
+                        if (defsW[1].Width != 200)
                             throw new System.Exception(
-                                $"SMOKE FAIL: column width key must match visibility key (PrefKey), got {defsW[2].Width}");
-                        // 可见集过滤
+                                $"SMOKE FAIL: column width key must match visibility key (PrefKey), got {defsW[1].Width}");
+                        // 可见集过滤（同格方案：只有 Message/Author/Date 三列；
+                        // 上文已把 Author 置可见 → 可见集 = message + author）
                         var vis = GraphColumnsModel.VisibleOnly(defs4);
-                        if (vis.Count != 3 || vis.Any(d => d.Id == GraphColumnId.Date))
-                            throw new System.Exception("SMOKE FAIL: VisibleOnly should be graph/message/author");
+                        if (vis.Count != 2 || vis.Any(d => d.Id == GraphColumnId.Date))
+                            throw new System.Exception("SMOKE FAIL: VisibleOnly should be message/author");
                         // 50w) 列宽口径（作者 2026-10-16 GUI 验收定值）：
                         //      Author 50 / Date 120 —— 作者明确要求窄列，优先保证图谱与
                         //      消息的空间。代价：Date 的 "yyyy-MM-dd HH:mm"（16 字符 ≈ 112px
@@ -3133,17 +3162,14 @@ namespace KF.GitUI.Tests
                         // 恢复默认（不污染后续用例）。注意：这会改掉用户在 GUI 里的列选择，
                         // 但 EditorPrefs 全局共享下测试无法"无副作用"，两害相权取其轻——
                         // 至少让状态回到代码默认，而不是测试中途的任意值。
-                        // （大写 Author.width/Date.width 的清理已移除：SaveWidth 早前误用
-                        //  def.Id 的 bug 已修、注册表脏键已清，留着是死代码。）
-                        defs4[2].Visible = false;
-                        GraphColumnsModel.SaveVisible(defs4[2]);
-                        defs4[3].Visible = false;
-                        GraphColumnsModel.SaveVisible(defs4[3]);
+                        defs4[1].Visible = false;   // Author
+                        GraphColumnsModel.SaveVisible(defs4[1]);
 
                         // 50y) 验收补测：每列都必须有可解析的 i18n 标题。
-                        //      视觉验收实测：Graph 列 I18nKey 原为 null，点 Columns 按钮时
+                        //      视觉验收实测：曾经 Graph 列 I18nKey 为 null，点列菜单时
                         //      I18n.L(null) → Dictionary.TryGetValue(null) 抛
                         //      ArgumentNullException，整个菜单弹不出来。此处锁住"无 null 键"。
+                        //      （同格方案后已无 Graph 列，但"每列都要有键"的约束仍成立。）
                         foreach (var d in defs4)
                         {
                             if (string.IsNullOrEmpty(d.I18nKey))

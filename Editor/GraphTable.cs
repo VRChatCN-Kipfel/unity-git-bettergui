@@ -45,9 +45,8 @@ namespace KF.GitUI
 
         private RowPrinter printer;
         private List<GitLogEntry> log;
-        private float[] rowOffsets;   // 每行消息缩进（= 本行节点右缘），SetData 算、bindCell 读
+        private float[] rowOffsets;   // 每行图谱宽度（= 本行节点右缘 + 间距），SetData 算、bindCell 读
         private int selectedRow = -1;
-        private int graphWidthPx;
 
         /// <summary>行选中回调（参数 = 行号）。</summary>
         public event System.Action<int> RowSelected;
@@ -82,9 +81,11 @@ namespace KF.GitUI
 
         public int SelectedRow => selectedRow;
 
-        /// <summary>图谱列固定宽度（S0-1 / 契约 (a)：= 全表 maxRowWidth）。
-        /// makeItem 需要它来给 cell 容器定宽——Virtualization 前 SetData 已跑过，故有值。</summary>
-        public float GraphColumnWidthPx => graphWidthPx;
+        /// <summary>
+        /// 某行的图谱子元素宽度（= 本行节点右缘 + 文本间距）。同格方案下没有"列宽"，
+        /// 每行自己算；宽行只影响自己，不把别的行推右。
+        /// </summary>
+        public float RowGraphWidthPx(int row) => RowOffsetPx(row);
 
         /// <summary>命中区当前条目数（public 供 Tests/GitSmokeTest 断言泄漏回归）。
         /// 该值应在每次重绘后与「本次绘制的箭头数」相等，不随重绘次数增长。</summary>
@@ -189,42 +190,30 @@ namespace KF.GitUI
             selectedRow = -1;
             refsByCommit = refsByCommitMap; // S0-1：cell 构建（BuildMessageCell）也要读分组 refs
 
-            // 图谱列宽度/缩进 = "行内槽位"口径（JetBrains per-cell graphWidth：每行按需压缩，
-            // 不存在的泳道不占宽；全局 lane 只用于排序/着色——即用户要求的"实时计算需要占据的泳道"）
-            var maxWidth = 1;
-            for (var r = 0; r < printer.Rows; r++)
-                if (printer.RowWidth(r) > maxWidth) maxWidth = printer.RowWidth(r);
-            // L4 / S3-7：列宽上限（JetBrains GraphCommitCellUtil.kt:14-33 的
-            // min(MAX_GRAPH_WIDTH, recommendedWidth)）。没有上限时，一条有 14 个并行分支的
-            // 宽行会把「所有行」的消息列推得极右——而绝大多数行只占 1-2 个泳道。
+            // 每行图谱宽度 = "行内槽位"口径（JetBrains per-cell graphWidth：每行按需压缩，
+            // 不存在的泳道不占宽；全局 lane 只用于排序/着色）。
             //
-            // 作者 2026-10-16 GUI 验收：LaneWidth 16（JetBrains 口径）、上限 12 泳道。
-            // 超限的泳道**不撑列**，由 PaintRow 的位置钳制收进列内（见 clampedLanes）。
+            // 同格方案（作者 2026-10-16 GUI 验收最终定案）下**没有"列宽"**了——
+            // 图谱是 message cell 内的子元素，宽度按本行泳道数走、消息紧跟其后。
+            // 这消除了旧独立列的两个顽疾：整列统一宽度与 per-row 缩进冲突、
+            // 列裁剪把超宽行的边切掉（表现为"边延伸一半就断"）。
             clampedLanes = MaxGraphLanes < 1 ? 1 : MaxGraphLanes;
-            if (maxWidth > clampedLanes) maxWidth = clampedLanes;
-            graphWidthPx = (int)(LaneWidth * maxWidth) + GraphColumnPaddingPx;
-
-            // 每行的消息缩进（= 本行节点右缘）：文字贴合节点用。提成字段是因为
-            // PopulateMessageCell（bindCell 路径）要读它，而那是另一个方法。
             rowOffsets = new float[log.Count];
             for (var r = 0; r < printer.Rows; r++)
             {
-                // 与列宽同一口径夹取：超上限的行其消息缩进也不得超过列宽
                 var w = printer.RowWidth(r);
+                // 上限保护：超过上限的泳道由 LaneX 钳制到最右一格，宽度口径保持一致
                 if (w > clampedLanes) w = clampedLanes;
-                rowOffsets[r] = w * LaneWidth + 2;
+                rowOffsets[r] = w * LaneWidth + GraphTextGapPx;
             }
 
-            // 命中区的权威清空点在 PaintGraph 入口（每次重绘重建）。
+            // 命中区的权威清空点在 PaintRow 入口（每次重绘重建）。
             // 此处再清一次是为消除「SetData 之后、首次重绘之前」的时间窗：
             // 该窗口内若有代码读 arrowHits，不应看到上一批数据的残留。
             arrowHits.Clear();
-            // S0-1 批3：旧渲染路径已整体移除（原 Clear/Add(graphColumn)/逐行物化
-            // VisualElement + Label + PaintGraph 全表绘制）。GraphTable 现在只作
-            // 数据/几何提供者：SetData 算 graphWidthPx / rowOffsets / 清命中区，
-            // 行的创建与绘制由 MultiColumnListView 的 makeCell/bindCell 走
-            // BuildGraphCell / BuildMessageCell 完成。
-            // 契约 §3：旧路径彻底删除、不留回退开关（作者 2026-10-14 拍板）。
+            // 数据/几何提供者：SetData 算 rowOffsets / 清命中区；行的创建与绘制由
+            // MultiColumnListView 的 makeCell/bindCell 走 AttachInlineGraph /
+            // BindMessageCell 完成（图谱与消息同格）。
             MarkDirtyRepaint();
         }
 
@@ -278,30 +267,6 @@ namespace KF.GitUI
         }
 
         /// <summary>
-        /// 图谱列 cell（S0-1 / 契约 (a) 方案）：绘制该行的节点 + 在途边，用**行内相对坐标**。
-        /// 原 PaintGraph 用全表绝对坐标（r * RowHeight）；cell 内每行都是独立元素，
-        /// y 从 0 起算。边仍画到邻行中心（y = ±RowHeight/2），故在视觉上与邻行衔接。
-        /// </summary>
-        public VisualElement BuildGraphCell(int index)
-        {
-            var cell = new VisualElement();
-            cell.name = "graph-cell";
-            cell.style.height = RowHeight;
-            cell.style.width = graphWidthPx;
-            cell.style.position = Position.Relative;
-            // 数据填充与几何绘制分离：generateVisualContent 在每次复用/重绘时跑，
-            // 读的是当前 index（闭包），故必须确保 index 不会因复用而变化——
-            // 调用方（bindItem）每次都会新建 cell，不跨行复用，故闭包安全。
-            var rowIndex = index;
-            // L6/L7 / S3-7：行级底色（选中 > hover）。MultiColumnListView 没有"行根"元素，
-            // 两列各是一个 cell，故两处都上底色才能拼出整行效果。
-            ApplyRowBackground(cell, rowIndex);
-            cell.generateVisualContent += mgc => PaintRow(mgc, rowIndex);
-            cell.RegisterCallback<ClickEvent>(ev => OnGraphCellClicked(ev, rowIndex));
-            return cell;
-        }
-
-        /// <summary>
         /// L7 / S3-7 行型态底色决策（纯函数可断言；JetBrains VcsLogGraphTable.java:773-777
         /// + MergeCommitsHighlighter / CurrentBranchHighlighter 语义合并而来的三态）。
         /// 优先级：选中 > hover > merge 灰 > 当前分支底 > 无色。
@@ -338,14 +303,45 @@ namespace KF.GitUI
         }
 
         /// <summary>
-        /// 消息列 cell（S0-1）：refs 分组 chip + "ShortID Summary"。
-        /// 与原 SetData 内的行构建逻辑同源，抽出来供 MultiColumnListView 的
-        /// message Column 逐行调用。
+        /// **行内图谱**：在 message cell 内建图谱子元素并挂一次性绘制回调
+        /// （JetBrains GraphCommitCellRenderer 同格方案 —— 图谱与消息在同一 cell，
+        /// 图谱宽度按**本行**泳道数走，天然实现 per-row 缩进，无需独立列）。
+        ///
+        /// 为何不再用独立 Graph 列（作者 2026-10-16 GUI 验收最终定案）：
+        /// 独立列的宽度是"整列统一"的，与"每行缩进不同"的需求天然冲突；
+        /// 且列裁剪会把超宽行的图谱切掉（表现为边延伸一半就断）。
+        /// 同格后图谱只吃本行所需宽度、消息紧跟其后，两个问题一起消失。
+        ///
+        /// 只在 makeCell 调一次：cell 会跨行复用，绘制回调若在 bindCell 里挂
+        /// 会随滚动无限累积（既泄漏又每帧重复绘制）。行号从 userData 读。
+        /// </summary>
+        public void AttachInlineGraph(VisualElement cell)
+        {
+            var g = new VisualElement { name = InlineGraphName };
+            g.style.height = RowHeight;
+            g.style.flexShrink = 0f;                    // 宽度按行给定，不参与压缩
+            g.style.marginRight = GraphTextGapPx;       // 图谱与 refs/文本的间距
+            g.generateVisualContent += mgc => PaintRow(mgc, CellRow(g));
+            // 图谱区域也要能点（命中长边箭头 / 选中本行）——与消息区同一套语义
+            g.RegisterCallback<ClickEvent>(ev => OnGraphCellClicked(ev, CellRow(g)));
+            cell.Insert(0, g);                           // 永远是最左子元素
+        }
+
+        /// <summary>行内图谱子元素的 name（bindCell 靠它取回并设宽度）。</summary>
+        public const string InlineGraphName = "inline-graph";
+
+        /// <summary>图谱与 refs/文本之间的间距（JetBrains GRAPH_TEXT_GAP=2，略放至 4）。</summary>
+        public const int GraphTextGapPx = 4;
+
+        /// <summary>
+        /// 消息列 cell（含行内图谱）：图谱子元素 + refs 分组 chip + "ShortID Summary"。
+        /// 供测试构造独立样本。
         /// </summary>
         public VisualElement BuildMessageCell(int index)
         {
             var row = new VisualElement();
-            PopulateMessageCell(row, index);
+            AttachInlineGraph(row);
+            BindMessageCell(row, index);
             return row;
         }
 
@@ -356,27 +352,34 @@ namespace KF.GitUI
         /// </summary>
         public void BindMessageCell(VisualElement element, int index)
         {
+            // 行内图谱：只更新宽度与行号，**不重建**（绘制回调由 makeCell 挂一次）
+            var g = element.Q(InlineGraphName);
+            if (g != null)
+            {
+                g.userData = index;
+                // 本行图谱宽度 = 本行泳道所需（per-row graphWidth）。这正是同格方案的
+                // 价值：每行按需，宽行不会把别的行推右。
+                g.style.width = RowOffsetPx(index);
+                g.MarkDirtyRepaint();
+            }
             PopulateMessageCell(element, index);
         }
 
         private void PopulateMessageCell(VisualElement row, int index)
         {
-            // 复用先清：清掉上一行的 chip/label。清的是子元素，挂在 row 自身的
-            // 事件回调（点击/右键）不受影响——它们由 AttachMessageCellHooks 在
-            // makeCell 阶段一次性挂好（反复挂会叠加 manipulator）。
-            row.Clear();
+            // 复用先清：清掉上一行的 chips/label，**但保留行内图谱子元素**——
+            // 它由 makeCell 建、绘制回调只挂一次，清掉就再也画不出来。
+            for (var i = row.childCount - 1; i >= 0; i--)
+            {
+                if (row[i].name == InlineGraphName) continue;
+                row.RemoveAt(i);
+            }
             row.style.flexDirection = FlexDirection.Row;
             row.style.height = RowHeight;
             row.style.alignItems = Align.Center;
             ApplyRowBackground(row, index);
             if (index < 0 || index >= (log?.Count ?? 0)) return;
             var e = log[index];
-
-            // 文字贴合节点（作者 2026-10-16 GUI 验收要求，JetBrains per-cell graphWidth
-            // 语义：cd4d494「图谱列紧凑化」的同格机制）。两列拆分后该机制一度失效
-            // （rowOffsets 算了没人用），此处接回：消息文字按**本行节点右缘**缩进，
-            // 于是文字紧贴各自节点，而非整列从图谱列右缘齐排。
-            row.style.paddingLeft = RowOffsetPx(index);
 
             if (refsByCommit != null && refsByCommit.TryGetValue(e.CommitID, out var refs))
             {
@@ -397,16 +400,6 @@ namespace KF.GitUI
         }
 
         /// <summary>
-        /// makeCell 用：给图谱 cell 挂**一次性**绘制回调与点击，行号从 userData 读。
-        /// 绘制回调必须在 makeCell 挂且只挂一次——cell 会跨行复用，若在 bindCell 里
-        /// <c>+=</c> 会随滚动无限累积（既泄漏又每帧重复绘制）。
-        /// </summary>
-        public void AttachGraphCellHooks(VisualElement cell)
-        {
-            cell.generateVisualContent += mgc => PaintRow(mgc, CellRow(cell));
-            cell.RegisterCallback<ClickEvent>(ev => OnGraphCellClicked(ev, CellRow(cell)));
-        }
-
         /// <summary>
         /// makeCell 用：给消息 cell 挂**一次性**事件（点击选中 + 右键菜单）。
         /// 同理不可在 bindCell 反复挂——<c>GitContextMenu.Attach</c> 每次都
@@ -426,36 +419,20 @@ namespace KF.GitUI
         /// <summary>从 cell 的 userData 读行号（bindCell 每次更新它）。</summary>
         private static int CellRow(VisualElement cell) => cell.userData is int r ? r : -1;
 
-        /// <summary>该行消息文字的缩进（px）= 本行节点右缘。越界/未 SetData 时 0。</summary>
+        /// <summary>该行图谱宽度（px）= 本行节点右缘 + 文本间距。越界/未 SetData 时 0。</summary>
         private float RowOffsetPx(int row)
         {
             if (rowOffsets == null || row < 0 || row >= rowOffsets.Length) return 0f;
             return rowOffsets[row];
         }
 
-        /// <summary>
-        /// bindCell 用：就地配置**已创建**的图谱 cell。
-        /// 之所以不能像初版那样"把 <see cref="BuildGraphCell"/> 的返回值拷子元素进来"：
-        /// 那个返回元素自身**没有任何子元素**——它靠自己的 generateVisualContent 自绘，
-        /// 拷子元素等于把绘制回调一并丢弃，结果是图谱列整列空白
-        /// （本次视觉验收发现的根因）。
-        /// </summary>
-        public void BindGraphCell(VisualElement element, int index)
-        {
-            element.userData = index;
-            element.style.width = graphWidthPx;
-            element.style.height = RowHeight;
-            ApplyRowBackground(element, index);
-            element.MarkDirtyRepaint();
-        }
-
         private Dictionary<string, List<GitSession.GitRefInfo>> refsByCommit;
 
         /// <summary>
-        /// 泳道号 → cell 内 x 坐标（行内相对）。**钳制到 [0, clampedLanes-1]**：
-        /// 没有 collapsing 引擎时，泳道数可能超过列宽上限，若照原样计算就会画到
-        /// 列外被 cell 裁掉——表现为"边向右延伸后硬切断"（作者 GUI 验收所见）。
-        /// 钳制后超限泳道挤在最右一列，虽密集但不再是破线；
+        /// 泳道号 → 图谱子元素内 x 坐标（行内相对）。**钳制到 [0, clampedLanes-1]**：
+        /// 没有 collapsing 引擎时，泳道数可能超过上限；超出时若不钳制会画到
+        /// 图谱子元素之外被裁掉——表现为"边延伸一半就断"（作者 GUI 验收所见）。
+        /// 钳制后超限泳道挤在最右一格，虽密集但不再是破线；
         /// 用户可提高 kf.gitui.graph.maxLanes 让它们展开。
         /// </summary>
         private float LaneX(int lanePos)

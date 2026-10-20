@@ -2077,22 +2077,15 @@ namespace KF.GitUI
         {
             switch (def.Id)
             {
-                case GraphColumnId.Graph:
-                    // 绘制回调只在 makeCell 挂一次（cell 跨行复用，bindCell 里 += 会累积）；
-                    // bindCell 只改 userData 行号 + 宽度/底色 + 请求重绘。
-                    col.makeCell = () =>
-                    {
-                        var cell = new VisualElement { name = "graph-cell" };
-                        graphTable.AttachGraphCellHooks(cell);
-                        return cell;
-                    };
-                    col.bindCell = (element, row) => graphTable.BindGraphCell(element, row);
-                    break;
                 case GraphColumnId.Message:
+                    // 同格方案（作者 2026-10-16 定案）：Message 列 cell 内**含图谱子元素**。
+                    // makeCell 建 cell + 挂一次性事件 + 插图谱子元素（回调只挂一次，
+                    // cell 跨行复用不会累积）；bindCell 更新图谱宽度/行号并填充 chip+文本。
                     col.makeCell = () =>
                     {
                         var cell = new VisualElement { name = "message-cell" };
                         graphTable.AttachMessageCellHooks(cell);
+                        graphTable.AttachInlineGraph(cell);
                         return cell;
                     };
                     col.bindCell = (element, row) => graphTable.BindMessageCell(element, row);
@@ -2241,33 +2234,26 @@ namespace KF.GitUI
                     // Graph 列不给列头：列宽固定、不可拖、无排序，一个被截断的
                     // "Gr..." 纯属噪音（作者 GUI 验收指出可删）。Message/Author/Date
                     // 仍保留列头（它们有实际宽度且可显隐）。
-                    title = def.Id == GraphColumnId.Graph
-                        ? string.Empty
-                        : (def.I18nKey == null ? string.Empty : I18n.L(def.I18nKey)),
+                    title = def.I18nKey == null ? string.Empty : I18n.L(def.I18nKey),
                     stretchable = def.Stretchable,
                 };
                 // 宽度分配（作者 GUI 验收多轮实测，非猜测）：
                 //   不设 width              → Author/Date 各只分到约 40px，文本被裁
-                //   stretchable 列 Length(0) → 图谱列超宽、Message 被挤成缝
-                //   stretchable 列 Length.Auto() → **Message 整列消失**
-                // 结论：弹性列（message）完全不碰 width，让 UITK 按 stretchable 吃剩余。
+                //   stretchable 列 Length(0) → 弹性列被挤成缝
+                //   stretchable 列 Length.Auto() → **弹性列整列消失**
+                // 结论：弹性列（message）完全不碰 width，让 UITK 按 stretchable 吃剩余；
+                // 非弹性列（Author/Date）给死宽度。
                 //
-                // Graph 列也不设 col.width：它的宽度由 cell 自己的 style.width
-                // （= GraphTable.GraphColumnWidthPx，按泳道数自适应）决定。模型里的
-                // DefaultWidth 若设到 Column 上会把 cell 夹住——作者 GUI 验收所见
-                // "改了 LaneWidth 仍窄"正是这个原因（两个宽度源打架）。
-                //
-                // 一律显式 resizable=false：Column.resizable **默认为 true**，
-                // 即 UITK 默认允许拖动列边界。作者 GUI 验收明确"不需要拖动、
-                // 自适应即可，拖动反而遮挡"（实测确实可拖，故此处必须显式关）。
-                // （订正：早前注释称"resizable 存在但被忽略"，系据"无 width-changed
-                //  事件"误推；作者实测证明拖拽可用。）
-                if (!def.Stretchable && def.Id != GraphColumnId.Graph)
+                // 注：同格方案下已无 Graph 列，不再需要"Graph 列不设 width"的特例
+                // （它的宽度由行内图谱子元素自己决定）。
+                if (!def.Stretchable)
                 {
                     col.width = def.Width;
                     col.minWidth = def.MinWidth;
                     col.maxWidth = 600;
                 }
+                // 显式关掉列边界拖拽（Column.resizable 默认为 true，UITK 默认可拖）——
+                // 作者 GUI 验收：自适应即可，拖动反而遮挡。
                 col.resizable = false;
                 BindColumn(col, def);
                 columns.Add(col);
@@ -2510,15 +2496,13 @@ namespace KF.GitUI
                 var col = new Column
                 {
                     name = def.Id + "-col",
-                    // Graph 列不给列头（理由见 RebuildGraphColumns 内同处注释）
-                    title = def.Id == GraphColumnId.Graph
-                        ? string.Empty
-                        : (def.I18nKey == null ? string.Empty : I18n.L(def.I18nKey)),
+                    title = def.I18nKey == null ? string.Empty : I18n.L(def.I18nKey),
                     stretchable = def.Stretchable,
                 };
                 // 宽度分配见 RebuildGraphColumns 里的实测结论：
-                // 弹性列不碰 width；Graph 列也不碰（由 cell 的 style.width 自适应决定）。
-                if (!def.Stretchable && def.Id != GraphColumnId.Graph)
+                // 弹性列不碰 width；非弹性列给死宽度。
+                // （同格方案下已无 Graph 列，无需"Graph 不设 width"的特例。）
+                if (!def.Stretchable)
                 {
                     col.width = def.Width;
                     col.minWidth = def.MinWidth;

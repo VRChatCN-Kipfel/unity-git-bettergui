@@ -7,10 +7,13 @@ using UnityEditor;
 
 namespace KF.GitUI
 {
-    /// <summary>列标识（顺序即默认列序）。</summary>
+    /// <summary>
+    /// 列标识（顺序即默认列序）。
+    /// 注意：**没有 Graph 项**——同格方案下图谱是 Message 列 cell 内的子元素，
+    /// 不是独立列（见 GraphTable.AttachInlineGraph 的说明）。
+    /// </summary>
     public enum GraphColumnId
     {
-        Graph,
         Message,
         Author,
         Date,
@@ -48,20 +51,12 @@ namespace KF.GitUI
             {
                 new GraphColumnDef
                 {
-                    // I18nKey 必须给值：ShowColumnsMenu 要对每列出菜单标签，而 I18n.L(null)
-                    // 会抛 ArgumentNullException（本次视觉验收：点 Columns 直接崩）。
-                    // GraphColumnTitle 这个键本就存在且此前无人使用——属漏接，不是新增。
-                    //
-                    // DefaultWidth/MinWidth 对 Graph 列**不参与布局**：它的列宽由
-                    // GraphTable.GraphColumnWidthPx（26px/泳道 + 10，按泳道数自适应）
-                    // 决定，GitWindow 特意不给 Graph 列设 col.width（否则会把 cell 夹住）。
-                    // 此处保留数值仅供列菜单显示与 SaveWidth 兜底。
-                    Id = GraphColumnId.Graph, PrefKey = null, I18nKey = I18n.Keys.GraphColumnTitle,
-                    DefaultVisible = true, Stretchable = false, DefaultWidth = 114, MinWidth = 48,
-                },
-                new GraphColumnDef
-                {
-                    Id = GraphColumnId.Message, PrefKey = null, I18nKey = "graph.messageColumnTitle",
+                    // 同格方案（作者 2026-10-16 GUI 验收定案）：图谱不再独占一列，而是
+                    // Message 列 cell 内的一个子元素，宽度按本行泳道数走。
+                    // 故 GraphColumnId.Graph 已从列模型移除——它不再是"列"，
+                    // 也就没有显隐/宽度可调（独立列曾导致"整列统一宽度与 per-row 缩进
+                    // 冲突"和"列裁剪切断超宽行的边"两个问题）。
+                    Id = GraphColumnId.Message, PrefKey = null, I18nKey = I18n.Keys.MessageColumnTitle,
                     DefaultVisible = true, Stretchable = true, DefaultWidth = 320, MinWidth = 80,
                 },
                 new GraphColumnDef

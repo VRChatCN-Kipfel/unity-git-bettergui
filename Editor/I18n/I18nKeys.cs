@@ -151,7 +151,6 @@ namespace KF.GitUI
         public const string MultiSelectHint = "graph.multiSelectHint";
         public const string NavBack = "graph.navBack";
         public const string NavForward = "graph.navForward";
-        public const string GraphColumnTitle = "graph.columnTitle";
         public const string MessageColumnTitle = "graph.messageColumnTitle";
         public const string AuthorColumnTitle = "graph.authorColumnTitle";
         public const string DateColumnTitle = "graph.dateColumnTitle";
