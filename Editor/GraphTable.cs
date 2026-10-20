@@ -136,7 +136,10 @@ namespace KF.GitUI
                 AppendArrowHitsForRow(r);
         }
 
-        /// <summary>把某一行的长边箭头命中区加入（坐标 = 行内相对，y 以行中心为 0）。</summary>
+        /// <summary>
+        /// 把某一行的长边箭头命中区加入。坐标统一为**行内相对**（x = 图谱区 x，
+        /// y ∈ [0, RowHeight)），与 GraphOverlay 的浮层坐标换算后做命中判定。
+        /// </summary>
         private void AppendArrowHitsForRow(int r)
         {
             foreach (var e in printer.GetEdgesInRow(r))
@@ -144,11 +147,65 @@ namespace KF.GitUI
                 if (e.Kind != RowPrinter.RenderKind.ArrowDown && e.Kind != RowPrinter.RenderKind.ArrowUp)
                     continue;
                 var fromNode = e.IsDown ? e.UpNode : e.DownNode;
-                var x1 = LaneWidth * (fromNode == r ? printer.GetNodePosition(r) : e.FromPosition) + LaneWidth / 2f;
-                var y1 = RowHeight / 2f; // 行内相对坐标（cell 模式）
+                var x1 = LaneX(fromNode == r ? printer.GetNodePosition(r) : e.FromPosition);
+                // 箭头画在线段中点（见 GraphGeometry.Build：Down → 行中心 + 半格，
+                // Up → 行中心 - 半格），命中区必须跟绘制位置一致，否则点不中。
+                var cy = e.Kind == RowPrinter.RenderKind.ArrowDown
+                    ? RowHeight * 0.5f + RowHeight * 0.5f
+                    : RowHeight * 0.5f - RowHeight * 0.5f;
                 var tgt = e.Kind == RowPrinter.RenderKind.ArrowDown ? e.DownNode : e.UpNode;
-                arrowHits.Add(new ArrowHit { Area = new Rect(x1 - 7f, y1 - 7f, 14f, 14f), TargetRow = tgt, Row = r });
+                arrowHits.Add(new ArrowHit
+                {
+                    Area = new Rect(x1 - 7f, cy - 7f, 14f, 14f),
+                    TargetRow = tgt,
+                    Row = r,
+                });
             }
+        }
+
+        /// <summary>浮层坐标 → 行号（越界返回 -1）。供 GraphOverlay 判断点击落在哪一行。</summary>
+        public int OverlayRowAt(Vector2 localPos, float originY, float scrollOffset)
+        => RowAtContentY(localPos.y - originY + scrollOffset);
+
+        /// <summary>
+        /// 内容坐标 y（相对内容顶部）→ 行号，越界返回 -1。
+        /// 注意必须**先判负再取整**：C# 的 (int) 对负数截断向零，
+        /// rel = -16 时 (int)(-16f / 22f) = 0 —— 会把表头区误判成第 0 行
+        /// （点击表头就选中第一行，冒烟 40z7 实测抓到）。
+        /// </summary>
+        private int RowAtContentY(float rel)
+        {
+            var total = log?.Count ?? 0;
+            if (total == 0 || rel < 0f) return -1;
+            var row = (int)(rel / RowHeight);
+            return row < total ? row : -1;
+        }
+
+        /// <summary>
+        /// 浮层点击入口（GraphOverlay 调用）：把浮层局部坐标换算成「行号 + 行内 y」，
+        /// 先判是否点中长边箭头（命中则跳转对端提交），否则选中该行。
+        /// </summary>
+        /// <param name="localPos">浮层局部坐标（y=0 为列表顶边，已含表头偏移）。</param>
+        /// <param name="originY">可见区第一行中心在浮层坐标系中的 y。</param>
+        /// <param name="scrollOffset">当前滚动位移。</param>
+        public void HandleOverlayClick(Vector2 localPos, float originY, float scrollOffset)
+        {
+            var rel = localPos.y - originY + scrollOffset;   // 相对内容顶部的像素
+            var row = RowAtContentY(rel);                    // 统一走带负值守卫的换算
+            if (row < 0) return;
+
+            // 只为这一行生成命中区（虚拟化：不做全表），坐标换算到行内
+            arrowHits.RemoveAll(h => h.Row == row);
+            AppendArrowHitsForRow(row);
+            var rowLocal = new Vector2(localPos.x, rel - row * RowHeight);
+            var target = HitTestArrow(arrowHits, rowLocal);
+            if (target >= 0)
+            {
+                Select(target);
+                ArrowClicked?.Invoke(target);
+                return;
+            }
+            Select(row);
         }
 
         /// <summary>
@@ -164,41 +221,7 @@ namespace KF.GitUI
         {
         }
 
-        /// <summary>点击图谱列：先命中长边箭头（跳转对端提交），否则按行高选中该行。
-        /// 旧渲染路径用（graphColumn 全表覆盖层）。</summary>
-        private void OnGraphClicked(ClickEvent ev)
-        {
-            var pos = ev.localPosition;
-            var arrowTarget = HitTestArrow(arrowHits, pos);
-            if (arrowTarget >= 0)
-            {
-                Select(arrowTarget);
-                ArrowClicked?.Invoke(arrowTarget);
-                return;
-            }
-            var row = (int)(pos.y / RowHeight);
-            if (row >= 0 && row < (log?.Count ?? 0)) Select(row);
-        }
 
-        /// <summary>
-        /// cell 模式点击（S0-1）：该 cell 自己就是一行，坐标已是行内相对，
-        /// 故先按行号生成本行命中区（虚拟化：只为可见行生成），再命中判定。
-        /// </summary>
-        private void OnGraphCellClicked(ClickEvent ev, int row)
-        {
-            if (row < 0 || row >= (log?.Count ?? 0)) return;
-            // 只为这一行生成命中区（按需，不做全表）
-            arrowHits.RemoveAll(h => h.Row == row);
-            AppendArrowHitsForRow(row);
-            var arrowTarget = HitTestArrow(arrowHits, ev.localPosition);
-            if (arrowTarget >= 0)
-            {
-                Select(arrowTarget);
-                ArrowClicked?.Invoke(arrowTarget);
-                return;
-            }
-            Select(row);
-        }
 
         public void SetData(List<GitLogEntry> commits, RowPrinter rowPrinter,
             Dictionary<string, List<GitSession.GitRefInfo>> refsByCommitMap = null)

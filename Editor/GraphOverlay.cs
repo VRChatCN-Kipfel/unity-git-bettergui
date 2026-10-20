@@ -64,9 +64,30 @@ namespace KF.GitUI
             style.top = 0f;
             style.right = 0f;
             style.bottom = 0f;
-            pickingMode = PickingMode.Ignore;
+            // 可拾取：图谱区要能点中长边箭头（跳转对端提交）与选中行。
+            // 之前设 Ignore 让点击穿透到 message cell——那样箭头永远点不到
+            // （GraphTable.OnGraphCellClicked 已随 cell 内图谱一起删除）。
+            pickingMode = PickingMode.Position;
+            RegisterCallback<ClickEvent>(OnClick);
 
             generateVisualContent += OnGenerate;
+        }
+
+        /// <summary>
+        /// 点击：只在**图谱宽度内**响应（否则会吞掉右侧消息文字的点击，
+        /// 导致选中/右键在文字区失效）。交给 GraphTable 判定：
+        /// 箭头 → 跳转对端提交；否则 → 选中该行。
+        /// </summary>
+        private void OnClick(ClickEvent ev)
+        {
+            if (table == null) return;
+            var offset = CurrentOffset();
+            if (float.IsNaN(offset)) offset = 0f;
+            // 该行图谱右缘：超出则视为点在文字区，不处理（冒泡给 message cell）
+            var row = table.OverlayRowAt(ev.localPosition, ListOriginY(), offset);
+            if (row < 0) return;
+            if (ev.localPosition.x > table.RowGraphWidthPx(row)) return;
+            table.HandleOverlayClick(ev.localPosition, ListOriginY(), offset);
         }
 
         public void Start()

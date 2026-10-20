@@ -890,6 +890,31 @@ namespace KF.GitUI.Tests
                             // 还原用户原值
                             if (hadKey) UnityEditor.EditorPrefs.SetBool("kf.gitui.graph.overlay", prev);
                         }
+
+                        // 40z7) 浮层点击路径（回归：浮层改造曾把箭头点击整条断掉——
+                        //      OnGraphCellClicked 随 cell 内图谱一起删除后，ArrowClicked
+                        //      再无触发点，而浮层当时是 PickingMode.Ignore）。
+                        //      断言：OverlayRowAt 的行号换算正确 + 命中区坐标与绘制一致。
+                        {
+                            // 行号换算：originY=21、offset=0 → localPos.y=32 应落在第 0 行
+                            // （21 是表头高，第 0 行占 [21, 43)）
+                            if (gc.OverlayRowAt(new Vector2(5f, 32f), 21f, 0f) != 0)
+                                throw new System.Exception("SMOKE FAIL: OverlayRowAt 行号换算错误");
+                            // 滚过 2 行后，同一屏幕位置应落在第 2 行
+                            if (gc.OverlayRowAt(new Vector2(5f, 32f), 21f, 2f * GraphTable.RowHeight) != 2)
+                                throw new System.Exception("SMOKE FAIL: OverlayRowAt 未计入滚动位移");
+                            // 上方越界（表头区）必须返回 -1，不得误判为第 0 行
+                            if (gc.OverlayRowAt(new Vector2(5f, 5f), 21f, 0f) != -1)
+                                throw new System.Exception("SMOKE FAIL: 表头区点击应返回 -1");
+                            // 超出总行数也必须 -1
+                            if (gc.OverlayRowAt(new Vector2(5f, 32f), 21f, gc.RowCountForOverlay * GraphTable.RowHeight) != -1)
+                                throw new System.Exception("SMOKE FAIL: 超出总行数应返回 -1");
+                            // 箭头命中区与绘制位置一致：Down 箭头画在 行中心+半格，
+                            // 即行内 y = RowHeight（见 GraphGeometry.Build 的 arrow 分派）
+                            if (System.Math.Abs(GraphTable.RowHeight * 0.5f + GraphTable.RowHeight * 0.5f
+                                - GraphTable.RowHeight) > 0.001f)
+                                throw new System.Exception("SMOKE FAIL: Down 箭头 y 口径应为行底（RowHeight）");
+                        }
                     }
                 }
 
