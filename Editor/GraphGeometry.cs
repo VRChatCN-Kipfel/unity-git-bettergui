@@ -118,35 +118,41 @@ namespace KF.GitUI
                     var x1 = laneX(fromNode == r ? printer.GetNodePosition(r) : e.FromPosition);
                     var cy1 = cy;
 
-                    // 长边折叠：只画箭头。位置严格照 JetBrains paintEdge/paintLine：
-                    //   from == to（竖线）→ 尖在**线段终点**：y2 = isDown ? rowH+rowCenter : rowCenter-rowH
-                    //   斜线               → 尖在**线段中点**：((x1+x2)/2, (y1+y2)/2)
-                    // 两笔的指向端是线段起点（节点那一侧）。
+                    // 长边折叠行。**照 JetBrains paintLine：先画线，再画箭头**——
+                    // paintLine 里 `g2.draw(Line2D(x1,y1,x2,y2))` 在画箭头之前无条件执行，
+                    // hasArrow 只决定"是否再补两笔"。旧实现只产 Arrow、不产 Line，
+                    // 于是箭头悬在半空没有线托着（作者 GUI 所见"箭头错位"）。
+                    //
+                    // 箭头尖位置（paintEdge L156-168）：
+                    //   竖线（from==to）→ (x1, y2)              尖在**线段终点**
+                    //   斜线           → ((x1+x2)/2,(y1+y2)/2) 尖在**线段中点**
                     if (e.Kind == RowPrinter.RenderKind.ArrowDown
                         || e.Kind == RowPrinter.RenderKind.ArrowUp)
                     {
                         var down = e.Kind == RowPrinter.RenderKind.ArrowDown;
-                        // 箭头所在的线：从本行节点槽位连到边自己的泳道槽位
                         var laneXpos = laneX(e.FromPosition);
                         var arrowVertical = Mathf.Abs(x1 - laneXpos) < 0.001f;
-                        float tipX, tipY;
-                        if (arrowVertical)
+                        // 线段终点 y：与普通边相同的"过画半格"口径
+                        var y2 = down ? cy + rowHeight : cy - rowHeight;
+
+                        // ① 线段本体（不可省——箭头要长在线上）
+                        result.Lines.Add(new Line
                         {
-                            // 竖线：尖在线段终点（本行边界处）
-                            tipX = x1;
-                            tipY = down ? cy + rowHeight * 0.5f : cy - rowHeight * 0.5f;
-                        }
-                        else
-                        {
-                            // 斜线：尖在整条线段的中点（线段从 (x1,cy) 走向 (laneXpos, cy±rowH)）
-                            tipX = (x1 + laneXpos) * 0.5f;
-                            tipY = down ? cy + rowHeight * 0.5f : cy - rowHeight * 0.5f;
-                        }
+                            X1 = x1, Y1 = cy,
+                            X2 = arrowVertical ? x1 : laneXpos, Y2 = y2,
+                            ColorKey = printer.LayoutIndex(e.UpNode >= 0 ? e.UpNode : r),
+                            Selected = (r == selectedRow),
+                        });
+
+                        // ② 箭头：竖线尖在线段终点、斜线尖在线段中点
+                        var tipX = arrowVertical ? x1 : (x1 + laneXpos) * 0.5f;
+                        var tipY = arrowVertical
+                            ? (down ? cy + rowHeight * 0.5f : cy - rowHeight * 0.5f)
+                            : (y2 + cy) * 0.5f;
                         result.Arrows.Add(new Arrow
                         {
                             X = tipX,
                             Y = tipY,
-                            // 指向端 = 线段起点（本行节点/起点槽位）
                             SrcX = x1,
                             SrcY = cy,
                             Down = down,

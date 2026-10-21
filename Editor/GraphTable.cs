@@ -470,15 +470,36 @@ namespace KF.GitUI
         /// <summary>
         /// 图谱区点击（行内相对坐标）：命中长边箭头则跳转对端提交并返回 true，
         /// 否则返回 false（由调用方走普通选中）。
+        ///
+        /// **必须在内容坐标里判定**：箭头尖正好落在行边界（y = 0 或 RowHeight），
+        /// 用行内 [0,RowHeight) 划分会把边界上的箭头归给相邻行，导致
+        /// "箭头看得见却点不中"。故把本行坐标换算成内容坐标（+ row*RowHeight），
+        /// 并在**本行 ±1** 范围内生成命中区，取最近的一个。
         /// </summary>
         private bool HandleRowGraphClick(Vector2 rowLocal, int row)
         {
-            arrowHits.RemoveAll(h => h.Row == row);
-            AppendArrowHitsForRow(row);
-            var target = HitTestArrow(arrowHits, rowLocal);
-            if (target < 0) return false;
-            Select(target);
-            ArrowClicked?.Invoke(target);
+            var contentPos = new Vector2(rowLocal.x, rowLocal.y + row * RowHeight);
+            var total = printer?.Rows ?? 0;
+            var lo = Math.Max(0, row - 1);
+            var hi = Math.Min(total - 1, row + 1);
+            for (var hr = lo; hr <= hi; hr++)
+            {
+                arrowHits.RemoveAll(h => h.Row == hr);
+                AppendArrowHitsForRow(hr);
+            }
+            var best = -1;
+            var bestDist = float.MaxValue;
+            for (var i = 0; i < arrowHits.Count; i++)
+            {
+                var h = arrowHits[i];
+                var area = new Rect(h.Area.x, h.Area.y + h.Row * RowHeight, h.Area.width, h.Area.height);
+                if (!area.Contains(contentPos)) continue;
+                var d = Math.Abs(area.center.y - contentPos.y);
+                if (d < bestDist) { bestDist = d; best = h.TargetRow; }
+            }
+            if (best < 0) return false;
+            Select(best);
+            ArrowClicked?.Invoke(best);
             return true;
         }
 
