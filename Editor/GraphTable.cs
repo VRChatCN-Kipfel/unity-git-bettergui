@@ -142,26 +142,35 @@ namespace KF.GitUI
         }
 
         /// <summary>
-        /// 把某一行的长边箭头命中区加入。坐标统一为**行内相对**（x = 图谱区 x，
-        /// y ∈ [0, RowHeight)），与 GraphOverlay 的浮层坐标换算后做命中判定。
+        /// 把某一行的长边箭头命中区加入。Area 存**行内相对坐标**
+        /// （x = 图谱区 x；y 可能落在 0 或 RowHeight —— 箭头尖正好在行边界上，
+        /// 由调用方换算到内容坐标后判定）。
+        ///
+        /// **命中区必须与 GraphGeometry 的绘制位置一致**，否则箭头"看得见但点不中"：
+        ///   · 竖线箭头：尖在 (x1, cy ± rowH/2)
+        ///   · 斜线箭头：尖在 ((x1+otherX)/2, cy ± rowH/2)  ← 中点
+        /// 旧实现固定用 x1 且 y 取错，斜线时 x 偏掉 → 点不中。
         /// </summary>
         private void AppendArrowHitsForRow(int r)
         {
+            var cy = RowHeight * 0.5f;
             foreach (var e in printer.GetEdgesInRow(r))
             {
                 if (e.Kind != RowPrinter.RenderKind.ArrowDown && e.Kind != RowPrinter.RenderKind.ArrowUp)
                     continue;
                 var fromNode = e.IsDown ? e.UpNode : e.DownNode;
                 var x1 = LaneX(fromNode == r ? printer.GetNodePosition(r) : e.FromPosition);
-                // 箭头画在线段中点（见 GraphGeometry.Build：Down → 行中心 + 半格，
-                // Up → 行中心 - 半格），命中区必须跟绘制位置一致，否则点不中。
-                var cy = e.Kind == RowPrinter.RenderKind.ArrowDown
-                    ? RowHeight * 0.5f + RowHeight * 0.5f
-                    : RowHeight * 0.5f - RowHeight * 0.5f;
-                var tgt = e.Kind == RowPrinter.RenderKind.ArrowDown ? e.DownNode : e.UpNode;
+                var otherX = LaneX(e.FromPosition);
+                var isVertical = Math.Abs(x1 - otherX) < 0.001f;
+                // 尖的 x：竖线用起点，斜线用中点（与绘制一致）
+                var tipX = isVertical ? x1 : (x1 + otherX) * 0.5f;
+                var down = e.Kind == RowPrinter.RenderKind.ArrowDown;
+                var tipY = down ? cy + RowHeight * 0.5f : cy - RowHeight * 0.5f;
+                var tgt = down ? e.DownNode : e.UpNode;
+                // 命中区略放大（14px）容错：箭头本身只有 ~6.6px
                 arrowHits.Add(new ArrowHit
                 {
-                    Area = new Rect(x1 - 7f, cy - 7f, 14f, 14f),
+                    Area = new Rect(tipX - 7f, tipY - 7f, 14f, 14f),
                     TargetRow = tgt,
                     Row = r,
                 });
@@ -199,15 +208,35 @@ namespace KF.GitUI
             var row = RowAtContentY(rel);                    // 统一走带负值守卫的换算
             if (row < 0) return;
 
-            // 只为这一行生成命中区（虚拟化：不做全表），坐标换算到行内
-            arrowHits.RemoveAll(h => h.Row == row);
-            AppendArrowHitsForRow(row);
-            var rowLocal = new Vector2(localPos.x, rel - row * RowHeight);
-            var target = HitTestArrow(arrowHits, rowLocal);
-            if (target >= 0)
+            // **用内容坐标（content y）做命中，而不是行内相对坐标**：
+            // 长边箭头的尖正好落在行边界（cy ± rowH/2 = 0 或 RowHeight），
+            // 用行内 [0,RowHeight) 划分会把边界上的箭头归给相邻行，导致
+            // "箭头看得见却点不中"。这里把命中区统一换算到内容坐标，跨行也能命中。
+            // 候选行：本行 + 上下各一行（箭头可能属于相邻行的边）。
+            var candLo = Math.Max(0, row - 1);
+            var candHi = Math.Min(RowCountForOverlay - 1, row + 1);
+            for (var hr = candLo; hr <= candHi; hr++)
             {
-                Select(target);
-                ArrowClicked?.Invoke(target);
+                arrowHits.RemoveAll(h => h.Row == hr);
+                AppendArrowHitsForRow(hr);
+            }
+
+            var contentPos = new Vector2(localPos.x, rel);
+            var best = -1;
+            var bestDist = float.MaxValue;
+            for (var i = 0; i < arrowHits.Count; i++)
+            {
+                var h = arrowHits[i];
+                // Area 存的是行内坐标；换算到内容坐标就是 + h.Row * RowHeight
+                var area = new Rect(h.Area.x, h.Area.y + h.Row * RowHeight, h.Area.width, h.Area.height);
+                if (!area.Contains(contentPos)) continue;
+                var d = Math.Abs(area.center.y - contentPos.y);
+                if (d < bestDist) { bestDist = d; best = h.TargetRow; }
+            }
+            if (best >= 0)
+            {
+                Select(best);
+                ArrowClicked?.Invoke(best);
                 return;
             }
             Select(row);

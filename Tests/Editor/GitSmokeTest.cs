@@ -1075,6 +1075,43 @@ namespace KF.GitUI.Tests
                             if (GraphDrawPlan.Validate(emptyPlan) != null)
                                 throw new System.Exception("SMOKE FAIL: 空计划结构应合法");
 
+                            // 40z10) 箭头几何照 JetBrains paintLine：
+                            //   两笔从**尖**出发，笔长 = ARROW_LENGTH(0.3) * rowHeight，
+                            //   夹角由 ARROW_ANGLE_COS2(0.7) 决定。
+                            //   锁两件事：①常量与上游一致（防回退到我"拍脑袋 0.62"的值）
+                            //            ②每个箭头确实产出 2 笔且长度正确
+                            if (GraphDrawPlan.ArrowLength != 0.3f)
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: ArrowLength 应为 JetBrains 0.3，实际 {GraphDrawPlan.ArrowLength}");
+                            if (GraphDrawPlan.ArrowAngleCos2 != 0.7f)
+                                throw new System.Exception(
+                                    $"SMOKE FAIL: ArrowAngleCos2 应为 JetBrains 0.7，实际 {GraphDrawPlan.ArrowAngleCos2}");
+                            {
+                                var arrowGeo = new GraphGeometry.Result();
+                                arrowGeo.Arrows.Add(new GraphGeometry.Arrow
+                                {
+                                    X = 100f, Y = 50f, SrcX = 100f, SrcY = 28f,
+                                    Down = false, ColorKey = 0,
+                                });
+                                var ap = new GraphDrawPlan.Plan();
+                                GraphDrawPlan.Build(arrowGeo, lcF, GraphTable.RowHeight, ap);
+                                var lineTos = new System.Collections.Generic.List<Vector2>();
+                                for (var qi = 0; qi < ap.Cmds.Count; qi++)
+                                    if (ap.Cmds[qi].Op == GraphDrawPlan.Op.LineTo) lineTos.Add(ap.Cmds[qi].P);
+                                if (lineTos.Count != 2)
+                                    throw new System.Exception(
+                                        $"SMOKE FAIL: 一个箭头应产生 2 笔 LineTo，实际 {lineTos.Count}");
+                                var expectLen = GraphDrawPlan.ArrowLength * GraphTable.RowHeight;
+                                var tip = new Vector2(100f, 50f);
+                                foreach (var q in lineTos)
+                                {
+                                    var d = Vector2.Distance(q, tip);
+                                    if (System.Math.Abs(d - expectLen) > 0.01f)
+                                        throw new System.Exception(
+                                            $"SMOKE FAIL: 箭头笔长 {d:F3} != 0.3*rowHeight {expectLen:F3}");
+                                }
+                            }
+
                             // 性能采样字段存在且格式可用（日志开关关闭时也要更新，
                             // 否则"耗时日志"只是摆设——数据得能被读到）
                             if (typeof(GraphOverlay).GetProperty("LastProfileLine") == null)

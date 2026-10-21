@@ -148,29 +148,42 @@ namespace KF.GitUI
                 }
             }
 
-            // ---- 2) 箭头 ----
+            // ---- 2) 箭头（严格照 JetBrains SimpleGraphCellPainter.paintLine）----
+            //
+            // 上游做法：paintLine(x1,y1,x2,y2, startArrowX,startArrowY, hasArrow,...)
+            //   竖线（x1==x2）：startArrow = (x1, y2)          ← 箭头尖在**线段终点**
+            //   斜线          ：startArrow = ((x1+x2)/2,(y1+y2)/2) ← 箭头尖在**线段中点**
+            // 两笔 = rotate(x1, y1, startArrow, ±角度, ARROW_LENGTH * rowHeight)
+            //   rotate 把 (x1 - 尖) 归一化后乘 ARROW_LENGTH*rowHeight，再旋转 ±θ。
+            //   θ = acos(sqrt(ARROW_ANGLE_COS2=0.7)) ≈ 33.2°；ARROW_LENGTH = 0.3。
+            //
+            // 我旧实现是"固定 half=len*0.62 画两笔、方向写死"，和上游完全不同：
+            // 角度不对、方向也不随线段实际走向（斜线时箭头会歪掉）。
             for (var i = 0; i < geo.Arrows.Count; i++)
             {
                 var a = geo.Arrows[i];
                 plan.Add(new Cmd { Op = Op.SetStrokeColor, Color = laneColor(a.ColorKey) });
                 plan.Add(new Cmd { Op = Op.SetLineWidth, Width = 1.2f });
-                var len = 0.3f * rowHeight;
-                var half = len * 0.62f;
+
+                // 箭头尖（a.X, a.Y 已由 GraphGeometry 按"线段中点"算好）；
+                // 两笔的**指向端**是线段起点 (a.SrcX, a.SrcY)（靠近节点那一侧）。
+                var tipX = a.X;
+                var tipY = a.Y;
+                var srcX = a.SrcX;
+                var srcY = a.SrcY;
+
+                var len = ArrowLength * rowHeight;
+                var cosTheta = Mathf.Sqrt(ArrowAngleCos2);
+                var sinTheta = Mathf.Sqrt(1f - ArrowAngleCos2);
+
+                var p1 = RotateAround(srcX, srcY, tipX, tipY, cosTheta, sinTheta, len);
+                var p2 = RotateAround(srcX, srcY, tipX, tipY, cosTheta, -sinTheta, len);
+
                 plan.Add(new Cmd { Op = Op.BeginPath });
-                if (a.Down)
-                {
-                    plan.Add(new Cmd { Op = Op.MoveTo, P = new Vector2(a.X - half, a.Y - len) });
-                    plan.Add(new Cmd { Op = Op.LineTo, P = new Vector2(a.X, a.Y) });
-                    plan.Add(new Cmd { Op = Op.MoveTo, P = new Vector2(a.X + half, a.Y - len) });
-                    plan.Add(new Cmd { Op = Op.LineTo, P = new Vector2(a.X, a.Y) });
-                }
-                else
-                {
-                    plan.Add(new Cmd { Op = Op.MoveTo, P = new Vector2(a.X - half, a.Y + len) });
-                    plan.Add(new Cmd { Op = Op.LineTo, P = new Vector2(a.X, a.Y) });
-                    plan.Add(new Cmd { Op = Op.MoveTo, P = new Vector2(a.X + half, a.Y + len) });
-                    plan.Add(new Cmd { Op = Op.LineTo, P = new Vector2(a.X, a.Y) });
-                }
+                plan.Add(new Cmd { Op = Op.MoveTo, P = new Vector2(tipX, tipY) });
+                plan.Add(new Cmd { Op = Op.LineTo, P = p1 });
+                plan.Add(new Cmd { Op = Op.MoveTo, P = new Vector2(tipX, tipY) });
+                plan.Add(new Cmd { Op = Op.LineTo, P = p2 });
                 plan.Add(new Cmd { Op = Op.Stroke });
             }
 
@@ -199,6 +212,31 @@ namespace KF.GitUI
                     plan.Add(new Cmd { Op = Op.Fill });
                 }
             }
+        }
+
+        /// <summary>箭头长度系数（JetBrains <c>ARROW_LENGTH = 0.3</c>，乘 rowHeight）。</summary>
+        public const float ArrowLength = 0.3f;
+        /// <summary>箭头两笔夹角的 cos²（JetBrains <c>ARROW_ANGLE_COS2 = 0.7</c>）。</summary>
+        public const float ArrowAngleCos2 = 0.7f;
+
+        /// <summary>
+        /// 移植 JetBrains <c>SimpleGraphCellPainter.rotate</c>：
+        /// 把 (x,y) 相对 (centerX,centerY) 的向量缩放到 arrowLength 后旋转 (cos,sin)，
+        /// 再平移到 center。用于计算箭头两笔的**指向端**。
+        /// </summary>
+        /// <returns>旋转后的点。</returns>
+        private static Vector2 RotateAround(float x, float y,
+            float centerX, float centerY, float cos, float sin, float arrowLength)
+        {
+            var tx = x - centerX;
+            var ty = y - centerY;
+            var d = Mathf.Sqrt(tx * tx + ty * ty);
+            if (d <= 0.0001f) return new Vector2(centerX, centerY);   // 退化保护：避免除零
+            var scaleX = arrowLength * tx / d;
+            var scaleY = arrowLength * ty / d;
+            var rotX = scaleX * cos - scaleY * sin;
+            var rotY = scaleX * sin + scaleY * cos;
+            return new Vector2(rotX + centerX, rotY + centerY);
         }
 
         /// <summary>

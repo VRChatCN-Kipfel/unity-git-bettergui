@@ -40,10 +40,16 @@ namespace KF.GitUI
             public bool HeadDot;
         }
 
-        /// <summary>一个箭头（两笔短线表示方向）。</summary>
+        /// <summary>
+        /// 一个箭头。语义照 JetBrains <c>SimpleGraphCellPainter.paintLine</c>：
+        ///   (X, Y)     = **箭头尖**（竖线在线段终点、斜线在线段中点）
+        ///   (SrcX,SrcY)= 两笔的**指向端**（线段起点，即靠近节点那一侧）
+        /// 两笔 = 把 (Src - 尖) 归一化后按 ±θ 旋转，θ = acos(sqrt(0.7))。
+        /// </summary>
         public struct Arrow
         {
             public float X, Y;
+            public float SrcX, SrcY;
             public bool Down;
             public int ColorKey;
         }
@@ -112,15 +118,37 @@ namespace KF.GitUI
                     var x1 = laneX(fromNode == r ? printer.GetNodePosition(r) : e.FromPosition);
                     var cy1 = cy;
 
-                    // 长边折叠：只画箭头（位置取线段中点，避开节点圆）
+                    // 长边折叠：只画箭头。位置严格照 JetBrains paintEdge/paintLine：
+                    //   from == to（竖线）→ 尖在**线段终点**：y2 = isDown ? rowH+rowCenter : rowCenter-rowH
+                    //   斜线               → 尖在**线段中点**：((x1+x2)/2, (y1+y2)/2)
+                    // 两笔的指向端是线段起点（节点那一侧）。
                     if (e.Kind == RowPrinter.RenderKind.ArrowDown
                         || e.Kind == RowPrinter.RenderKind.ArrowUp)
                     {
                         var down = e.Kind == RowPrinter.RenderKind.ArrowDown;
+                        // 箭头所在的线：从本行节点槽位连到边自己的泳道槽位
+                        var laneXpos = laneX(e.FromPosition);
+                        var arrowVertical = Mathf.Abs(x1 - laneXpos) < 0.001f;
+                        float tipX, tipY;
+                        if (arrowVertical)
+                        {
+                            // 竖线：尖在线段终点（本行边界处）
+                            tipX = x1;
+                            tipY = down ? cy + rowHeight * 0.5f : cy - rowHeight * 0.5f;
+                        }
+                        else
+                        {
+                            // 斜线：尖在整条线段的中点（线段从 (x1,cy) 走向 (laneXpos, cy±rowH)）
+                            tipX = (x1 + laneXpos) * 0.5f;
+                            tipY = down ? cy + rowHeight * 0.5f : cy - rowHeight * 0.5f;
+                        }
                         result.Arrows.Add(new Arrow
                         {
-                            X = x1,
-                            Y = down ? cy + rowHeight * 0.5f : cy - rowHeight * 0.5f,
+                            X = tipX,
+                            Y = tipY,
+                            // 指向端 = 线段起点（本行节点/起点槽位）
+                            SrcX = x1,
+                            SrcY = cy,
                             Down = down,
                             ColorKey = printer.LayoutIndex(e.UpNode),
                         });
