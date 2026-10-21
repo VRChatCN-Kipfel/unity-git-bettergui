@@ -244,22 +244,17 @@ namespace KF.GitUI
             // 这消除了旧独立列的两个顽疾：整列统一宽度与 per-row 缩进冲突、
             // 列裁剪把超宽行的边切掉（表现为"边延伸一半就断"）。
             clampedLanes = MaxGraphLanes < 1 ? 1 : MaxGraphLanes;
-            // 全表推荐宽度（JetBrains calculateRecommendedWidth）：作为每行宽度的**下限**，
-            // 避免窄行把图谱列缩到抖动。上游 getGraphWidth 是
-            //   max(maxIndex, min(MAX_GRAPH_WIDTH, recommendedWidth))
-            var recommended = printer.RecommendedWidth();
-            if (recommended > clampedLanes) recommended = clampedLanes;
-            if (recommended < 1) recommended = 1;
 
             rowOffsets = new float[log.Count];
             for (var r = 0; r < printer.Rows; r++)
             {
-                // 口径照 JetBrains GraphCommitCellUtil.getGraphWidth：
-                //   maxIndex = 本行槽位跨度（边的邻行落点按**中点**计入，见 RowDrawWidth）
-                //   maxIndex = max(maxIndex, min(MAX_GRAPH_WIDTH, recommendedWidth))
-                //   width    = maxIndex * WIDTH_NODE + GRAPH_TEXT_GAP
+                // 宽度 = 本行自身槽位跨度 * LaneWidth + GraphTextGap。
+                // **不套 recommendedWidth 下限**：上游那个值是给"统一列宽"用的，
+                // 我们的方案是 per-row 自适应，把下限套到每行会让窄行右侧空出大片
+                // （实测单泳道行右边空 42px，作者 GUI 直接看出"间隔好宽"）。
+                // 只有本行自身需要的宽度才算数——这正是 per-row 的意义。
                 var w = printer.RowDrawWidth(r);
-                if (w < recommended) w = recommended;   // 下限，防窄行抖动
+                if (w < 1) w = 1;
                 if (w > clampedLanes) w = clampedLanes;
                 rowOffsets[r] = w * LaneWidth + GraphTextGapPx;
             }
