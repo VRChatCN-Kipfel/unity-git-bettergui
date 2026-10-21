@@ -319,8 +319,21 @@ namespace KF.GitUI
                 into.Add(new EdgePrint { FromPosition = fromPosition, ToPosition = to, IsDown = isDown, UpNode = ev.Up, DownNode = ev.Down, Kind = RenderKind.Segment, NodeTargetRow = nodeTarget });
         }
 
+        /// <summary>
+        /// 该边在目标行里**实际被画到**的槽位。
+        ///
+        /// 关键：当目标行正是这条边的**端点节点**所在行时，必须返回**节点槽位**——
+        /// 因为绘制端就在那里（GraphGeometry 对 fromNode == r 的边强制用节点槽位，
+        /// AddEdgeToNeighbor 也从节点槽位起画）。若此处仍返回"边自己的槽位"，
+        /// 两个口径不一致：邻行会画出一小截连到空槽位的线头（多余的线），
+        /// 且两半段在接缝处对不上。
+        /// 实测：row35 从节点槽位 1 画边 (35,37)，而 row36 回看时得到边槽位 0 → 多出线头。
+        /// </summary>
         private int FindEdgePosition(int row, RowItem ev)
         {
+            // 目标行是边的端点节点行 → 用节点槽位（与绘制口径一致）
+            if (ev.Up == row || ev.Down == row) return nodePosition[row];
+
             var list = sortedElements[row];
             for (var i = 0; i < list.Count; i++)
                 if (!list[i].IsNode && list[i].Up == ev.Up && list[i].Down == ev.Down) return i;
