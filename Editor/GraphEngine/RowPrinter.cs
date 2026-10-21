@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 
 namespace KF.GitUI
@@ -106,6 +107,8 @@ namespace KF.GitUI
         private readonly PermanentLinearGraph graph;
         private readonly GraphLayout layout;
         private readonly bool showLongEdges; // S3-3：关时长边全隐（含两端箭头）
+        /// <summary>构造时传入的逐行在途边（RecommendedWidth 的数据源）。</summary>
+        private readonly EdgesInRow edgesInRowField;
         private readonly List<RowItem>[] sortedElements; // 每行排序后的元素带
         private readonly int[] nodePosition;             // 每行节点槽位
         private readonly List<NodePrint>[] nodes;
@@ -124,32 +127,95 @@ namespace KF.GitUI
         public int RowWidth(int r) => sortedElements[r].Count;
 
         /// <summary>
-        /// 该行**绘制所需**的槽位跨度（= 本行所有绘制元素涉及的最大槽位 + 1）。
+        /// 该行**绘制所需**的槽位跨度（供列宽/缩进用）。
         ///
-        /// 为何不能直接用 <see cref="RowWidth"/>：同格方案下每行图谱宽度必须覆盖
-        /// "本行要画的全部 x"，包括：
-        ///   · 本行节点槽位
-        ///   · 每条边的起点槽位（FromPosition）
-        ///   · 每条边的终点槽位（ToPosition，**可能属于邻行**，比本行宽）
-        ///   · 命中端节点时，NodeTargetRow 的节点槽位
-        /// 只按本行元素个数算会让"跨行边的落点"落到宽度之外被裁掉——
-        /// 表现为作者 GUI 验收所见的"跨行连接在接缝处断掉"。
+        /// 口径严格照 JetBrains <c>GraphCommitCellUtil.getGraphWidth</c>：
+        ///   maxIndex = max(positionInCurrentRow)
+        ///   边：maxIndex = max(maxIndex, (positionInCurrentRow + positionInOtherRow) / 2)
+        ///   maxIndex++ （**必须 +1**，给最右泳道留出半格，否则节点贴边被裁）
+        ///
+        /// 关键：边的邻行落点按**平均值**计入，而不是直接取邻行槽位。
+        /// 直接取 max 会被邻行的宽槽位撑大——列宽虚胖、文字被推右（作者 GUI 实测）。
+        /// 取平均值后，斜线只在其**中点**占用宽度，这正是上游的意图。
         /// </summary>
         public int RowDrawWidth(int r)
         {
-            var max = nodePosition[r];
+            var maxIndex = (double)nodePosition[r];
             var rowEdges = edges[r];
             for (var i = 0; i < rowEdges.Count; i++)
             {
                 var e = rowEdges[i];
-                if (e.FromPosition > max) max = e.FromPosition;
-                if (e.ToPosition > max) max = e.ToPosition;
-                if (e.NodeTargetRow >= 0 && e.NodeTargetRow < nodePosition.Length
-                    && nodePosition[e.NodeTargetRow] > max)
-                    max = nodePosition[e.NodeTargetRow];
+                if (e.FromPosition > maxIndex) maxIndex = e.FromPosition;
+                // 只有真正有落点（to 有效）的边才按中点计入
+                if (e.ToPosition >= 0)
+                {
+                    var mid = (e.FromPosition + e.ToPosition) / 2.0;
+                    if (mid > maxIndex) maxIndex = mid;
+                }
             }
-            return max + 1;
+            return (int)(maxIndex + 1);
         }
+
+        /// <summary>
+        /// 全表推荐宽度（JetBrains <c>PrintElementGeneratorImpl.calculateRecommendedWidth</c>）。
+        /// 用途：**仅作下限**，让极窄的行不至于比典型行还窄。
+        ///
+        /// 上游算法：对每行统计"在途边数 + 两端箭头数"取 max，再用递增权重
+        /// （K=0.1）求加权平均 + 加权标准差。
+        ///
+        /// 实现要点：数据源用 <see cref="EdgesInRow"/>（已验证为"穿过行边界的在途边"，
+        /// 与上游 getAdjacentEdges 的 NORMAL_DOWN/UP 语义一致），**不要**自己用
+        /// GetParentNodes 做增量维护——那样按"父在下方"判断方向，边永不终止，
+        /// 集合会无限累积（实测 80 行累积出 56，远超真实值 5）。
+        /// </summary>
+        public int RecommendedWidth()
+        {
+            var n = graph.NodesCount;
+            if (n == 0) return 0;
+            if (n == 1) return 1;
+
+            const int SampleSize = 20000;
+            const double K = 0.1;
+            var sample = n < SampleSize ? n : SampleSize;
+
+            var sum = 0.0;
+            var sumSquares = 0.0;
+            var prevEdges = 0;
+
+            for (var i = 0; i < sample; i++)
+            {
+                // 本行在途边数（E(r) = 穿过 r/r+1 边界的边，与上游 NORMAL_DOWN/UP 同源）
+                var rowEdges = edgesInRowField.GetEdgesInRow(i);
+                var newEdgesCount = rowEdges.Count;
+
+                // 两端箭头数：对 E(r) 里每条"够长"的边，按 DecideLongEdge 判断本行是否是箭头行。
+                // 注意不能读 edges[i]——RecommendedWidth 可能在构造期被调用，那时 edges 尚未填充。
+                var upArrows = 0;
+                var downArrows = 0;
+                for (var k = 0; k < rowEdges.Count; k++)
+                {
+                    var e = rowEdges[k];
+                    var span = e.Down - e.Up;
+                    var kind = DecideLongEdge(span, i, e.Up, e.Down, showLongEdges);
+                    if (kind == RenderKind.ArrowDown) downArrows++;
+                    else if (kind == RenderKind.ArrowUp) upArrows++;
+                }
+
+                var width = Math.Max(prevEdges + upArrows, newEdgesCount + downArrows);
+                var weight = sample > 1
+                    ? 2.0 / (sample * (K + 1)) * (1 + (K - 1) * i / (sample - 1))
+                    : 1.0;
+                sum += width * weight;
+                sumSquares += (double)width * width * weight;
+                prevEdges = newEdgesCount;
+            }
+
+            var avg = sum;
+            var dev = Math.Sqrt(Math.Max(0.0, sumSquares - avg * avg));
+            return (int)Math.Round(avg + dev);
+        }
+
+
         public int LayoutIndex(int nodeIndex) => layout.GetLayoutIndex(nodeIndex);
         public int GetNodePosition(int r) => nodePosition[r];
 
@@ -173,6 +239,7 @@ namespace KF.GitUI
         {
             this.graph = graph;
             this.layout = layout;
+            this.edgesInRowField = edgesInRow;
             var n = graph.NodesCount;
             sortedElements = new List<RowItem>[n];
             nodePosition = new int[n];

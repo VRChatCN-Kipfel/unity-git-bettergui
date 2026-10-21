@@ -22,21 +22,26 @@ namespace KF.GitUI
         /// 与 Rebased 观感不一致（作者 2026-10-16 GUI 验收指出）。</summary>
         public const float LaneWidth = 16f;
         public const float NodeRadius = 4f;
-        /// <summary>图谱列右侧留白（JetBrains GRAPH_TEXT_GAP=2；含最右泳道箭头余量故略放）。</summary>
-        public const int GraphColumnPaddingPx = 4;
+        /// <summary>
+        /// 每行宽度 = maxIndex * LaneWidth + GraphTextGapPx，对应 JetBrains
+        /// GraphCommitCellUtil.getGraphWidth 的 `maxIndex * WIDTH_NODE + GRAPH_TEXT_GAP`。
+        /// 注意 upstream GRAPH_TEXT_GAP = **2**（PaintParameters.java:13），不是 4。
+        /// </summary>
+        public const int GraphTextGapPx = 2;
 
         /// <summary>
-        /// 图谱列泳道数上限（L4 / S3-7）。JetBrains 用 MAX_GRAPH_WIDTH=6，但那是配合
-        /// 它的 collapsing 引擎（可见图泳道数天然有界）；我们没有 collapsing，
-        /// 6 在真实的多分支仓里会把第 7 条以后的泳道画到列外被裁掉——作者 GUI 验收
-        /// 在 80-commit fixture 上所见"边向右延伸后硬切断"。
-        /// 故默认放宽到 12（16px/泳道 = 196px，仍属可接受），并配合 PaintRow 的
-        /// 位置钳制作为安全网：无论上限多少，都不会画出列外。
-        /// 每次读 EditorPrefs，用户可自行调（kf.gitui.graph.maxLanes）。
+        /// 图谱列泳道数上限。**6 = JetBrains MAX_GRAPH_WIDTH**（GraphCommitCellUtil.kt:14）。
+        ///
+        /// 此前我把它放宽到 12，理由是没有 collapsing 引擎、6 会把宽行画到列外。
+        /// 但那是**列宽模型错了**导致的症状：当时用"邻行落点直接取 max"，宽度虚胖/溢出。
+        /// 现在按上游口径实现（边的邻行落点按**中点**计入 + recommendedWidth 下限），
+        /// 6 足以容纳绝大多数行，列宽也不会失控——回到上游值。
+        /// 超限的行由 LaneX 钳制进列内（安全网），用户仍可自行调大
+        /// （kf.gitui.graph.maxLanes）。
         /// </summary>
-        public static int MaxGraphLanes => EditorPrefs.GetInt(PrefMaxGraphLanes, 12);
+        public static int MaxGraphLanes => EditorPrefs.GetInt(PrefMaxGraphLanes, 6);
 
-        /// <summary>EditorPrefs 开关键（列宽泳道上限；默认 12）。</summary>
+        /// <summary>EditorPrefs 开关键（列宽泳道上限；默认 6 = JetBrains）。</summary>
         public const string PrefMaxGraphLanes = "kf.gitui.graph.maxLanes";
 
         /// <summary>实际用于布局的泳道上限（SetData 时按 MaxGraphLanes 定格）。
@@ -239,14 +244,22 @@ namespace KF.GitUI
             // 这消除了旧独立列的两个顽疾：整列统一宽度与 per-row 缩进冲突、
             // 列裁剪把超宽行的边切掉（表现为"边延伸一半就断"）。
             clampedLanes = MaxGraphLanes < 1 ? 1 : MaxGraphLanes;
+            // 全表推荐宽度（JetBrains calculateRecommendedWidth）：作为每行宽度的**下限**，
+            // 避免窄行把图谱列缩到抖动。上游 getGraphWidth 是
+            //   max(maxIndex, min(MAX_GRAPH_WIDTH, recommendedWidth))
+            var recommended = printer.RecommendedWidth();
+            if (recommended > clampedLanes) recommended = clampedLanes;
+            if (recommended < 1) recommended = 1;
+
             rowOffsets = new float[log.Count];
             for (var r = 0; r < printer.Rows; r++)
             {
-                // 用 RowDrawWidth（绘制所需槽位跨度）而非 RowWidth（元素个数）：
-                // 跨行边的落点属于**邻行槽位**，可能大于本行元素数；只按本行个数算宽度
-                // 会让落点落到宽度之外被裁掉——表现为"跨行连接在接缝处断掉"
-                // （作者 GUI 验收所见）。
+                // 口径照 JetBrains GraphCommitCellUtil.getGraphWidth：
+                //   maxIndex = 本行槽位跨度（边的邻行落点按**中点**计入，见 RowDrawWidth）
+                //   maxIndex = max(maxIndex, min(MAX_GRAPH_WIDTH, recommendedWidth))
+                //   width    = maxIndex * WIDTH_NODE + GRAPH_TEXT_GAP
                 var w = printer.RowDrawWidth(r);
+                if (w < recommended) w = recommended;   // 下限，防窄行抖动
                 if (w > clampedLanes) w = clampedLanes;
                 rowOffsets[r] = w * LaneWidth + GraphTextGapPx;
             }
@@ -346,9 +359,6 @@ namespace KF.GitUI
                 isMerge, isCurrentBranch);
         }
 
-
-        /// <summary>图谱与 refs/文本之间的间距（JetBrains GRAPH_TEXT_GAP=2，略放至 4）。</summary>
-        public const int GraphTextGapPx = 4;
 
         /// <summary>
         /// 消息 cell（浮层方案，作者 2026-10-16 定案）：**左侧留出图谱区**，正文与 chips 排在其右。

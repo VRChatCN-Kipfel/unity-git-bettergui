@@ -818,10 +818,18 @@ namespace KF.GitUI.Tests
                         if (GraphTable.LaneWidth < 14f || GraphTable.LaneWidth > 20f)
                             throw new System.Exception(
                                 $"SMOKE FAIL: LaneWidth {GraphTable.LaneWidth} out of JetBrains range 14..20");
-                        // 上限即列宽泳道上限；超限泳道由 PaintRow.LaneX 钳制进列内、不撑列
-                        if (GraphTable.MaxGraphLanes < 8)
+                        // 上限 = JetBrains MAX_GRAPH_WIDTH = 6。此前我据"6 撑不住多分支仓"
+                        // 把它放宽到 12，但那是**列宽模型错了**的症状（邻行落点直接取 max
+                        // 导致宽度虚胖/溢出）。现按上游实现（落点按中点计入 + recommendedWidth
+                        // 下限），6 足够；超限由 LaneX 钳制兜底。
+                        if (GraphTable.MaxGraphLanes != 6)
                             throw new System.Exception(
-                                $"SMOKE FAIL: MaxGraphLanes default {GraphTable.MaxGraphLanes} too small (expect >= 8，JetBrains 的 6 撑不住多分支仓)");
+                                $"SMOKE FAIL: MaxGraphLanes 应为 JetBrains 的 6，实际 {GraphTable.MaxGraphLanes}");
+                        // 宽度公式常量也必须对齐上游：WIDTH_NODE=16、GRAPH_TEXT_GAP=2
+                        if (GraphTable.LaneWidth != 16f || GraphTable.GraphTextGapPx != 2)
+                            throw new System.Exception(
+                                $"SMOKE FAIL: 宽度常量应照 PaintParameters（LaneWidth=16, Gap=2），"
+                                + $"实际 {GraphTable.LaneWidth}/{GraphTable.GraphTextGapPx}");
                         // 越界行：图谱子元素仍在（makeCell 建的），但内容清空
                         var oob = gc.BuildMessageCell(9999);
                         if (oob == null || oob.Q<Label>() != null)
