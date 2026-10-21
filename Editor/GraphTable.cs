@@ -142,14 +142,13 @@ namespace KF.GitUI
         }
 
         /// <summary>
-        /// 把某一行的长边箭头命中区加入。Area 存**行内相对坐标**
-        /// （x = 图谱区 x；y 可能落在 0 或 RowHeight —— 箭头尖正好在行边界上，
-        /// 由调用方换算到内容坐标后判定）。
+        /// 把某一行的长边箭头命中区加入。
         ///
-        /// **命中区必须与 GraphGeometry 的绘制位置一致**，否则箭头"看得见但点不中"：
-        ///   · 竖线箭头：尖在 (x1, cy ± rowH/2)
-        ///   · 斜线箭头：尖在 ((x1+otherX)/2, cy ± rowH/2)  ← 中点
-        /// 旧实现固定用 x1 且 y 取错，斜线时 x 偏掉 → 点不中。
+        /// **必须与 GraphGeometry 的绘制位置逐项一致**（否则"看得见却点不中"）：
+        /// 折叠箭头 = JetBrains TerminalEdgePrintElement，画成**竖直线段**，
+        ///   x  = 边自己的泳道槽位（LaneX(e.FromPosition)，不是节点槽位）
+        ///   y  = cy ± (rowH/2 - arrowGap)，arrowGap = NodeRadius/2 + 1
+        /// 旧实现用节点槽位算 x、用行中心±半格算 y，两处都偏 → 点不中。
         /// </summary>
         private void AppendArrowHitsForRow(int r)
         {
@@ -158,19 +157,15 @@ namespace KF.GitUI
             {
                 if (e.Kind != RowPrinter.RenderKind.ArrowDown && e.Kind != RowPrinter.RenderKind.ArrowUp)
                     continue;
-                var fromNode = e.IsDown ? e.UpNode : e.DownNode;
-                var x1 = LaneX(fromNode == r ? printer.GetNodePosition(r) : e.FromPosition);
-                var otherX = LaneX(e.FromPosition);
-                var isVertical = Math.Abs(x1 - otherX) < 0.001f;
-                // 尖的 x：竖线用起点，斜线用中点（与绘制一致）
-                var tipX = isVertical ? x1 : (x1 + otherX) * 0.5f;
                 var down = e.Kind == RowPrinter.RenderKind.ArrowDown;
-                var tipY = down ? cy + RowHeight * 0.5f : cy - RowHeight * 0.5f;
+                var arrowX = LaneX(e.FromPosition);              // 边自己的槽位
+                var arrowGap = NodeRadius * 0.5f + 1f;
+                var tipY = down ? cy + RowHeight * 0.5f - arrowGap : cy - RowHeight * 0.5f + arrowGap;
                 var tgt = down ? e.DownNode : e.UpNode;
                 // 命中区略放大（14px）容错：箭头本身只有 ~6.6px
                 arrowHits.Add(new ArrowHit
                 {
-                    Area = new Rect(tipX - 7f, tipY - 7f, 14f, 14f),
+                    Area = new Rect(arrowX - 7f, tipY - 7f, 14f, 14f),
                     TargetRow = tgt,
                     Row = r,
                 });

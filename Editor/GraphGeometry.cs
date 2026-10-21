@@ -118,43 +118,40 @@ namespace KF.GitUI
                     var x1 = laneX(fromNode == r ? printer.GetNodePosition(r) : e.FromPosition);
                     var cy1 = cy;
 
-                    // 长边折叠行。**照 JetBrains paintLine：先画线，再画箭头**——
-                    // paintLine 里 `g2.draw(Line2D(x1,y1,x2,y2))` 在画箭头之前无条件执行，
-                    // hasArrow 只决定"是否再补两笔"。旧实现只产 Arrow、不产 Line，
-                    // 于是箭头悬在半空没有线托着（作者 GUI 所见"箭头错位"）。
+                    // 折叠长边的箭头 = JetBrains 的 **TerminalEdgePrintElement**。
+                    // 照 SimpleGraphCellPainter.paintEdge（L158-169）：
+                    //   if (from == to) {                       // 竖线
+                    //     arrowGap = if (isTerminal) circleRadius/2 + 1 else 0
+                    //     y2 = if (isDown) rowHeight - arrowGap else arrowGap
+                    //     paintLine(x1, y1, x1, y2, x1, y2, ...)   // 尖 = (x1, y2)
+                    //   } else { assert(!isTerminal) ... }        // Terminal 必为竖线
                     //
-                    // 箭头尖位置（paintEdge L156-168）：
-                    //   竖线（from==to）→ (x1, y2)              尖在**线段终点**
-                    //   斜线           → ((x1+x2)/2,(y1+y2)/2) 尖在**线段中点**
+                    // 也就是说：**箭头画在"边自己的泳道"上，是竖直的一段短线**，
+                    // 不是从节点斜着连过去。我此前把它当一般斜线处理（从节点斜画、
+                    // 箭头放中点），结果线会越过箭头伸到前面——作者 GUI 所指"线突出到
+                    // 箭头前面"。
                     if (e.Kind == RowPrinter.RenderKind.ArrowDown
                         || e.Kind == RowPrinter.RenderKind.ArrowUp)
                     {
                         var down = e.Kind == RowPrinter.RenderKind.ArrowDown;
-                        var laneXpos = laneX(e.FromPosition);
-                        var arrowVertical = Mathf.Abs(x1 - laneXpos) < 0.001f;
-                        // 线段终点 y：与普通边相同的"过画半格"口径
-                        var y2 = down ? cy + rowHeight : cy - rowHeight;
-
-                        // ① 线段本体（不可省——箭头要长在线上）
+                        // 箭头的 x = **边自己的槽位**（不是节点槽位）
+                        var arrowX = laneX(e.FromPosition);
+                        // arrowGap = circleRadius/2 + 1（与 upstream TerminalEdgePrintElement 同式）
+                        var arrowGap = GraphTable.NodeRadius * 0.5f + 1f;
+                        var y2tip = down ? cy + rowHeight * 0.5f - arrowGap : cy - rowHeight * 0.5f + arrowGap;
+                        // 竖直线段：从行中心到箭头尖（**不越过尖**，所以不会"突出"）
                         result.Lines.Add(new Line
                         {
-                            X1 = x1, Y1 = cy,
-                            X2 = arrowVertical ? x1 : laneXpos, Y2 = y2,
+                            X1 = arrowX, Y1 = cy,
+                            X2 = arrowX, Y2 = y2tip,
                             ColorKey = printer.LayoutIndex(e.UpNode >= 0 ? e.UpNode : r),
                             Selected = (r == selectedRow),
                         });
-
-                        // ② 箭头：竖线尖在线段终点、斜线尖在线段中点
-                        var tipX = arrowVertical ? x1 : (x1 + laneXpos) * 0.5f;
-                        var tipY = arrowVertical
-                            ? (down ? cy + rowHeight * 0.5f : cy - rowHeight * 0.5f)
-                            : (y2 + cy) * 0.5f;
+                        // 箭头尖就在线段终点；两笔指向线段起点（行中心那侧）
                         result.Arrows.Add(new Arrow
                         {
-                            X = tipX,
-                            Y = tipY,
-                            SrcX = x1,
-                            SrcY = cy,
+                            X = arrowX, Y = y2tip,
+                            SrcX = arrowX, SrcY = cy,
                             Down = down,
                             ColorKey = printer.LayoutIndex(e.UpNode),
                         });
