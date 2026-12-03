@@ -1949,6 +1949,33 @@ namespace KF.GitUI
             return RunDiffRaw("");
         }
 
+        internal string ReadWorkingFileComparison(string path, string originalPath, FileComparisonScope scope,
+            CancellationToken cancellationToken)
+        {
+            var windows = environment.IsWindows;
+            var arguments = "--no-color --no-textconv ";
+            if (scope == FileComparisonScope.NewFile)
+            {
+                arguments += "--no-index -- /dev/null " + GitCommandLine.QuoteArgument(path, windows);
+            }
+            else
+            {
+                if (scope == FileComparisonScope.Staged) arguments += "--cached ";
+                arguments += "-- " + GitCommandLine.QuoteArgument(":(literal)" + path, windows);
+                if (!string.IsNullOrEmpty(originalPath) && originalPath != path)
+                    arguments += " " + GitCommandLine.QuoteArgument(":(literal)" + originalPath, windows);
+            }
+            var task = GitDiffTask.Raw(platform, arguments, cancellationToken).Configure(platform.ProcessManager);
+            Prepare(task);
+            // Git status reports paths relative to the repository root, including when Unity is in a subdirectory.
+            task.Wrapper.StartInfo.WorkingDirectory = environment.RepositoryPath.ToString();
+            var output = task.RunSynchronously();
+            cancellationToken.ThrowIfCancellationRequested();
+            // Git no-index returns 1 for a successful comparison with differences.
+            if (task.Successful || scope == FileComparisonScope.NewFile && task.Wrapper.ExitCode == 1) return output;
+            throw new InvalidOperationException("git diff failed: " + task.Errors);
+        }
+
         /// <summary>单文件未暂存 diff（索引 vs 工作区；S4-3 三栏 Local 列按文件取）。</summary>
         public string RunUnstagedDiffForPath(string path)
         {

@@ -343,26 +343,18 @@ namespace KF.GitUI
                             if (en.Staged) staged.Add(en);
                             else unstaged.Add(en);
                         }
-                        // S2-11：五区各自填充；分区无内容时给空态提示而非空白
-                        if (conflictedTree != null)
+                        // Rebuilding the trees can emit selection events for an old row index.
+                        applyingWorkingStatus = true;
+                        try
                         {
-                            conflictedTree.SetFiles(ChangesTree.BuildFromEntries(conflicted));
-                            conflictedTree.SetHint(conflicted.Count == 0 ? I18n.L(I18n.Keys.CommitNoConflicts) : "");
+                            FillChangesTree(conflictedTree, conflicted, I18n.Keys.CommitNoConflicts);
+                            FillChangesTree(stagedTree, staged, I18n.Keys.CommitClean);
+                            FillChangesTree(unstagedTree, unstaged, I18n.Keys.CommitNoChanges);
+                            FillChangesTree(untrackedTree, untracked, I18n.Keys.CommitNoUntracked);
+                            FillChangesTree(ignoredTree, ignored, I18n.Keys.CommitNoIgnored);
                         }
-                        stagedTree.SetFiles(ChangesTree.BuildFromEntries(staged));
-                        stagedTree.SetHint(staged.Count == 0 ? I18n.L(I18n.Keys.CommitClean) : "");
-                        unstagedTree.SetFiles(ChangesTree.BuildFromEntries(unstaged));
-                        unstagedTree.SetHint(unstaged.Count == 0 ? I18n.L(I18n.Keys.CommitNoChanges) : "");
-                        if (untrackedTree != null)
-                        {
-                            untrackedTree.SetFiles(ChangesTree.BuildFromEntries(untracked));
-                            untrackedTree.SetHint(untracked.Count == 0 ? I18n.L(I18n.Keys.CommitNoUntracked) : "");
-                        }
-                        if (ignoredTree != null)
-                        {
-                            ignoredTree.SetFiles(ChangesTree.BuildFromEntries(ignored));
-                            ignoredTree.SetHint(ignored.Count == 0 ? I18n.L(I18n.Keys.CommitNoIgnored) : "");
-                        }
+                        finally { applyingWorkingStatus = false; }
+                        RestoreWorkingFile();
                         UpdateCommitButton();
                     }, null);
                 }
@@ -375,6 +367,52 @@ namespace KF.GitUI
                     }, null);
                 }
             });
+        }
+
+        private WorkingFileDiffPreview workingDiff;
+        private ChangesTree selectedWorkingTree;
+        private string selectedWorkingPath;
+        private bool applyingWorkingStatus;
+
+        private static void FillChangesTree(ChangesTree tree, List<GitStatusEntry> entries, string emptyHint)
+        {
+            tree.ClearSelectionSilently();
+            tree.SetFiles(ChangesTree.BuildFromEntries(entries));
+            tree.SetHint(entries.Count == 0 ? I18n.L(emptyHint) : "");
+        }
+
+        private IEnumerable<ChangesTree> WorkingTrees()
+        {
+            yield return conflictedTree;
+            yield return stagedTree;
+            yield return unstagedTree;
+            yield return untrackedTree;
+            yield return ignoredTree;
+        }
+
+        private void PreviewWorkingFile(ChangesTree source, ChangeItem item)
+        {
+            if (applyingWorkingStatus || item == null && source != selectedWorkingTree) return;
+            selectedWorkingTree = item == null ? null : source;
+            selectedWorkingPath = item != null && !item.IsDirectory ? item.OpsPath ?? item.Path : null;
+            foreach (var tree in WorkingTrees())
+                if (tree != source) tree.ClearSelectionSilently();
+            workingDiff.SetFile(session, item);
+        }
+
+        private void RestoreWorkingFile()
+        {
+            if (selectedWorkingPath == null) return;
+            foreach (var tree in WorkingTrees())
+            {
+                if (!tree.RestoreFileSelection(selectedWorkingPath)) continue;
+                selectedWorkingTree = tree;
+                workingDiff.SetFile(session, tree.SelectedItem);
+                return;
+            }
+            selectedWorkingPath = null;
+            selectedWorkingTree = null;
+            workingDiff.SetFile(session, null);
         }
 
         private void UpdateChangesTab()
@@ -418,7 +456,11 @@ namespace KF.GitUI
             commitIdentityEmail.SetValueWithoutNotify(configured.Email);
             commitIdentityEditor.style.display = DisplayStyle.Flex;
             var nextField = string.IsNullOrWhiteSpace(configured.Name) ? commitIdentityName : commitIdentityEmail;
-            nextField.schedule.Execute(nextField.Focus);
+            nextField.schedule.Execute(() =>
+            {
+                nextField.GetFirstAncestorOfType<ScrollView>()?.ScrollTo(nextField);
+                nextField.Focus();
+            });
         }
 
         private VisualElement commitIdentityEditor;
@@ -2997,7 +3039,7 @@ namespace KF.GitUI
             page.name = "page-commit";
             page.style.flexGrow = 1f;
 
-            var split = new TwoPaneSplitView(0, 460, TwoPaneSplitViewOrientation.Horizontal);
+            var split = new TwoPaneSplitView(0, 330, TwoPaneSplitViewOrientation.Horizontal);
             split.name = "commit-split";
 
             // 左：两个折叠区（JetBrains Commit 直觉——用户拍板 2026-10）：
@@ -3024,6 +3066,7 @@ namespace KF.GitUI
             conflictedTree.name = "conflicted-tree";
             conflictedTree.ToggleChanged += (item, staged) => OnUnstagedTreeToggle(item, staged);
             conflictedTree.ItemChosen += OpenFileDiff;
+            conflictedTree.SelectionChanged += item => PreviewWorkingFile(conflictedTree, item);
             conflictedTree.ContextActionProvider = item =>
                 BuildFileContextActions(session, item, workingEntries, false, RefreshWorkingStatus);
             conflictedFold.Add(conflictedTree);
@@ -3038,6 +3081,7 @@ namespace KF.GitUI
             stagedTree.ToggleChanged += (item, staged) => OnStagedTreeToggle(item, staged);
             stagedTree.RowDragStarted += it => BeginDrag(CommitDropZone.Staged, it);
             stagedTree.ItemChosen += OpenFileDiff;
+            stagedTree.SelectionChanged += item => PreviewWorkingFile(stagedTree, item);
             stagedTree.ContextActionProvider = item =>
                 BuildFileContextActions(session, item, workingEntries, false, RefreshWorkingStatus);
             stagedFold.Add(stagedTree);
@@ -3054,6 +3098,7 @@ namespace KF.GitUI
             unstagedTree.ToggleChanged += (item, staged) => OnUnstagedTreeToggle(item, staged);
             unstagedTree.RowDragStarted += it => BeginDrag(CommitDropZone.Changes, it);
             unstagedTree.ItemChosen += OpenFileDiff;
+            unstagedTree.SelectionChanged += item => PreviewWorkingFile(unstagedTree, item);
             unstagedTree.ContextActionProvider = item =>
                 BuildFileContextActions(session, item, workingEntries, false, RefreshWorkingStatus);
             unstagedFold.Add(unstagedTree);
@@ -3068,6 +3113,7 @@ namespace KF.GitUI
             untrackedTree.name = "untracked-tree";
             untrackedTree.ToggleChanged += (item, staged) => OnUnstagedTreeToggle(item, staged);
             untrackedTree.ItemChosen += OpenFileDiff;
+            untrackedTree.SelectionChanged += item => PreviewWorkingFile(untrackedTree, item);
             untrackedTree.ContextActionProvider = item =>
                 BuildFileContextActions(session, item, workingEntries, false, RefreshWorkingStatus);
             untrackedFold.Add(untrackedTree);
@@ -3081,6 +3127,7 @@ namespace KF.GitUI
             ignoredTree = new ChangesTree(ChangesTree.Mode.ReadOnly);
             ignoredTree.name = "ignored-tree";
             ignoredTree.ItemChosen += OpenFileDiff;
+            ignoredTree.SelectionChanged += item => PreviewWorkingFile(ignoredTree, item);
             ignoredTree.ContextActionProvider = item =>
                 BuildFileContextActions(session, item, workingEntries, false, RefreshWorkingStatus);
             ignoredFold.Add(ignoredTree);
@@ -3185,16 +3232,26 @@ namespace KF.GitUI
             var refreshBtn = new Button(RefreshWorkingStatus) { text = I18n.L(I18n.Keys.CommitRefresh) };
             btns.Add(commitButton);
             btns.Add(refreshBtn);
-            editor.Add(btns);
 
             commitError = new Label { name = "commit-error" };
             commitError.style.color = new Color(0.88f, 0.32f, 0.32f);
             commitError.style.whiteSpace = WhiteSpace.Normal;
             commitError.style.paddingTop = 4;
-            editor.Add(commitError);
-            editor.Add(BuildSavedCommitFeedback());
-
-            split.Add(editor);
+            workingDiff = new WorkingFileDiffPreview(OpenMerge3);
+            var draftScroll = new ScrollView(ScrollViewMode.Vertical) { name = "commit-draft" };
+            draftScroll.style.minHeight = 100;
+            draftScroll.Add(editor);
+            var reviewSplit = new TwoPaneSplitView(1, 215, TwoPaneSplitViewOrientation.Vertical) { name = "working-preview-split" };
+            reviewSplit.style.flexGrow = 1f;
+            reviewSplit.Add(workingDiff);
+            reviewSplit.Add(draftScroll);
+            var review = new VisualElement();
+            review.style.flexGrow = 1f;
+            review.Add(reviewSplit);
+            review.Add(btns);
+            review.Add(commitError);
+            review.Add(BuildSavedCommitFeedback());
+            split.Add(review);
             page.Add(split);
             return page;
         }

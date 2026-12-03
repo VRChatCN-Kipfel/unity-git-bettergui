@@ -92,6 +92,26 @@ namespace KF.GitUI
             SelectedItem = null;
         }
 
+        internal bool RestoreFileSelection(string path)
+        {
+            var count = tree.viewController == null ? 0 : tree.itemsSource?.Count ?? 0;
+            for (var index = 0; index < count; index++)
+            {
+                var item = tree.GetItemDataForIndex<ChangeItem>(index);
+                if (item == null || item.IsDirectory || (item.OpsPath ?? item.Path) != path) continue;
+                tree.SetSelectionWithoutNotify(new[] { index });
+                SelectedItem = item;
+                return true;
+            }
+            return false;
+        }
+
+        internal void ClearSelectionSilently()
+        {
+            if (tree.viewController != null) tree.SetSelectionWithoutNotify(Array.Empty<int>());
+            SelectedItem = null;
+        }
+
         /// <summary>
         /// 分节重建（JetBrains "合并视图 + 每父分组"语义：每节 = 顶层目录节点，节内按真实目录分组；
         /// 子项 Path 带节前缀仅作显示分组，OpsPath 保留真实路径供操作）。空节跳过。
@@ -390,7 +410,7 @@ namespace KF.GitUI
                 if (sel != null) break;
             }
             SelectedItem = sel;
-            if (sel != null) SelectionChanged?.Invoke(sel);
+            SelectionChanged?.Invoke(sel);
         }
     }
 }

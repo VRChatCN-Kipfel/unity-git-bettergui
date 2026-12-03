@@ -115,6 +115,14 @@ namespace KF.GitUI
         public const string TabCommitCount = "tab.commitCount";
         public const string HistoryViewOptions = "ui.history.viewOptions";
         public const string ChangesSelectionHint = "ui.changes.selectionHint";
+        public const string ChangesPreviewSelectFile = "ui.changes.preview.selectFile";
+        public const string ChangesPreviewStaged = "ui.changes.preview.staged";
+        public const string ChangesPreviewUnstaged = "ui.changes.preview.unstaged";
+        public const string ChangesPreviewNew = "ui.changes.preview.new";
+        public const string ChangesPreviewOpen = "ui.changes.preview.open";
+        public const string ChangesPreviewResolve = "ui.changes.preview.resolve";
+        public const string ChangesPreviewConflict = "ui.changes.preview.conflict";
+        public const string ChangesPreviewIgnored = "ui.changes.preview.ignored";
         public const string CommitSummaryLabel = "commit.summaryLabel";
         public const string CommitBodyLabel = "commit.bodyLabel";
         public const string CommitAmend = "commit.amend";
