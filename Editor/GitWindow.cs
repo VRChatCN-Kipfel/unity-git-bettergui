@@ -64,7 +64,7 @@ namespace KF.GitUI
         // 最近一次轮询失败的原文（仅主线程读写）：同一错误只上报一次
         private string lastPollError;
 
-        [MenuItem("Window/Git/Git Better GUI (wip)")]
+        [MenuItem("Window/Git/Git Better GUI")]
         public static void Open()
         {
             var w = GetWindow<GitWindow>();

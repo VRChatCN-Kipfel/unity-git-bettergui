@@ -1,9 +1,6 @@
 # Unity Git Better GUI
 
-在 Unity 编辑器中提供 **JetBrains 级用户体验**的 Git 工具窗口。
-
-三栏一体化窗口：**提交图谱 | 改动文件 | 提交详情** —— 支持内容级 diff、
-hunk 三态（暂存 / 取消暂存）、3-way 合并冲突解决、rebase/cherry-pick 流程、blame 与远程仓库管理。
+在 Unity 编辑器内保存工程版本、查看改动、找回旧文件和处理 Git 冲突。主窗口提供「改动」「历史」和「仓库工具」三个入口。
 
 引擎基于 [`com.spoiledcat.git.api`](https://github.com/spoiledcat/git-for-unity)（MIT）；
 本包内嵌其 Editor 源码，无需额外依赖解析。
@@ -18,7 +15,7 @@ hunk 三态（暂存 / 取消暂存）、3-way 合并冲突解决、rebase/cherr
 - 完整 **merge & rebase 冲突流程** —— 解决、继续、中止；冲突清零后徽标转绿
 - blame 侧栏、远程仓库管理窗口、标签 / 分支管理（列表 + 右键菜单）
 - 图谱覆盖分支、标签与远端追踪引用，且不混入 stash 节点
-- I18n 就绪：全部 152 条界面文案走翻译表（zh-CN 为 M4 交付项）
+- 内置简体中文界面，可通过 `Window → Git → Language…` 切换语言。
 
 ## 环境要求
 
@@ -28,19 +25,21 @@ hunk 三态（暂存 / 取消暂存）、3-way 合并冲突解决、rebase/cherr
 
 ## 安装（UPM）
 
-Package Manager ▸ **+** ▸ *Add package from git URL*：
+如果你拿到了 `.tgz` 安装包，在 Unity 的 **Window → Package Manager → + → Add package from tarball…** 中选中该文件。文件需要保留在 Unity 可读取的位置。
 
+已发布的版本也可从 **Add package from git URL…** 安装。比如，用下列地址安装 `v0.1.0`。
+
+```text
+https://github.com/VRChatCN-Kipfel/unity-git-bettergui.git#v0.1.0
 ```
-https://github.com/VRChatCN-Kipfel/unity-git-bettergui.git
-```
 
-（使用标签版本请在 URL 后追加 `#v0.1.0`，或查看 Releases 页面。）
+## 保存第一版
 
-## 快速开始
+1. 打开 **Window → Git → Git Better GUI**。如果工程还没有 Git 仓库，点击「启用版本管理」。
+2. 在「改动」页勾选要保存的文件，填写提交摘要并点击提交。如果 Git 需要姓名和邮箱，窗口会提示填写。
+3. 提交完成后点击「查看刚保存的版本」。在「历史」选择某个版本，可以比较文件、另存旧文件或导出整版 ZIP。
 
-1. 按上述方式安装本包。
-2. 菜单 Window ▸ Git (Better GUI)（或工具栏按钮）打开窗口。
-3. 打开一个 git 工作树项目（或先 `git init`）——图谱立即呈现。
+迁入已有版本时，打开 **Window → Git → Import History…**。选择 ZIP 与目录、SVN 或 Unity Version Control，并指定新工程目录。
 
 ## 截图
 

@@ -2,10 +2,7 @@
 
 [简体中文](README.zh.md) | English
 
-A JetBrains-quality Git tool window for the Unity Editor.
-
-Three panes, one window: **commit graph | file changes | commit details** — with content-level diff,
-hunk staging, 3-way merge conflict resolution, rebase/cherry-pick flows, blame, and remote management.
+Save project versions, review changes, recover files, and resolve Git conflicts in the Unity Editor. The workspace opens on Changes, with History and Repository Tools one tab away.
 
 Built on top of [`com.spoiledcat.git.api`](https://github.com/spoiledcat/git-for-unity) (MIT) as the engine;
 this package embeds the API's Editor sources so no extra dependency resolution is needed.
@@ -18,7 +15,7 @@ this package embeds the API's Editor sources so no extra dependency resolution i
 - Full **merge & rebase conflict workflows** — resolve, continue, abort; conflict badge turns green when resolved
 - Blame sidebar, remote management window, tag/branch management (list + context menu)
 - Graph shows branches, tags **and** remote-tracking refs without stash pollution
-- I18n-ready UI: all 152 strings go through a translation table (zh-CN locale is a planned M4 deliverable)
+- English and Simplified Chinese are available under **Window → Git → Language…**.
 
 ## Requirements
 
@@ -28,19 +25,21 @@ this package embeds the API's Editor sources so no extra dependency resolution i
 
 ## Installation (UPM)
 
-Package Manager ▸ **+** ▸ *Add package from git URL*:
+If you have a `.tgz` package, choose **Window → Package Manager → + → Add package from tarball…** and select the file. Keep it where Unity can read it.
 
+You can also use **Add package from git URL…** for a published tag. For example, this URL installs `v0.1.0`.
+
+```text
+https://github.com/VRChatCN-Kipfel/unity-git-bettergui.git#v0.1.0
 ```
-https://github.com/VRChatCN-Kipfel/unity-git-bettergui.git
-```
 
-(For tagged releases append `#v0.1.0` or check the Releases page.)
+## Save your first version
 
-## Quick start
+1. Open **Window → Git → Git Better GUI**. If your project needs a Git repository, click **Enable version control**.
+2. In **Changes**, check the files to save, enter a summary, and commit. The window prompts for a name and email if Git needs them.
+3. Choose **View saved version** when the commit completes. In **History** you can compare files, save a copy of a historical file, or export a whole version as a ZIP.
 
-1. Install the package as above.
-2. Window ▸ Git (Better GUI) — or the toolbar button.
-3. Open a project that is a Git worktree (or `git init` one). The graph appears immediately.
+Use **Window → Git → Import History…** to bring existing versions into a new project from ZIPs or folders, SVN, or a Unity Version Control export.
 
 ## Screenshots
 
