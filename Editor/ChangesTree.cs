@@ -72,26 +72,40 @@ namespace KF.GitUI
             tree.autoExpand = true;
             tree.makeItem = MakeRow;
             tree.bindItem = BindRow;
-            tree.itemsChosen += OnItemsChosen;
+            // The editor also raises itemsChosen for a native Space keypress. Checkable rows
+            // open their diff only from the explicit Enter and mouse double-click handlers.
+            if (mode == Mode.ReadOnly) tree.itemsChosen += OnItemsChosen;
+            else RegisterCallback<KeyDownEvent>(OnCheckableTreeKey, TrickleDown.TrickleDown);
             tree.selectedIndicesChanged += OnSelectionChanged;
             tree.style.flexGrow = 1f;
-            if (mode == Mode.Checkable) RegisterCallback<KeyDownEvent>(ToggleSelectedWithKeyboard, TrickleDown.TrickleDown);
             Add(tree);
         }
 
         internal bool TogglingWithKeyboard { get; private set; }
 
-        private void ToggleSelectedWithKeyboard(KeyDownEvent evt)
+        private void OnCheckableTreeKey(KeyDownEvent evt)
         {
-            if (evt.keyCode != KeyCode.Space || evt.modifiers != EventModifiers.None || SelectedItem == null) return;
-            for (var target = evt.target as VisualElement; target != null && target != tree; target = target.parent)
-                if (target is Toggle) return;
+            var key = evt.keyCode;
+            if (key != KeyCode.Space && key != KeyCode.Return && key != KeyCode.KeypadEnter) return;
+            if ((evt.modifiers & ~EventModifiers.Numeric) != EventModifiers.None || SelectedItem == null
+                || FromRowToggle(evt.target as VisualElement)) return;
 
-            TogglingWithKeyboard = true;
-            try { ToggleChanged?.Invoke(SelectedItem, !SelectedItem.IsStaged); }
-            finally { TogglingWithKeyboard = false; }
+            if (key == KeyCode.Space)
+            {
+                TogglingWithKeyboard = true;
+                try { ToggleChanged?.Invoke(SelectedItem, !SelectedItem.IsStaged); }
+                finally { TogglingWithKeyboard = false; }
+            }
+            else ItemChosen?.Invoke(SelectedItem);
             evt.PreventDefault();
             evt.StopImmediatePropagation();
+        }
+
+        private bool FromRowToggle(VisualElement target)
+        {
+            for (; target != null && target != tree; target = target.parent)
+                if (target is Toggle) return true;
+            return false;
         }
 
         internal bool ContainsKeyboardFocus
@@ -407,9 +421,13 @@ namespace KF.GitUI
             row.Add(nameLabel);
 
             // S4-2：拖放源起点。挂 makeItem（行复用不叠加回调），落点分区判定在调用方
-            row.RegisterCallback<PointerDownEvent>(_ =>
+            row.RegisterCallback<PointerDownEvent>(evt =>
             {
-                if (row.userData is ChangeItem ci) RowDragStarted?.Invoke(ci);
+                if (!(row.userData is ChangeItem item)) return;
+                if (mode == Mode.Checkable && evt.button == 0 && evt.clickCount == 2
+                    && !FromRowToggle(evt.target as VisualElement))
+                    ItemChosen?.Invoke(item);
+                else RowDragStarted?.Invoke(item);
             });
 
             GitContextMenu.Attach(row, () =>

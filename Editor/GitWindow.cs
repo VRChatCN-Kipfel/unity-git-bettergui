@@ -3433,17 +3433,19 @@ namespace KF.GitUI
             msgBody.RegisterValueChangedCallback(_ => CommitDraftEdited());
             editor.Add(msgBody);
 
-            var opts = new VisualElement();
+            var opts = new VisualElement { name = "commit-options" };
             opts.style.flexDirection = FlexDirection.Row;
+            opts.style.flexWrap = Wrap.Wrap;
+            opts.style.alignItems = Align.Center;
             opts.style.paddingTop = 2;
             opts.style.paddingBottom = 2;
             // M3 P1：模板/最近消息下拉
             templateBtn = new Button(ShowMessageTemplateMenu) { text = I18n.L(I18n.Keys.CommitTemplates) };
             templateBtn.style.marginRight = 8;
             opts.Add(templateBtn);
-            optAmend = new Toggle(I18n.L(I18n.Keys.CommitAmend));
-            optSignoff = new Toggle(I18n.L(I18n.Keys.CommitSignoff));
-            optNoVerify = new Toggle(I18n.L(I18n.Keys.CommitNoVerify));
+            optAmend = new Toggle { name = "commit-amend", text = I18n.L(I18n.Keys.CommitAmend) };
+            optSignoff = new Toggle { name = "commit-signoff", text = I18n.L(I18n.Keys.CommitSignoff) };
+            optNoVerify = new Toggle { name = "commit-no-verify", text = I18n.L(I18n.Keys.CommitNoVerify) };
             opts.Add(optAmend);
             opts.Add(optSignoff);
             opts.Add(optNoVerify);
@@ -3455,7 +3457,7 @@ namespace KF.GitUI
             commitAllRow.style.flexDirection = FlexDirection.Row;
             commitAllRow.style.alignItems = Align.Center;
             commitAllRow.style.paddingTop = 2;
-            optCommitAll = new Toggle(I18n.L(I18n.Keys.CommitAllToggle));
+            optCommitAll = new Toggle { text = I18n.L(I18n.Keys.CommitAllToggle) };
             optCommitAll.tooltip = I18n.L(I18n.Keys.CommitAllHint);
             optCommitAll.value = EditorPrefs.GetBool(PrefCommitAll, false);
             optCommitAll.RegisterValueChangedCallback(v =>
@@ -3471,7 +3473,7 @@ namespace KF.GitUI
             dragRow.style.flexDirection = FlexDirection.Row;
             dragRow.style.alignItems = Align.Center;
             dragRow.style.paddingTop = 2;
-            var optDrag = new Toggle(I18n.L(I18n.Keys.CommitDragToggle));
+            var optDrag = new Toggle { text = I18n.L(I18n.Keys.CommitDragToggle) };
             optDrag.name = "opt-dragdrop";
             optDrag.value = DragDropEnabled;
             optDrag.RegisterValueChangedCallback(v => DragDropEnabled = v.newValue);
@@ -3488,6 +3490,8 @@ namespace KF.GitUI
             authorRow.Add(authorLabel);
             authorField = new TextField();
             authorField.style.flexGrow = 1f;
+            authorField.style.flexBasis = 0;
+            authorField.style.minWidth = 0;
             authorField.tooltip = I18n.L(I18n.Keys.CommitAuthorHint);
             authorField.RegisterValueChangedCallback(_ => UpdateAuthorMismatch());
             authorRow.Add(authorField);
@@ -3523,6 +3527,7 @@ namespace KF.GitUI
             workingDiff = new FileDiffPreview(historical: false, resolveConflicts: OpenMerge3);
             var draftScroll = new ScrollView(ScrollViewMode.Vertical) { name = "commit-draft" };
             draftScroll.style.minHeight = 100;
+            draftScroll.contentContainer.style.width = Length.Percent(100);
             draftScroll.Add(editor);
             var reviewSplit = new TwoPaneSplitView(1, 215, TwoPaneSplitViewOrientation.Vertical) { name = "working-preview-split" };
             reviewSplit.style.flexGrow = 1f;
