@@ -15,7 +15,8 @@ namespace KF.GitUI
         public bool IsDirectory;
         public string StatusText;    // 文件："M" / "AM" 等；目录：空串
         public bool IsStaged;        // 勾选显示（目录=子树全暂存）
-        public GitStatusEntry? Entry; // 工作区原条目（右键/暂存操作使用；提交详情树为 null）
+        public GitStatusEntry? Entry;
+        internal string ComparisonParent; // Per-parent history group; null uses the commit's default comparison.
     }
 
     /// <summary>
@@ -92,13 +93,14 @@ namespace KF.GitUI
             SelectedItem = null;
         }
 
-        internal bool RestoreFileSelection(string path)
+        internal bool RestoreFileSelection(string path, string comparisonParent = null)
         {
             var count = tree.viewController == null ? 0 : tree.itemsSource?.Count ?? 0;
             for (var index = 0; index < count; index++)
             {
                 var item = tree.GetItemDataForIndex<ChangeItem>(index);
-                if (item == null || item.IsDirectory || (item.OpsPath ?? item.Path) != path) continue;
+                if (item == null || item.IsDirectory || (item.OpsPath ?? item.Path) != path
+                    || item.ComparisonParent != comparisonParent) continue;
                 tree.SetSelectionWithoutNotify(new[] { index });
                 SelectedItem = item;
                 return true;
@@ -223,6 +225,8 @@ namespace KF.GitUI
                     OpsPath = it.OpsPath ?? it.Path,
                     StatusText = it.StatusText,
                     IsStaged = it.IsStaged,
+                    Entry = it.Entry,
+                    ComparisonParent = it.ComparisonParent,
                 }).ToList(), id, header);
                 roots.Add(new TreeViewItemData<ChangeItem>(id.Value++, secItem, children));
             }

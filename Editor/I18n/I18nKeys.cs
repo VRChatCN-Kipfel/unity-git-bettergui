@@ -123,6 +123,10 @@ namespace KF.GitUI
         public const string ChangesPreviewResolve = "ui.changes.preview.resolve";
         public const string ChangesPreviewConflict = "ui.changes.preview.conflict";
         public const string ChangesPreviewIgnored = "ui.changes.preview.ignored";
+        public const string HistoryPreviewSelectFile = "ui.history.preview.selectFile";
+        public const string HistoryPreviewFirstVersion = "ui.history.preview.firstVersion";
+        public const string HistoryPreviewToParent = "ui.history.preview.toParent";
+        public const string HistoryOpenWorkingFile = "ui.history.openWorkingFile";
         public const string CommitSummaryLabel = "commit.summaryLabel";
         public const string CommitBodyLabel = "commit.bodyLabel";
         public const string CommitAmend = "commit.amend";

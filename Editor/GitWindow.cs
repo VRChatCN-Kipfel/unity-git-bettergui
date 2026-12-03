@@ -152,9 +152,18 @@ namespace KF.GitUI
             if (this == null) return;
             var row = graphTable?.SelectedRow ?? -1;
             var selected = row >= 0 && row < logEntries.Count ? logEntries[row].CommitID : null;
+            var comparedPath = historyFilePath;
+            var comparedParent = historyFileParent;
             RebuildUI();
             ReloadHistory();
-            if (selected != null && session != null) SelectCommitById(selected);
+            var selectedRow = selected != null && session != null ? FindCommitRow(logEntries, selected) : -1;
+            if (selectedRow >= 0)
+            {
+                displayedHistoryCommit = logEntries[selectedRow];
+                historyFilePath = comparedPath;
+                historyFileParent = comparedParent;
+                SelectCommitById(selected);
+            }
             Repaint();
         }
 
@@ -369,7 +378,7 @@ namespace KF.GitUI
             });
         }
 
-        private WorkingFileDiffPreview workingDiff;
+        private FileDiffPreview workingDiff;
         private ChangesTree selectedWorkingTree;
         private string selectedWorkingPath;
         private bool applyingWorkingStatus;
@@ -775,55 +784,69 @@ namespace KF.GitUI
             CompareWindow.Open(session, e.CommitID);
         }
 
-        /// <summary>提交详情树双击：显示该选中提交对该文件的改动（该提交 vs 其父；root 提交=全新增）。</summary>
-        private void OpenCommitFileDiff(ChangeItem item)
+        private FileDiffPreview historyDiff;
+        private GitLogEntry displayedHistoryCommit;
+        private string historyFilePath;
+        private string historyFileParent;
+        private int historyDetailsRequest;
+        private bool populatingHistoryTree;
+
+        private void OpenCommitFileDiff(ChangeItem item) => PreviewHistoryFile(item, openInWindow: true);
+
+        private void PreviewHistoryFile(ChangeItem item, bool openInWindow = false)
         {
-            if (session == null || item == null || item.IsDirectory) return;
-            var row = graphTable != null ? graphTable.SelectedRow : -1;
-            if (row < 0 || row >= logEntries.Count) return;
-            var commit = logEntries[row];
-            var path = item.OpsPath ?? item.Path;
-            var sessionCopy = session;
-            var title = commit.ShortID + " " + (commit.Summary ?? "") + " — " + path;
-            var ctx = System.Threading.SynchronizationContext.Current;
-            System.Threading.Tasks.Task.Run(() =>
+            if (populatingHistoryTree) return;
+            historyFilePath = item != null && !item.IsDirectory ? item.OpsPath ?? item.Path : null;
+            historyFileParent = historyFilePath == null ? null : item.ComparisonParent;
+            historyDiff.SetHistoricalFile(session, displayedHistoryCommit, item, openInWindow);
+        }
+
+        private void SetDisplayedHistoryCommit(GitLogEntry commit)
+        {
+            if (commit.CommitID != displayedHistoryCommit.CommitID)
             {
-                try
+                historyFilePath = null;
+                historyFileParent = null;
+            }
+            displayedHistoryCommit = commit;
+            historyDiff.SetHistoricalFile(session, commit, null);
+            historyDetailsRequest++;
+        }
+
+        private void PopulateHistoryTree(Action populate, bool restoreSelection = true)
+        {
+            populatingHistoryTree = true;
+            try
+            {
+                changesTree.ClearSelectionSilently();
+                populate();
+            }
+            finally { populatingHistoryTree = false; }
+            if (restoreSelection) RestoreHistoryFile();
+        }
+
+        private void RestoreHistoryFile()
+        {
+            if (historyFilePath == null) return;
+            if (changesTree.RestoreFileSelection(historyFilePath, historyFileParent))
+                PreviewHistoryFile(changesTree.SelectedItem);
+            else PreviewHistoryFile(null);
+        }
+
+        private IEnumerable<IGitContextAction> HistoryFileActions(ChangeItem item)
+        {
+            if (item == null) yield break;
+            if (!item.IsDirectory)
+            {
+                yield return new DelegateAction("history.compare", I18n.L(I18n.Keys.ChangesPreviewOpen), () => OpenCommitFileDiff(item));
+                var path = item.OpsPath ?? item.Path;
+                yield return new DelegateAction("history.openWorking", I18n.L(I18n.Keys.HistoryOpenWorkingFile), () => OpenFile(session, item))
                 {
-                    List<DiffRow> rows;
-                    string output;
-                    if (commit.Parents.Count == 0)
-                    {
-                        // root 提交：全树 vs 空（该文件全部为新增）
-                        output = null;
-                        rows = BuildUntrackedRows(sessionCopy, path);
-                    }
-                    else
-                    {
-                        // git diff <parent> <commit> -- path
-                        var task = GitDiffTask.Raw(sessionCopy.Platform,
-                                commit.Parents[0] + " " + commit.CommitID + " -- " + GitDiffTask.JoinPaths(new[] { path }))
-                            .Configure(sessionCopy.Platform.ProcessManager);
-                        output = task.RunSynchronously();
-                        rows = new List<DiffRow>();
-                        if (task.Successful && !string.IsNullOrEmpty(output))
-                            rows = DiffRows.Build(UnifiedDiffParser.Parse(output));
-                        if (rows.Count == 0)
-                        {
-                            // 该路径在选中提交无此文件的改动（如提交里没动它）——显示空态提示
-                            rows = new List<DiffRow>
-                            {
-                                new DiffRow { Kind = DiffRowKind.Context, RichText = DiffRichText.BuildPlainLine("(no change to this file in this commit)") }
-                            };
-                        }
-                    }
-                    ctx?.Post(_ => DiffViewer.Open(sessionCopy, title, output, rows, false), null);
-                }
-                catch (Exception ex)
-                {
-                    ctx?.Post(_ => Debug.LogWarning("[gitui] open commit diff failed: " + ex.Message), null);
-                }
-            });
+                    Enabled = session != null && File.Exists(Path.Combine(session.Environment.RepositoryPath.ToString(), path)),
+                };
+            }
+            yield return new DelegateAction("copy.path", I18n.L(I18n.Keys.MenuCopyPath),
+                () => GUIUtility.systemCopyBuffer = item.OpsPath ?? item.Path);
         }
 
         /// <summary>整文件新增视图（root 提交 / 未跟踪文件双击）：读工作区内容为全 New 行。</summary>
@@ -921,7 +944,7 @@ namespace KF.GitUI
         {
             var opsPath = item.OpsPath ?? item.Path;
             if (string.IsNullOrEmpty(opsPath) || session == null) return;
-            EditorUtility.OpenWithDefaultApp(session.ProjectPath + "/" + opsPath);
+            EditorUtility.OpenWithDefaultApp(Path.Combine(session.Environment.RepositoryPath.ToString(), opsPath));
         }
 
         private void OnBranchesChanged()
@@ -1873,7 +1896,8 @@ namespace KF.GitUI
         private void ClearCommitDetail()
         {
             SelectVersionForExport(default);
-            changesTree.SetFiles(null);
+            SetDisplayedHistoryCommit(default);
+            PopulateHistoryTree(() => changesTree.SetFiles(null), restoreSelection: false);
             changesTree.SetHint(string.Empty);
             detailText.text = I18n.L(I18n.Keys.SelectACommit);
         }
@@ -1882,7 +1906,8 @@ namespace KF.GitUI
         {
             if (rows == null || rows.Count == 0) return;
             SelectVersionForExport(default);
-            changesTree.SetFiles(null);
+            SetDisplayedHistoryCommit(default);
+            PopulateHistoryTree(() => changesTree.SetFiles(null), restoreSelection: false);
             changesTree.SetHint(I18n.L(I18n.Keys.MultiSelectHint));
             var sb = new System.Text.StringBuilder();
             sb.Append(I18n.L(I18n.Keys.MultiSelectTitle, rows.Count));
@@ -1904,29 +1929,32 @@ namespace KF.GitUI
             if (!navRestoring && navHistory != null) navHistory.NavigateTo(logEntries[row].CommitID);
             var e = logEntries[row];
             SelectVersionForExport(e);
-            changesTree.SetFiles(null);
+            SetDisplayedHistoryCommit(e);
+            var request = historyDetailsRequest;
+            var selectedSession = session;
             changesTree.SetHint("");
             var changes = e.Changes;
-            if (changes != null && changes.Count > 0)
+            if (changes != null && changes.Count > 0 && (e.Parents?.Count ?? 0) <= 1)
             {
-                changesTree.SetFiles(ChangesTree.BuildFromEntries(changes));
+                PopulateHistoryTree(() => changesTree.SetFiles(ChangesTree.BuildFromEntries(changes)));
             }
             else
             {
                 // merge/root：git log --name-status 不出 diff，按需补载
                 // 异步（JetBrains FullCommitDetailsListPanel 后台加载语义）：先 "loading…"，
                 // 后台跑 git（进程不阻塞主线程，含缓存），完成后回主线程渲染（选中已变则丢弃）。
+                PopulateHistoryTree(() => changesTree.SetFiles(null), restoreSelection: false);
                 changesTree.SetHint(I18n.L(I18n.Keys.LoadingChanges));
-                var ctx = System.Threading.SynchronizationContext.Current;
-                System.Threading.Tasks.Task.Run(() =>
+                var ctx = SynchronizationContext.Current;
+                Task.Run(() =>
                 {
                     try
                     {
-                        var cc = session?.LoadChangesFor(e);
+                        var cc = selectedSession?.LoadChangesFor(e);
                         ctx?.Post(_ =>
                         {
-                            if (graphTable.SelectedRow != row) return; // 过期结果丢弃
-                            RenderChanges(cc, e);
+                            if (this == null || request != historyDetailsRequest || selectedSession != session) return;
+                            PopulateHistoryTree(() => RenderChanges(cc, e));
                         }, null);
                     }
                     catch (Exception ex)
@@ -1939,22 +1967,17 @@ namespace KF.GitUI
             // 先渲染不含 branches 的版本（立即可见），再异步补 containing branches
             // （git branch --contains 是一次进程调用，不应阻塞选中响应）
             detailText.text = BuildDetailText(e);
-            if (session == null) return;
-            var detailRow = row;
-            var detailCommit = e.CommitID;
-            var detailCtx = System.Threading.SynchronizationContext.Current;
-            System.Threading.Tasks.Task.Run(() =>
+            if (selectedSession == null) return;
+            var detailCtx = SynchronizationContext.Current;
+            Task.Run(() =>
             {
                 try
                 {
-                    var branches = session.BranchesContaining(detailCommit);
+                    var branches = selectedSession.BranchesContaining(e.CommitID);
                     detailCtx?.Post(_ =>
                     {
-                        // 过期结果丢弃：用户已切到别的行
-                        if (graphTable.SelectedRow != detailRow) return;
-                        if (detailRow < 0 || detailRow >= logEntries.Count) return;
-                        if (logEntries[detailRow].CommitID != detailCommit) return;
-                        detailText.text = BuildDetailText(logEntries[detailRow], branches);
+                        if (this == null || request != historyDetailsRequest || selectedSession != session) return;
+                        detailText.text = BuildDetailText(e, branches);
                     }, null);
                 }
                 catch (Exception ex)
@@ -2052,6 +2075,7 @@ namespace KF.GitUI
                     {
                         var parentShort = parents[i].Length >= 7 ? parents[i].Substring(0, 7) : parents[i];
                         var items = ChangesTree.BuildFromDiffs(extra.PerParent[i]);
+                        foreach (var item in items) item.ComparisonParent = parents[i];
                         // 上限保护：rebase/octopus 合并可能产出巨量 per-parent 条目，
                         // 全渲染会让面板卡住（JetBrains 用 Registry vcs.log.max.changes.shown 同理）
                         if (items.Count > MaxChangesPerParent)
@@ -3004,16 +3028,14 @@ namespace KF.GitUI
             graphPane.Add(loadMoreBtn);
             outer.Add(graphPane);
 
-            // 右：上 改动文件树 / 下 提交详情
-            var inner = new TwoPaneSplitView(0, 260, TwoPaneSplitViewOrientation.Vertical);
+            var inner = new TwoPaneSplitView(0, 165, TwoPaneSplitViewOrientation.Vertical);
             inner.name = "inner-split";
-            changesTree = new ChangesTree(ChangesTree.Mode.ReadOnly);
-            // 提交详情树轻量右键（Open / Copy Path；只读无暂存/撤销）
-            changesTree.ContextActionProvider = item =>
-                BuildFileContextActions(session, item, null, true, null);
-            // 提交详情树（只读）：双击文件 = 该提交 vs 其父的 diff（JetBrains 点击历史文件语义）
+            changesTree = new ChangesTree(ChangesTree.Mode.ReadOnly) { name = "history-changes-tree" };
+            changesTree.ContextActionProvider = HistoryFileActions;
+            changesTree.SelectionChanged += item => PreviewHistoryFile(item);
             changesTree.ItemChosen += OpenCommitFileDiff;
             inner.Add(changesTree);
+            historyDiff = new FileDiffPreview(historical: true);
             var detailScroll = new ScrollView(ScrollViewMode.Vertical);
             detailScroll.Add(BuildVersionExportControls());
             detailText = new Label(I18n.L(I18n.Keys.SelectACommit));
@@ -3023,7 +3045,14 @@ namespace KF.GitUI
             detailText.style.paddingTop = 6;
             detailText.style.paddingBottom = 6;
             detailScroll.Add(detailText);
-            inner.Add(detailScroll);
+            detailScroll.style.minHeight = 70;
+            var previewAndDetails = new TwoPaneSplitView(1, 108, TwoPaneSplitViewOrientation.Vertical)
+            {
+                name = "history-preview-split",
+            };
+            previewAndDetails.Add(historyDiff);
+            previewAndDetails.Add(detailScroll);
+            inner.Add(previewAndDetails);
             outer.Add(inner);
 
             return outer;
@@ -3237,7 +3266,7 @@ namespace KF.GitUI
             commitError.style.color = new Color(0.88f, 0.32f, 0.32f);
             commitError.style.whiteSpace = WhiteSpace.Normal;
             commitError.style.paddingTop = 4;
-            workingDiff = new WorkingFileDiffPreview(OpenMerge3);
+            workingDiff = new FileDiffPreview(historical: false, resolveConflicts: OpenMerge3);
             var draftScroll = new ScrollView(ScrollViewMode.Vertical) { name = "commit-draft" };
             draftScroll.style.minHeight = 100;
             draftScroll.Add(editor);

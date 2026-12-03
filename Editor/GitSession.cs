@@ -467,16 +467,16 @@ namespace KF.GitUI
                 {
                     // 合并视图：相对全部父（git diff-tree -c 组合 diff 语义；无冲突时为空）
                     // 串行执行（两个 git 进程并行曾在冒烟中出现偶发竞态；只读命令串行代价可忽略）
-                    result.Combined = RunNameStatus($"diff-tree --no-commit-id -c -r --name-status -M {commitId}");
-                    // 每父视图：git show -m（--diff-merges=separate 语义），每段头 "commit …(from parent)" 按父顺序
-                    var sections = RunNameStatusSections($"show -m --name-status -M {commitId}");
-                    for (var i = 0; i < parentCount; i++)
-                        result.PerParent.Add(i < sections.Count ? sections[i] : new List<(char, string)>());
+                    result.Combined = RunNameStatus($"-c core.quotepath=false diff-tree --no-commit-id -c -r --name-status {commitId}");
+                    // Git omits empty parent comparisons. Match sections by parent object, not position.
+                    var sections = RunNameStatusSections($"-c core.quotepath=false show -m --pretty=medium --no-abbrev-commit --no-decorate --no-notes --no-show-signature --name-status --no-renames {commitId}");
+                    foreach (var parent in entry.Parents)
+                        result.PerParent.Add(sections.TryGetValue(parent, out var group) ? group : new List<(char, string)>());
                 }
                 else if (parentCount == 0)
                 {
                     // root 提交：相对空树全量新增
-                    result.Combined = RunNameStatus($"diff-tree --no-commit-id --root -r --name-status -M {commitId}");
+                    result.Combined = RunNameStatus($"-c core.quotepath=false diff-tree --no-commit-id --root -r --name-status {commitId}");
                 }
                 else
                 {
@@ -1961,18 +1961,51 @@ namespace KF.GitUI
             else
             {
                 if (scope == FileComparisonScope.Staged) arguments += "--cached ";
-                arguments += "-- " + GitCommandLine.QuoteArgument(":(literal)" + path, windows);
-                if (!string.IsNullOrEmpty(originalPath) && originalPath != path)
-                    arguments += " " + GitCommandLine.QuoteArgument(":(literal)" + originalPath, windows);
+                arguments += ComparisonPaths(path, originalPath);
             }
             var task = GitDiffTask.Raw(platform, arguments, cancellationToken).Configure(platform.ProcessManager);
+            return RunFileComparison(task, scope == FileComparisonScope.NewFile, cancellationToken);
+        }
+
+        internal string ReadHistoryFileComparison(string commit, string parent, string path, string originalPath,
+            CancellationToken cancellationToken)
+        {
+            var windows = environment.IsWindows;
+            var quotedCommit = GitCommandLine.QuoteArgument(commit, windows);
+            var paths = ComparisonPaths(path, originalPath);
+            IProcessTask<string> task;
+            if (parent == null)
+            {
+                var arguments = "diff-tree --root --no-commit-id -r -p --no-color --no-ext-diff --no-textconv "
+                    + quotedCommit + " " + paths;
+                task = new GitProcessTask<string>(platform, arguments, new StringOutputProcessor(), cancellationToken)
+                    .Configure(platform.ProcessManager);
+            }
+            else
+            {
+                task = GitDiffTask.Raw(platform, "--no-color --no-textconv " + GitCommandLine.QuoteArgument(parent, windows)
+                    + " " + quotedCommit + " " + paths, cancellationToken).Configure(platform.ProcessManager);
+            }
+            return RunFileComparison(task, false, cancellationToken);
+        }
+
+        private string ComparisonPaths(string path, string originalPath)
+        {
+            var windows = environment.IsWindows;
+            var arguments = "-- " + GitCommandLine.QuoteArgument(":(literal)" + path, windows);
+            if (!string.IsNullOrEmpty(originalPath) && originalPath != path)
+                arguments += " " + GitCommandLine.QuoteArgument(":(literal)" + originalPath, windows);
+            return arguments;
+        }
+
+        private string RunFileComparison(IProcessTask<string> task, bool noIndex, CancellationToken cancellationToken)
+        {
             Prepare(task);
-            // Git status reports paths relative to the repository root, including when Unity is in a subdirectory.
+            // The change trees store repository-relative paths, including for a nested Unity project.
             task.Wrapper.StartInfo.WorkingDirectory = environment.RepositoryPath.ToString();
             var output = task.RunSynchronously();
             cancellationToken.ThrowIfCancellationRequested();
-            // Git no-index returns 1 for a successful comparison with differences.
-            if (task.Successful || scope == FileComparisonScope.NewFile && task.Wrapper.ExitCode == 1) return output;
+            if (task.Successful || noIndex && task.Wrapper.ExitCode == 1) return output;
             throw new InvalidOperationException("git diff failed: " + task.Errors);
         }
 
@@ -2036,34 +2069,40 @@ namespace KF.GitUI
             var task = new GitDiffNameStatusTask(platform, arguments)
                 .Configure(platform.ProcessManager);
             Prepare(task);
+            task.Wrapper.StartInfo.WorkingDirectory = environment.RepositoryPath.ToString();
             var output = task.RunSynchronously();
             if (!task.Successful || output == null) return new List<(char, string)>();
             return ParseNameStatusLines(output);
         }
 
         /// <summary>git show -m：每父一段，段头为 "commit &lt;merge&gt; (from &lt;parent&gt;)"；取段内 name-status 行。</summary>
-        private List<List<(char, string)>> RunNameStatusSections(string arguments)
+        private Dictionary<string, List<(char, string)>> RunNameStatusSections(string arguments)
         {
             var task = new GitDiffNameStatusTask(platform, arguments)
                 .Configure(platform.ProcessManager);
             Prepare(task);
+            task.Wrapper.StartInfo.WorkingDirectory = environment.RepositoryPath.ToString();
             var output = task.RunSynchronously();
-            var result = new List<List<(char, string)>>();
+            var result = new Dictionary<string, List<(char, string)>>(StringComparer.Ordinal);
             if (!task.Successful || output == null) return result;
 
             List<(char, string)> current = null;
             foreach (var line in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
             {
-                if (line.StartsWith("commit "))
+                if (line.StartsWith("commit ", StringComparison.Ordinal))
                 {
+                    const string fromParent = " (from ";
+                    var parentStart = line.IndexOf(fromParent, StringComparison.Ordinal);
+                    current = null;
+                    if (parentStart < 0 || !line.EndsWith(")", StringComparison.Ordinal)) continue;
+                    parentStart += fromParent.Length;
+                    var parent = line.Substring(parentStart, line.Length - parentStart - 1);
                     current = new List<(char, string)>();
-                    result.Add(current);
+                    result[parent] = current;
                     continue;
                 }
-                if (current == null) continue;
-                var tab = line.IndexOf('\t');
-                if (tab <= 0) continue;
-                current.Add((line[0], line.Substring(tab + 1)));
+                if (current == null || line.Length < 3 || line[1] != '\t') continue;
+                current.Add((line[0], line.Substring(2)));
             }
             return result;
         }

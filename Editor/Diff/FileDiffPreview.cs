@@ -10,7 +10,7 @@ namespace KF.GitUI
 {
     internal enum FileComparisonScope { Staged, Unstaged, NewFile }
 
-    internal sealed class WorkingFileDiffPreview : VisualElement
+    internal sealed class FileDiffPreview : VisualElement
     {
         private readonly Label fileName;
         private readonly Label scopeLabel;
@@ -22,18 +22,23 @@ namespace KF.GitUI
         private GitSession session;
         private ChangeItem selected;
         private FileComparisonScope scope;
+        private readonly bool historical;
+        private GitLogEntry historyCommit;
         private CancellationTokenSource pending;
+        private bool openWhenReady;
 
-        internal WorkingFileDiffPreview(Action resolveConflicts)
+        internal FileDiffPreview(bool historical, Action resolveConflicts = null)
         {
-            name = "working-file-preview";
+            this.historical = historical;
+            var role = historical ? "history" : "working";
+            name = role + "-file-preview";
             style.flexGrow = 1;
             style.minHeight = 84;
             style.paddingLeft = 6;
             style.paddingRight = 6;
             style.paddingTop = 4;
 
-            fileName = new Label { name = "working-preview-path" };
+            fileName = new Label { name = role + "-preview-path" };
             fileName.style.whiteSpace = WhiteSpace.Normal;
             fileName.style.unityFontStyleAndWeight = FontStyle.Bold;
             Add(fileName);
@@ -41,23 +46,23 @@ namespace KF.GitUI
             toolbar.style.flexDirection = FlexDirection.Row;
             toolbar.style.flexWrap = Wrap.Wrap;
             toolbar.style.alignItems = Align.Center;
-            scopeLabel = new Label { name = "working-preview-scope" };
+            scopeLabel = new Label { name = role + "-preview-scope" };
             scopeLabel.style.flexGrow = 1;
             toolbar.Add(scopeLabel);
-            switchScope = new Button(ToggleScope) { name = "working-preview-switch-scope" };
+            switchScope = new Button(ToggleScope) { name = role + "-preview-switch-scope" };
             toolbar.Add(switchScope);
-            open = new Button(OpenComparison) { name = "working-preview-open", text = I18n.L(I18n.Keys.ChangesPreviewOpen) };
+            open = new Button(OpenComparison) { name = role + "-preview-open", text = I18n.L(I18n.Keys.ChangesPreviewOpen) };
             toolbar.Add(open);
-            resolve = new Button(resolveConflicts) { name = "working-preview-resolve", text = I18n.L(I18n.Keys.ChangesPreviewResolve) };
+            resolve = new Button(() => resolveConflicts?.Invoke()) { name = role + "-preview-resolve", text = I18n.L(I18n.Keys.ChangesPreviewResolve) };
             toolbar.Add(resolve);
             Add(toolbar);
 
-            status = new Label { name = "working-preview-status" };
+            status = new Label { name = role + "-preview-status" };
             status.style.whiteSpace = WhiteSpace.Normal;
             Add(status);
             lines = new ListView(new List<DiffRow>(), DiffViewer.RowHeightPx, () => new VisualElement(), BindRow)
             {
-                name = "working-preview-lines",
+                name = role + "-preview-lines",
                 selectionType = SelectionType.None,
                 virtualizationMethod = CollectionVirtualizationMethod.FixedHeight,
             };
@@ -78,6 +83,16 @@ namespace KF.GitUI
             scope = entry?.Untracked == true ? FileComparisonScope.NewFile
                 : entry?.Staged == true && !(keepScope && HasBothScopes(entry.Value)) ? FileComparisonScope.Staged
                 : FileComparisonScope.Unstaged;
+            openWhenReady = false;
+            UpdateContent();
+        }
+
+        internal void SetHistoricalFile(GitSession repository, GitLogEntry commit, ChangeItem item, bool openInWindow = false)
+        {
+            session = repository;
+            historyCommit = commit;
+            selected = item != null && !item.IsDirectory && !string.IsNullOrEmpty(item.OpsPath ?? item.Path) ? item : null;
+            openWhenReady = openInWindow;
             UpdateContent();
         }
 
@@ -108,13 +123,19 @@ namespace KF.GitUI
             pending = null;
             var item = selected;
             var repository = session;
-            var entry = item?.Entry;
+            var entry = historical ? null : item?.Entry;
             var path = item?.OpsPath ?? item?.Path;
             var current = scope;
-            var canCompare = repository != null && item != null && entry?.Ignored != true && entry?.Unmerged != true;
+            var commit = historyCommit;
+            var parent = item?.ComparisonParent ?? ((commit.Parents?.Count ?? 0) > 0 ? commit.Parents[0] : null);
+            var canCompare = repository != null && item != null && (historical
+                ? !string.IsNullOrEmpty(commit.CommitID)
+                : entry?.Ignored != true && entry?.Unmerged != true);
             fileName.text = path ?? "";
             fileName.style.display = path == null ? DisplayStyle.None : DisplayStyle.Flex;
-            scopeLabel.text = canCompare ? ScopeTitle(current) : "";
+            scopeLabel.text = !canCompare ? "" : !historical ? ScopeTitle(current)
+                : parent == null ? I18n.L(I18n.Keys.HistoryPreviewFirstVersion, commit.ShortID)
+                : I18n.L(I18n.Keys.HistoryPreviewToParent, parent.Substring(0, Math.Min(7, parent.Length)), commit.ShortID);
             var bothScopes = canCompare && entry.HasValue && HasBothScopes(entry.Value);
             switchScope.style.display = bothScopes ? DisplayStyle.Flex : DisplayStyle.None;
             switchScope.text = ScopeTitle(current == FileComparisonScope.Staged ? FileComparisonScope.Unstaged : FileComparisonScope.Staged);
@@ -124,7 +145,8 @@ namespace KF.GitUI
             if (!canCompare)
             {
                 SetStatus(entry?.Unmerged == true ? I18n.Keys.ChangesPreviewConflict
-                    : entry?.Ignored == true ? I18n.Keys.ChangesPreviewIgnored : I18n.Keys.ChangesPreviewSelectFile);
+                    : entry?.Ignored == true ? I18n.Keys.ChangesPreviewIgnored
+                    : historical ? I18n.Keys.HistoryPreviewSelectFile : I18n.Keys.ChangesPreviewSelectFile);
                 return;
             }
 
@@ -133,17 +155,20 @@ namespace KF.GitUI
             pending = request;
             try
             {
-                var original = entry?.OriginalPath?.Replace('\\', '/');
+                var original = item.Entry?.OriginalPath?.Replace('\\', '/');
                 var rows = await Task.Run(() =>
                 {
                     request.Token.ThrowIfCancellationRequested();
-                    var diff = repository.ReadWorkingFileComparison(path, original, current, request.Token);
+                    var diff = historical
+                        ? repository.ReadHistoryFileComparison(commit.CommitID, parent, path, original, request.Token)
+                        : repository.ReadWorkingFileComparison(path, original, current, request.Token);
                     return DiffRows.Build(UnifiedDiffParser.Parse(diff), 0);
                 }, request.Token);
                 if (pending != request || request.IsCancellationRequested) return;
                 SetRows(rows);
                 SetStatus(rows.Count == 0 ? I18n.Keys.DiffNoChanges : null);
                 open.style.display = rows.Count > 0 ? DisplayStyle.Flex : DisplayStyle.None;
+                if (openWhenReady && rows.Count > 0) OpenComparison();
             }
             catch (OperationCanceledException) when (request.IsCancellationRequested) { }
             catch (Exception ex)
@@ -182,7 +207,7 @@ namespace KF.GitUI
         private void OpenComparison()
         {
             if (selected == null || !(lines.itemsSource is List<DiffRow> rows) || rows.Count == 0) return;
-            DiffViewer.Open(ScopeTitle(scope) + " · " + (selected.OpsPath ?? selected.Path), rows);
+            DiffViewer.Open(scopeLabel.text + " · " + (selected.OpsPath ?? selected.Path), rows);
         }
     }
 }
