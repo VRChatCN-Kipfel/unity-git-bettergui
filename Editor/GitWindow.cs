@@ -121,6 +121,7 @@ namespace KF.GitUI
             var identityName = commitIdentityName?.value;
             var identityEmail = commitIdentityEmail?.value;
             overlay?.Stop();
+            StopSavedNoticePulse();
             rootVisualElement.Clear();
             rootVisualElement.Add(BuildLayout());
             graphTable.ContextActionProvider = ContextProvider;
@@ -584,13 +585,18 @@ namespace KF.GitUI
         private VisualElement savedCommitPanel;
         private Label savedCommitMessage;
         private Button viewSavedCommit;
+        private IVisualElementScheduledItem savedNoticePulse;
+
+        private static Color SavedNoticeColor => EditorGUIUtility.isProSkin
+            ? new Color(0.29f, 0.64f, 0.49f) : new Color(0.16f, 0.44f, 0.31f);
 
         private VisualElement BuildSavedCommitFeedback()
         {
             savedCommitPanel = new VisualElement { name = "commit-saved-feedback" };
             savedCommitPanel.style.marginTop = 8;
-            savedCommitPanel.style.transitionProperty = new List<StylePropertyName> { new StylePropertyName("opacity") };
-            savedCommitPanel.style.transitionDuration = new List<TimeValue> { new TimeValue(140, TimeUnit.Millisecond) };
+            savedCommitPanel.style.paddingLeft = 6;
+            savedCommitPanel.style.borderLeftWidth = 3;
+            savedCommitPanel.style.borderLeftColor = SavedNoticeColor;
             savedCommitMessage = new Label { name = "commit-saved-message" };
             savedCommitMessage.style.whiteSpace = WhiteSpace.Normal;
             savedCommitMessage.style.unityFontStyleAndWeight = FontStyle.Bold;
@@ -607,6 +613,30 @@ namespace KF.GitUI
             savedCommitPanel.style.display = savedCommitSummary == null ? DisplayStyle.None : DisplayStyle.Flex;
             savedCommitMessage.text = savedCommitSummary == null ? "" : I18n.L(I18n.Keys.CommitSaved, savedCommitSummary);
             viewSavedCommit.text = savedCommitId == null ? I18n.L(I18n.Keys.TabLog) : I18n.L(I18n.Keys.CommitViewSaved);
+        }
+
+        private void StopSavedNoticePulse()
+        {
+            savedNoticePulse?.Pause();
+            savedNoticePulse = null;
+            if (savedCommitPanel != null) savedCommitPanel.style.borderLeftColor = SavedNoticeColor;
+        }
+
+        private void PulseSavedNotice()
+        {
+            StopSavedNoticePulse();
+            var panel = savedCommitPanel;
+            if (activePage != WorkspacePage.Changes || panel.panel == null) return;
+            var restingColor = SavedNoticeColor;
+            var highlight = EditorGUIUtility.isProSkin ? new Color(0.53f, 0.94f, 0.73f) : new Color(0.10f, 0.61f, 0.40f);
+            panel.style.borderLeftColor = highlight;
+            var start = EditorApplication.timeSinceStartup;
+            savedNoticePulse = panel.schedule.Execute(() =>
+            {
+                var elapsed = (float)(EditorApplication.timeSinceStartup - start);
+                panel.style.borderLeftColor = Color.Lerp(highlight, restingColor, Mathf.Clamp01(elapsed / 0.20f));
+                if (elapsed >= 0.20f) StopSavedNoticePulse();
+            }).Every(16);
         }
 
         private async void ShowSavedCommit()
@@ -660,6 +690,8 @@ namespace KF.GitUI
                     return;
                 }
             }
+            var focusAtSubmit = rootVisualElement.focusController?.focusedElement;
+            var submittedWithButtonFocus = focusAtSubmit == commitButton;
             PersistCommitDraft();
             var draftKey = commitDraftKey;
             var submittedRecord = commitDraftRecord;
@@ -668,6 +700,7 @@ namespace KF.GitUI
             SetCommitError("");
             savedCommitSummary = null;
             savedCommitId = null;
+            StopSavedNoticePulse();
             UpdateSavedCommitFeedback();
 
             (GitSession.CommitFailureKind? Failure, string CommitId) result;
@@ -732,10 +765,12 @@ namespace KF.GitUI
             savedCommitSummary = summary;
             savedCommitId = result.CommitId;
             UpdateSavedCommitFeedback();
-            savedCommitPanel.style.opacity = 0.4f;
-            savedCommitPanel.schedule.Execute(() => savedCommitPanel.style.opacity = 1f);
+            PulseSavedNotice();
 
-            if (consumedDraft && activePage == WorkspacePage.Changes) viewSavedCommit.Focus();
+            var currentFocus = rootVisualElement.focusController?.focusedElement;
+            if (consumedDraft && activePage == WorkspacePage.Changes
+                && (currentFocus == focusAtSubmit || currentFocus == null && submittedWithButtonFocus))
+                viewSavedCommit.Focus();
             UpdateCommitButton();
             RefreshWorkingStatus();
             RefreshData();
@@ -3096,8 +3131,6 @@ namespace KF.GitUI
         {
             var button = new Button(() => ActivatePage(page)) { name = name, text = I18n.L(title) };
             button.style.borderBottomWidth = 2;
-            button.style.transitionProperty = new List<StylePropertyName> { new StylePropertyName("border-bottom-color") };
-            button.style.transitionDuration = new List<TimeValue> { new TimeValue(120, TimeUnit.Millisecond) };
             return button;
         }
 
@@ -3116,6 +3149,7 @@ namespace KF.GitUI
             pageCommit.style.display = changes ? DisplayStyle.Flex : DisplayStyle.None;
             pageLog.style.display = history ? DisplayStyle.Flex : DisplayStyle.None;
             pageNested.style.display = tools ? DisplayStyle.Flex : DisplayStyle.None;
+            if (!changes) StopSavedNoticePulse();
             StyleWorkspaceTab(tabCommit, changes);
             StyleWorkspaceTab(tabLog, history);
             StyleWorkspaceTab(tabNested, tools);
@@ -3572,6 +3606,7 @@ namespace KF.GitUI
         private void OnDisable()
         {
             EditorApplication.update -= OnEditorUpdate;
+            StopSavedNoticePulse();
             I18n.LanguageChanged -= OnLanguageChanged;
             CommitDraftFinished -= OnCommitDraftFinished;
             commitDraftKey = null;
