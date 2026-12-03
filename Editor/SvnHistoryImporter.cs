@@ -268,11 +268,13 @@ namespace KF.GitUI
                 var error = errors.GetAwaiter().GetResult().Trim();
                 if (process.ExitCode != 0)
                 {
+                    var safeError = credentials == null ? error : error.Replace(credentials.Password, "••••");
+                    if (error.StartsWith("svn: E230001:", StringComparison.Ordinal) || error.Contains("\nsvn: E230001:"))
+                        throw new InvalidOperationException(I18n.L(I18n.Keys.SvnImportCertificateFailed) + "\n" + safeError);
                     if (error.Contains("E170001:") || error.Contains("E215004:")) throw new AuthenticationException();
                     if (credentials != null && error.Contains("password-from-stdin") && error.Contains("invalid option"))
                         throw new InvalidOperationException(I18n.L(I18n.Keys.SvnImportAuthClient));
-                    if (credentials != null) error = error.Replace(credentials.Password, "••••");
-                    throw new InvalidOperationException("SVN " + arguments[0] + " failed" + (error.Length == 0 ? "." : "\n" + error));
+                    throw new InvalidOperationException("SVN " + arguments[0] + " failed" + (safeError.Length == 0 ? "." : "\n" + safeError));
                 }
                 if (inputError != null) throw new IOException("Could not pass the password to SVN.", inputError);
                 return text;

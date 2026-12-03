@@ -91,6 +91,7 @@ namespace KF.GitUI
         public const string SvnImportAuthHint = "ui.historyImport.svn.authHint";
         public const string SvnImportAuthRequired = "ui.historyImport.svn.authRequired";
         public const string SvnImportAuthFailed = "ui.historyImport.svn.authFailed";
+        public const string SvnImportCertificateFailed = "ui.historyImport.svn.certificateFailed";
         public const string SvnImportAuthScheme = "ui.historyImport.svn.authScheme";
         public const string SvnImportAuthRedirect = "ui.historyImport.svn.authRedirect";
         public const string SvnImportAuthClient = "ui.historyImport.svn.authClient";
