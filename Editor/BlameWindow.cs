@@ -281,11 +281,10 @@ namespace KF.GitUI
         /// <summary>
         /// S2-12：把指定 commit 在 GitWindow 里定位选中（找不到则提示）。
         /// </summary>
-        private void ShowCommitInLog(string commitId)
+        private async void ShowCommitInLog(string commitId)
         {
             var w = GitWindow.FindOrOpen(session);
-            if (w == null) return;
-            if (w.SelectCommit(commitId)) return;
+            if (w == null || await w.SelectCommitWhenReady(commitId) || w == null || this == null) return;
             EditorUtility.DisplayDialog(
                 I18n.L(I18n.Keys.BlameJumpFailedTitle),
                 string.Format(I18n.L(I18n.Keys.BlameCommitNotLoaded), commitId.Substring(0, 7)),

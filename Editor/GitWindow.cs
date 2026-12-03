@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -143,27 +143,12 @@ namespace KF.GitUI
             UpdateCommitButton();
         }
 
-        /// <summary>
-        /// 语言切换回调：已构建的 UI 不会自己换文案，必须重建；重建后图谱数据也要重新灌一次
-        /// （BuildLayout 造的是新表）。同步执行，避免用户看到半新半旧的界面。
-        /// </summary>
         private void OnLanguageChanged()
         {
             if (this == null) return;
-            var row = graphTable?.SelectedRow ?? -1;
-            var selected = row >= 0 && row < logEntries.Count ? logEntries[row].CommitID : null;
-            var comparedPath = historyFilePath;
-            var comparedParent = historyFileParent;
+            var selected = GetSelectedHistoryCommit();
             RebuildUI();
-            ReloadHistory();
-            var selectedRow = selected != null && session != null ? FindCommitRow(logEntries, selected) : -1;
-            if (selectedRow >= 0)
-            {
-                displayedHistoryCommit = logEntries[selectedRow];
-                historyFilePath = comparedPath;
-                historyFileParent = comparedParent;
-                SelectCommitById(selected);
-            }
+            OpenRepository(selected);
             Repaint();
         }
 
@@ -329,11 +314,14 @@ namespace KF.GitUI
             {
                 try
                 {
-                    var entries = requestedSession.LoadStatus().Entries ?? new List<GitStatusEntry>();
+                    var status = requestedSession.LoadStatus();
+                    var entries = status.Entries ?? new List<GitStatusEntry>();
                     ctx?.Post(_ =>
                     {
                         if (this == null || requestedSession != session || request != workingStatusRequest) return;
+                        workingStatus = status;
                         workingEntries = entries;
+                        branchesPanel.SetRepositoryState(historyRefs, workingStatus);
                         UpdateChangesTab();
                         var conflicted = new List<GitStatusEntry>();
                         var staged = new List<GitStatusEntry>();
@@ -530,27 +518,24 @@ namespace KF.GitUI
             viewSavedCommit.text = savedCommitId == null ? I18n.L(I18n.Keys.TabLog) : I18n.L(I18n.Keys.CommitViewSaved);
         }
 
-        private void ShowSavedCommit()
+        private async void ShowSavedCommit()
         {
-            if (session == null) return;
-            try
+            var repository = session;
+            if (repository == null) return;
+            var commit = savedCommitId;
+            if (commit == null)
             {
-                if (savedCommitId == null)
-                {
-                    RefreshData();
-                    ActivatePage(WorkspacePage.History);
-                    return;
-                }
-                if (SelectCommit(savedCommitId)) return;
-                if (graphFilterRevision != null) SetGraphFilter(null);
-                else RefreshData();
-                if (SelectCommit(savedCommitId)) return;
+                ActivatePage(WorkspacePage.History);
+                if (historyRequest == null) RefreshData();
+                return;
             }
-            catch (Exception ex)
-            {
-                Debug.LogWarning("[gitui] Could not open the saved version: " + ex.Message);
-            }
-            SetCommitError(I18n.L(I18n.Keys.CommitSavedHistoryUnavailable));
+
+            if (await SelectCommitWhenReady(commit)) return;
+            if (this == null || repository != session || savedCommitId != commit) return;
+            if (graphFilterRevision != null) SetGraphFilter(null);
+            else RefreshData();
+            if (!await SelectCommitWhenReady(commit) && this != null && repository == session && savedCommitId == commit)
+                SetCommitError(I18n.L(I18n.Keys.CommitSavedHistoryUnavailable));
         }
 
         private void SetCommitError(string message)
@@ -660,12 +645,7 @@ namespace KF.GitUI
             }
             UpdateCommitButton();
             RefreshWorkingStatus();
-            try { RefreshData(); }
-            catch (Exception ex)
-            {
-                Debug.LogWarning("[gitui] Could not refresh history after saving: " + ex.Message);
-                SetCommitError(I18n.L(I18n.Keys.CommitSavedHistoryUnavailable));
-            }
+            RefreshData();
         }
 
         // ---- 文件/目录语境右键 ---- //
@@ -990,8 +970,8 @@ namespace KF.GitUI
 
         private void OnBranchesChanged()
         {
-            // 分支弹窗新建/删除/打标签后：refs 缓存失效，指纹自动刷新会重载 refs+图谱（1.5s 内）
-            session?.InvalidateRefs();
+            RefreshWorkingStatus();
+            RefreshData();
         }
 
         /// <summary>
@@ -1260,8 +1240,9 @@ namespace KF.GitUI
         }
 
 
-        /// <summary>打开/重开会话并加载。自动刷新只调 RefreshData（保留会话与不可变缓存）。</summary>
-        private void ReloadHistory()
+        private void ReloadHistory() => OpenRepository();
+
+        private void OpenRepository(string preferredCommit = null)
         {
             if (initializingProject)
             {
@@ -1269,32 +1250,31 @@ namespace KF.GitUI
                 return;
             }
 
+            historyRequest?.Cancel();
+            historyRequest = null;
+            historyRefresh = null;
+            pollGeneration++;
+            pollInFlight = false;
             session?.Dispose();
             session = null;
             try
             {
                 session = GitSession.Open(GitIgnoreTemplateLibrary.ProjectRoot());
-                lastFingerprint = session.GetFingerprint();
-                branchesPanel?.Bind(session, OnBranchesChanged);
-                nestedPanel?.Bind(session);
-                // 恢复持久化的图谱分支筛选（ref 已不存在则回退全部）
-                var savedFilter = EditorPrefs.GetString(PrefGraphFilter, string.Empty);
-                var validFilter = false;
-                if (!string.IsNullOrEmpty(savedFilter))
-                {
-                    var refsNow = session.LoadRefs() ?? new List<GitSession.GitRefInfo>();
-                    foreach (var r in refsNow)
-                        if (GitSession.ToRevision(r) == savedFilter) { validFilter = true; break; }
-                }
-                graphFilterRevision = validFilter ? savedFilter : null;
+                lastFingerprint = null;
+                historyRefs = new List<GitSession.GitRefInfo>();
+                workingStatus = default;
+                logEntries = new List<GitLogEntry>();
+                historyHasMore = false;
+                branchesPanel.Bind(session, OnBranchesChanged);
+                nestedPanel.Bind(session);
+                graphFilterRevision = EditorPrefs.GetString(PrefGraphFilter, string.Empty);
+                if (graphFilterRevision.Length == 0) graphFilterRevision = null;
                 UpdateFilterButton();
-                RefreshData();
                 setupPanel.style.display = DisplayStyle.None;
                 repositoryContent.style.display = DisplayStyle.Flex;
-                if (activePage == WorkspacePage.Changes && firstVersionButton.style.display.value == DisplayStyle.Flex)
-                    PrefillFirstVersionTitle();
-                if (activePage == WorkspacePage.RepositoryTools) RefreshNested();
                 RefreshWorkingStatus();
+                if (activePage == WorkspacePage.RepositoryTools) RefreshNested();
+                historyRefresh = ReadHistoryAsync(preferredCommit: preferredCommit);
             }
             catch (GitSession.RepositoryNotFoundException)
             {
@@ -1389,6 +1369,7 @@ namespace KF.GitUI
             {
                 activePage = WorkspacePage.Changes;
                 RenderActivePage();
+                PrefillFirstVersionTitle();
                 ReloadHistory();
             }
         }
@@ -1404,81 +1385,113 @@ namespace KF.GitUI
             if (string.IsNullOrWhiteSpace(msgSummary.value)) msgSummary.value = I18n.L(I18n.Keys.FirstVersionSummary);
         }
 
-        /// <summary>重载历史 + refs + 重建管线（不重建会话，保留 commit 变更缓存）；尽量保住选中提交。</summary>
-        private void RefreshData()
-        {
-            if (session == null) return;
-            var keepCommit = graphTable.SelectedRow >= 0 && graphTable.SelectedRow < logEntries.Count
-                ? logEntries[graphTable.SelectedRow].CommitID : null;
-
-            session.InvalidateCaches(); // refs 等可变数据失效（提交变更缓存保留：不可变）
-            var page = session.LoadHistoryPaged(HistoryPageSize, 0, graphFilterRevision);
-            logEntries = page.Items;
-            historyHasMore = page.HasMore;
-            historyPage = 0;
-            BuildGraphPipeline();
-            branchesPanel?.Refresh(); // refs 变化同步到左侧分支面板
-            UpdateLoadMoreButton();
-
-            var row = keepCommit == null ? -1 : logEntries.FindIndex(entry => entry.CommitID == keepCommit);
-            if (row < 0)
-            {
-                graphList?.SetSelectionWithoutNotify(Array.Empty<int>());
-                ClearCommitDetail();
-                return;
-            }
-
-            graphTable.Select(row);
-            graphList?.SetSelectionWithoutNotify(new[] { row });
-            // 恢复选中不算用户导航。
-            navRestoring = true;
-            ShowCommitDetail(row);
-            navRestoring = false;
-        }
-
-        /// <summary>单页提交数（P2-b）。原为硬编码 200：超过就看不到更早历史。</summary>
         private const int HistoryPageSize = 200;
+        private List<GitSession.GitRefInfo> historyRefs = new List<GitSession.GitRefInfo>();
+        private GitStatus workingStatus;
         private bool historyHasMore;
         private int historyPage;
         private Button loadMoreBtn;
+        private Button retryHistoryBtn;
+        private CancellationTokenSource historyRequest;
+        private Task<bool> historyRefresh;
+        private string renderedHistoryFilter;
+        private bool applyingHistory;
 
-        /// <summary>P2-b：加载更早历史（在当前列表后追加一页，保持选中与滚动位置）。</summary>
+        private void RefreshData() => historyRefresh = ReadHistoryAsync();
+
         private void LoadMoreHistory()
         {
-            if (session == null || !historyHasMore) return;
-            loadMoreBtn.SetEnabled(false);
-            var nextPage = historyPage + 1;
-            var ctx = System.Threading.SynchronizationContext.Current;
-            System.Threading.Tasks.Task.Run(() =>
+            if (historyRequest == null && historyHasMore && graphFilterRevision == renderedHistoryFilter)
+                historyRefresh = ReadHistoryAsync(append: true);
+        }
+
+        private async Task<bool> ReadHistoryAsync(bool append = false, string preferredCommit = null)
+        {
+            var repository = session;
+            if (repository == null) return false;
+            historyRequest?.Cancel();
+            var request = new CancellationTokenSource();
+            historyRequest = request;
+            var token = request.Token;
+            var filter = graphFilterRevision;
+            var pageNumber = append ? historyPage + 1 : 0;
+            if (!append) repository.InvalidateRefs();
+            graphStatus.text = I18n.L(I18n.Keys.GraphLoading);
+            graphStatus.tooltip = "";
+            retryHistoryBtn.style.display = DisplayStyle.None;
+            UpdateLoadMoreButton();
+
+            try
             {
+                var result = await Task.Run(() =>
+                {
+                    var refs = repository.LoadRefs();
+                    token.ThrowIfCancellationRequested();
+                    var validFilter = filter != null && refs.Any(reference => GitSession.ToRevision(reference) == filter)
+                        ? filter : null;
+                    var page = repository.LoadHistoryPaged(HistoryPageSize, pageNumber, validFilter, token);
+                    token.ThrowIfCancellationRequested();
+                    return (Refs: refs, Page: page, Filter: validFilter);
+                }, token);
+                if (this == null || historyRequest != request || repository != session) return false;
+
+                var selected = preferredCommit ?? GetSelectedHistoryCommit();
+                graphFilterRevision = renderedHistoryFilter = result.Filter;
+                UpdateFilterButton();
+                historyRefs = result.Refs;
+                historyHasMore = result.Page.HasMore;
+                historyPage = pageNumber;
+                logEntries = append ? logEntries.Concat(result.Page.Items).ToList() : result.Page.Items;
+                applyingHistory = true;
                 try
                 {
-                    var page = session.LoadHistoryPaged(HistoryPageSize, nextPage, graphFilterRevision);
-                    ctx?.Post(_ =>
+                    BuildGraphPipeline();
+                    if (selected != null && FindCommitRow(logEntries, selected) >= 0)
+                        SelectCommitById(selected);
+                    else
                     {
-                        logEntries.AddRange(page.Items);
-                        historyHasMore = page.HasMore;
-                        historyPage = nextPage;
-                        BuildGraphPipeline();
-                        UpdateLoadMoreButton();
-                    }, null);
+                        graphList.SetSelectionWithoutNotify(Array.Empty<int>());
+                        ClearCommitDetail();
+                    }
                 }
-                catch (Exception ex)
+                finally { applyingHistory = false; }
+                branchesPanel.SetRepositoryState(historyRefs, workingStatus);
+                if (activePage == WorkspacePage.Changes && firstVersionButton.style.display.value == DisplayStyle.Flex)
+                    PrefillFirstVersionTitle();
+                return true;
+            }
+            catch (Exception ex)
+            {
+                if (this == null || historyRequest != request || repository != session || token.IsCancellationRequested) return false;
+                graphStatus.text = I18n.L(I18n.Keys.GraphLoadFailed);
+                graphStatus.tooltip = ex.Message;
+                retryHistoryBtn.style.display = DisplayStyle.Flex;
+                Debug.LogWarning("[gitui] history load failed: " + ex.Message);
+                return false;
+            }
+            finally
+            {
+                if (historyRequest == request)
                 {
-                    ctx?.Post(_ =>
-                    {
-                        if (graphStatus != null) graphStatus.text = ex.Message;
-                        loadMoreBtn.SetEnabled(true);
-                    }, null);
+                    historyRequest = null;
+                    if (this != null) UpdateLoadMoreButton();
                 }
-            });
+                request.Dispose();
+            }
+        }
+
+        private string GetSelectedHistoryCommit()
+        {
+            var selectedRow = graphTable?.SelectedRow ?? -1;
+            return selectedRow >= 0 && selectedRow < logEntries.Count ? logEntries[selectedRow].CommitID : null;
         }
 
         private void UpdateLoadMoreButton()
         {
             if (loadMoreBtn == null) return;
-            loadMoreBtn.style.display = historyHasMore ? DisplayStyle.Flex : DisplayStyle.None;
-            loadMoreBtn.SetEnabled(historyHasMore);
+            var show = historyHasMore && graphFilterRevision == renderedHistoryFilter;
+            loadMoreBtn.style.display = show ? DisplayStyle.Flex : DisplayStyle.None;
+            loadMoreBtn.SetEnabled(show && historyRequest == null);
         }
 
         /// <summary>标签页在 Dock 里是否处于激活状态。被切到后台的标签页其 rootVisualElement.panel 为 null
@@ -1504,8 +1517,7 @@ namespace KF.GitUI
 
             if (!IsRendered())
             {
-                // 标签页在后台 = 用户看不到，既不发起新的 git 工作，也不消费在途结果 ——
-                // 消费会走到 RefreshData()（主线程同步 git 读取），那正是这里要避免的开销。
+                // Window activation refreshes the repository without polling while the panel is detached.
                 // 不做轮询节流推进，这样切回前台时 wasRendered 翻转会立即补一次刷新。
                 wasRendered = false;
                 return;
@@ -1605,9 +1617,11 @@ namespace KF.GitUI
 
             if (pr.Fingerprint == null) return;
             if (pr.Fingerprint == lastFingerprint) return;
+            var alreadyWatching = lastFingerprint != null;
             lastFingerprint = pr.Fingerprint;
-            try { RefreshData(); }
-            catch (Exception ex) { Debug.LogWarning("[gitui] auto-refresh failed: " + ex); }
+            if (!alreadyWatching && historyRequest != null) return;
+            RefreshWorkingStatus();
+            RefreshData();
         }
 
         /// <summary>冲突徽标按 merge/rebase 状态刷新（UI 部分，必须在主线程调用）。</summary>
@@ -1692,26 +1706,12 @@ namespace KF.GitUI
             // S3-3：长边显隐由用户开关决定（关时长边全隐，只留泳道位）
             var printer = RowPrinter.Build(pGraph, layout, eir, headSet, ShowLongEdges);
 
-            // refs 行内标签（HEAD→本地→remote→tags；for-each-ref 兼容 packed refs）
-            List<GitSession.GitRefInfo> refs = null;
-            Dictionary<string, List<GitSession.GitRefInfo>> refsByCommit = null;
-            try
+            var refsByCommit = new Dictionary<string, List<GitSession.GitRefInfo>>(StringComparer.Ordinal);
+            foreach (var reference in historyRefs)
             {
-                refs = session.LoadRefs();
-                if (refs.Count > 0)
-                {
-                    refsByCommit = new Dictionary<string, List<GitSession.GitRefInfo>>();
-                    foreach (var rf in refs)
-                    {
-                        if (!refsByCommit.TryGetValue(rf.CommitId, out var list))
-                            refsByCommit[rf.CommitId] = list = new List<GitSession.GitRefInfo>();
-                        list.Add(rf);
-                    }
-                }
-            }
-            catch (Exception ex)
-            {
-                Debug.LogWarning("[gitui] refs load failed: " + ex);
+                if (!refsByCommit.TryGetValue(reference.CommitId, out var list))
+                    refsByCommit[reference.CommitId] = list = new List<GitSession.GitRefInfo>();
+                list.Add(reference);
             }
 
             graphTable.SetData(logEntries, printer, refsByCommit);
@@ -1721,11 +1721,11 @@ namespace KF.GitUI
                 graphList.itemsSource = logEntries;
                 graphList.Rebuild();
             }
-            var hasNoVersions = logEntries.Count == 0 && graphFilterRevision == null && refs?.Count == 0;
+            var hasNoVersions = logEntries.Count == 0 && graphFilterRevision == null && historyRefs.Count == 0;
             firstVersionButton.style.display = hasNoVersions ? DisplayStyle.Flex : DisplayStyle.None;
             graphStatus.text = logEntries.Count > 0
                 ? I18n.L(I18n.Keys.GraphStatusFormat, logEntries.Count, layout.LaneCount,
-                    refs?.Count ?? 0, logEntries[0].ShortID, logEntries[0].Summary)
+                    historyRefs.Count, logEntries[0].ShortID, logEntries[0].Summary)
                 : I18n.L(hasNoVersions ? I18n.Keys.FirstVersionDescription : I18n.Keys.GraphEmpty);
         }
 
@@ -1902,6 +1902,15 @@ namespace KF.GitUI
             ActivatePage(WorkspacePage.History);
             SelectCommitById(commitId);
             return true;
+        }
+
+        internal async Task<bool> SelectCommitWhenReady(string commitId)
+        {
+            var repository = session;
+            if (repository == null) return false;
+            while (this != null && repository == session && historyRequest != null && historyRefresh != null)
+                await historyRefresh;
+            return this != null && repository == session && SelectCommit(commitId);
         }
 
         /// <summary>按 commit id 定位选中（导航用；找不到则不动）。</summary>
@@ -2471,9 +2480,8 @@ namespace KF.GitUI
         private void ShowBranchFilterMenu()
         {
             if (session == null || branchFilterBtn == null) return;
-            var refs = session.LoadRefs() ?? new List<GitSession.GitRefInfo>();
-            var actions = BuildBranchFilterActions(refs, graphFilterRevision,
-                () => CurrentBranchName(), SetGraphFilter, ToggleBranchesPane, branchesPaneVisible);
+            var actions = BuildBranchFilterActions(historyRefs, graphFilterRevision,
+                () => workingStatus.LocalBranch, SetGraphFilter, ToggleBranchesPane, branchesPaneVisible);
             var gm = new GenericMenu();
             foreach (var a in GitContextMenu.Filter(actions))
             {
@@ -2483,16 +2491,6 @@ namespace KF.GitUI
             }
             var pos = branchFilterBtn.worldBound.position;
             gm.DropDown(new Rect(pos.x, pos.y + branchFilterBtn.worldBound.height, 0f, 0f));
-        }
-
-        private string CurrentBranchName()
-        {
-            try
-            {
-                if (session == null) return null;
-                return session.LoadStatus().LocalBranch;
-            }
-            catch { return null; }
         }
 
         /// <summary>顶部下拉动作集（静态可测）：All / Current / 各 ref（按 本地|远程|标签 分组）/ 面板开关；单选打勾。</summary>
@@ -2762,6 +2760,7 @@ namespace KF.GitUI
             // 详情面板改显多选摘要（L19 前置）
             graphList.selectedIndicesChanged += indices =>
             {
+                if (applyingHistory) return;
                 var list = indices as System.Collections.Generic.IList<int>
                     ?? new System.Collections.Generic.List<int>(indices);
                 var first = list.Count > 0 ? list[0] : -1;
@@ -2998,9 +2997,13 @@ namespace KF.GitUI
 
             // 左：图谱表格（S0-1：MultiColumnListView 两列 —— 契约 (a) 固定宽度图谱列 + 消息列）
             var graphPane = new VisualElement();
-            graphStatus = new Label(I18n.L(I18n.Keys.GraphLoading));
+            graphStatus = new Label(I18n.L(I18n.Keys.GraphLoading)) { name = "history-status" };
             graphStatus.style.whiteSpace = WhiteSpace.Normal;
             graphPane.Add(graphStatus);
+            retryHistoryBtn = new Button(RefreshData) { name = "history-retry", text = I18n.L(I18n.Keys.SetupRetry) };
+            retryHistoryBtn.style.alignSelf = Align.FlexStart;
+            retryHistoryBtn.style.display = DisplayStyle.None;
+            graphPane.Add(retryHistoryBtn);
             firstVersionButton = new Button(ReviewFirstVersion)
             {
                 name = "review-first-version",
@@ -3366,6 +3369,8 @@ namespace KF.GitUI
         {
             EditorApplication.update -= OnEditorUpdate;
             I18n.LanguageChanged -= OnLanguageChanged;
+            historyRequest?.Cancel();
+            historyRequest = null;
             session?.Dispose();
             session = null;
         }

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Unity.VersionControl.Git;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.UIElements;
@@ -66,36 +67,23 @@ namespace KF.GitUI
             Add(errorLabel);
         }
 
-        /// <summary>绑定会话（窗口 ReloadHistory 后调用）；之后可 Refresh。null 显示占位。</summary>
-        public void Bind(GitSession gitSession, Action changed)
+        internal void Bind(GitSession gitSession, Action changed)
         {
             session = gitSession;
             onChanged = changed;
-            Refresh();
+            errorLabel.text = string.Empty;
+            SetRepositoryState(new List<GitSession.GitRefInfo>(), default);
         }
 
-        /// <summary>重载 refs/状态并重建列表（分支操作/指纹刷新后调用）。</summary>
-        public void Refresh()
+        internal void SetRepositoryState(List<GitSession.GitRefInfo> refs, GitStatus status)
         {
-            errorLabel.text = string.Empty;
-            if (session == null)
-            {
-                scroll.Clear();
+            var branch = status.LocalBranch ?? string.Empty;
+            if (refs == allRefs && branch == currentBranch && status.Ahead == currentAhead && status.Behind == currentBehind)
                 return;
-            }
-            try
-            {
-                allRefs = session.LoadRefs() ?? new List<GitSession.GitRefInfo>();
-                var status = session.LoadStatus();
-                currentBranch = status.LocalBranch ?? string.Empty;
-                currentAhead = status.Ahead;
-                currentBehind = status.Behind;
-            }
-            catch (Exception ex)
-            {
-                errorLabel.text = ex.Message;
-                allRefs = new List<GitSession.GitRefInfo>();
-            }
+            allRefs = refs;
+            currentBranch = branch;
+            currentAhead = status.Ahead;
+            currentBehind = status.Behind;
             Rebuild();
         }
 

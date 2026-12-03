@@ -157,10 +157,7 @@ namespace KF.GitUI
         }
 
         /// <summary>使可变数据缓存失效（refs 等）；提交变更缓存保留（不可变）。指纹变化时由窗口调用。</summary>
-        public void InvalidateCaches()
-        {
-            lock (cacheLock) refsCache = null;
-        }
+        public void InvalidateCaches() => InvalidateRefs();
 
         /// <summary>仓库状态指纹（HEAD 内容 + refs 树文件 mtime/size + packed-refs/FETCH_HEAD 状态）。</summary>
         public string GetFingerprint()
@@ -271,8 +268,13 @@ namespace KF.GitUI
         /// </summary>
         public HistoryPage LoadHistoryPaged(int numberOfCommits, int page, string revision, string cursor = null)
         {
+            return LoadHistoryPaged(numberOfCommits, page, revision, CancellationToken.None);
+        }
+
+        internal HistoryPage LoadHistoryPaged(int numberOfCommits, int page, string revision, CancellationToken cancellationToken)
+        {
             var window = Math.Max(numberOfCommits, 1);
-            var all = LoadHistoryWindow(HistoryWindowSize, revision);
+            var all = LoadHistoryWindow(HistoryWindowSize, revision, cancellationToken);
 
             var skip = Math.Max(page, 0) * window;
             if (skip >= all.Count)
@@ -291,13 +293,13 @@ namespace KF.GitUI
         private const int HistoryWindowSize = 2000;
 
         /// <summary>拉取全量窗口（含 revision 祖先过滤），供内存分页复用。</summary>
-        private List<GitLogEntry> LoadHistoryWindow(int numberOfCommits, string revision)
+        private List<GitLogEntry> LoadHistoryWindow(int numberOfCommits, string revision, CancellationToken cancellationToken)
         {
             // 参数必须用命名形式：GitLogTask 有多个重载，位置参数容易把 numberOfCommits
             // 误绑到 file/CancellationToken 位（曾因此卡死冒烟进程）。
             var task = new GitLogTask(platform, new GitObjectFactory(environment),
                     file: null, numberOfCommits: Math.Max(numberOfCommits, 1),
-                    token: CancellationToken.None)
+                    token: cancellationToken)
                 .Configure(platform.ProcessManager);
             Prepare(task);
             var result = task.RunSynchronously();
@@ -526,9 +528,16 @@ namespace KF.GitUI
         /// 加载 ref → commit 映射（git for-each-ref，兼容 packed refs）。
         /// 排序对齐 JetBrains GitRefManager.groupForTable：HEAD/当前分支 -> 本地 -> remote -> tags（组内名序）。
         /// </summary>
+        private int refsGeneration;
+
         public List<GitRefInfo> LoadRefs()
         {
-            if (refsCache != null) return refsCache;
+            int generation;
+            lock (cacheLock)
+            {
+                if (refsCache != null) return refsCache;
+                generation = refsGeneration;
+            }
 
             var task = new GitForEachRefTask(platform).Configure(platform.ProcessManager);
             Prepare(task);
@@ -567,7 +576,10 @@ namespace KF.GitUI
                 });
             }
 
-            lock (cacheLock) refsCache = result;
+            lock (cacheLock)
+            {
+                if (generation == refsGeneration) refsCache = result;
+            }
             return result;
         }
 
@@ -2128,7 +2140,11 @@ namespace KF.GitUI
         /// <summary>使 refs 缓存失效（分支弹窗新建/删除/打标签后调用；历史/状态缓存不受影响）。</summary>
         public void InvalidateRefs()
         {
-            lock (cacheLock) refsCache = null;
+            lock (cacheLock)
+            {
+                refsCache = null;
+                refsGeneration++;
+            }
         }
 
         private List<(char, string)> RunNameStatus(string arguments)

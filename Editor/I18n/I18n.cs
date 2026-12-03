@@ -86,7 +86,8 @@ namespace KF.GitUI
                 [Keys.SvnImportMessage] = "Revision message",
                 [Keys.SvnImportIdentityHint] = "The new project records this name and email as the Git committer.",
                 // -- 图谱 --
-                [Keys.GraphLoading] = "loading…",
+                [Keys.GraphLoading] = "Loading history…",
+                [Keys.GraphLoadFailed] = "Couldn’t load history",
                 [Keys.GraphEmpty] = "(no commits for this filter)",
                 [Keys.GraphStatusFormat] = "{0} commits · {1} line(s) · {2} refs · head {3} \"{4}\"",
                 [Keys.GraphTooltipParents] = "parents: {0}",
