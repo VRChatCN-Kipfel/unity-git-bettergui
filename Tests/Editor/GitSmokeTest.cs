@@ -963,23 +963,30 @@ namespace KF.GitUI.Tests
 
                         // 40z6) 图谱浮层开关（纪律 §5：凡"可关/先不显示"的项必须有
                         //      明确默认值 + UI 入口，不得让功能静默消失）。
-                        //      断言：未设置时默认 true（有图谱）+ i18n 文案成对存在。
+                        //      检查默认开启，以及历史页里的显示选项入口和菜单项文案。
                         {
-                            var hadKey = UnityEditor.EditorPrefs.HasKey("kf.gitui.graph.overlay");
-                            var prev = UnityEditor.EditorPrefs.GetBool("kf.gitui.graph.overlay", true);
-                            UnityEditor.EditorPrefs.DeleteKey("kf.gitui.graph.overlay");
-                            if (!UnityEditor.EditorPrefs.GetBool("kf.gitui.graph.overlay", true))
-                                throw new System.Exception("SMOKE FAIL: 图谱开关默认值应为 true");
-                            // 关/开两种状态的文案都必须有值（关掉时按钮要提示"已隐藏，点击显示"）
-                            foreach (var k in new[] { I18n.Keys.GraphShowGraph, I18n.Keys.GraphShowGraphOff })
+                            const string key = "kf.gitui.graph.overlay";
+                            var hadKey = UnityEditor.EditorPrefs.HasKey(key);
+                            var prev = UnityEditor.EditorPrefs.GetBool(key, true);
+                            try
+                            {
+                                UnityEditor.EditorPrefs.DeleteKey(key);
+                                if (!UnityEditor.EditorPrefs.GetBool(key, true))
+                                    throw new System.Exception("SMOKE FAIL: 图谱开关默认值应为 true");
+                            }
+                            finally
+                            {
+                                if (hadKey) UnityEditor.EditorPrefs.SetBool(key, prev);
+                            }
+                            if (root.Q<Button>("history-view-options") == null)
+                                throw new System.Exception("SMOKE FAIL: 历史页缺少显示选项入口");
+                            foreach (var k in new[] { I18n.Keys.GraphShowGraph, I18n.Keys.HistoryViewOptions })
                             {
                                 var txt = I18n.L(k);
                                 if (string.IsNullOrEmpty(txt) || txt == k)
                                     throw new System.Exception(
                                         $"SMOKE FAIL: 图谱开关 i18n 键 '{k}' 无取值（关掉会静默无提示）");
                             }
-                            // 还原用户原值
-                            if (hadKey) UnityEditor.EditorPrefs.SetBool("kf.gitui.graph.overlay", prev);
                         }
 
                         // 40z7) 浮层点击路径（回归：浮层改造曾把箭头点击整条断掉——
@@ -4465,65 +4472,253 @@ namespace KF.GitUI.Tests
 
             }
 
-            // 40t) S3-10 / C10 Commit All 端到端：git add -u 只暂存已跟踪文件的改动，
-            //      **不**带入未跟踪文件（JetBrains 语义）。上游 GitAddTask 无参构造是
-            //      add -A（含未跟踪），故用自研 GitAddTrackedTask。
-            //      本块自给自足：自开 session 取 git 路径，不依赖外层冒烟 session
-            //      （其作用域与生命周期都不同，借用来写夹具会让两者互相牵动）。
-            {
-                using (var caRoot = GitSession.Open(Environment.CurrentDirectory))
-                {
-                    var caDir = System.IO.Path.Combine(
-                        System.IO.Path.GetDirectoryName(caRoot.ProjectPath), "e2e-commit-all-repo");
-                    DeleteDir(caDir);
-                    System.IO.Directory.CreateDirectory(caDir);
-                    var caExe = caRoot.Platform.Environment.GitExecutablePath;
-                    RunCli(caExe, "init -b main", caDir, out var caErr, out var _);
-                    RunCli(caExe, "config user.name smoke", caDir, out caErr, out var _);
-                    RunCli(caExe, "config user.email smoke@local", caDir, out caErr, out var _);
-                    RunCli(caExe, "config commit.gpgsign false", caDir, out caErr, out var _);
-                    System.IO.File.WriteAllText(System.IO.Path.Combine(caDir, "tracked.txt"), "v1\n");
-                    using (var ca = GitSession.Open(caDir))
-                    {
-                        ca.Stage(new[] { "tracked.txt" });
-                        ca.Commit("seed", null, false, false, false);
-                    }
-                    // 改一个已跟踪文件 + 新增一个未跟踪文件
-                    System.IO.File.WriteAllText(System.IO.Path.Combine(caDir, "tracked.txt"), "v2\n");
-                    System.IO.File.WriteAllText(System.IO.Path.Combine(caDir, "newfile.txt"), "untracked\n");
-                    using (var ca = GitSession.Open(caDir))
-                    {
-                        ca.StageTracked();   // ← C10 的动作
-                        var st = ca.LoadStatus();
-                        var trackedStaged = false;
-                        var untrackedStaged = false;
-                        foreach (var en in st.Entries)
-                        {
-                            if (en.Path == "tracked.txt" && en.Staged) trackedStaged = true;
-                            if (en.Path == "newfile.txt" && en.Staged) untrackedStaged = true;
-                        }
-                        if (!trackedStaged)
-                            throw new System.Exception("SMOKE FAIL: StageTracked should stage the modified tracked file");
-                        if (untrackedStaged)
-                            throw new System.Exception("SMOKE FAIL: StageTracked must NOT stage untracked files (would be add -A)");
-                        // 从未跟踪文件的 Status 视角再看一次（Untracked 标记必须仍在）
-                        if (!st.Entries.Any(en => en.Path == "newfile.txt" && en.Untracked))
-                            throw new System.Exception("SMOKE FAIL: untracked file should remain untracked");
-                        // 提交后历史应有该提交
-                        ca.Commit("commit all", null, false, false, false);
-                        var hist = ca.LoadHistory(3);
-                        if (hist.Count == 0 || hist[0].Summary != "commit all")
-                            throw new System.Exception("SMOKE FAIL: commit all did not land");
-                    }
-                    DeleteDir(caDir);
-                }
-            }
+            VerifyCommitWorkflow();
+            VerifyProjectSetup();
+            VerifyVersionExport();
+            SnapshotHistorySmokeTest.Run();
 
             // 恢复进入冒烟前的语言（EditorApplication.Exit 会终止进程，但保持对称、
             // 且若将来有人把 Exit 改成 return 也不泄漏状态）
             I18n.ApplyLanguage(smokeLangBefore);
             EditorApplication.Exit(0);
     }
+        public static void RunCommitWorkflow()
+        {
+            VerifyCommitWorkflow();
+            Debug.Log("[gitui-commit] ALL OK");
+        }
+
+        private static void VerifyCommitWorkflow()
+        {
+            using var host = GitSession.Open(Environment.CurrentDirectory);
+            var git = host.Platform.Environment.GitExecutablePath.ToString();
+            var directory = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(host.ProjectPath),
+                "e2e-commit-workflow-" + Guid.NewGuid().ToString("N"));
+            using var repository = RepoFixture.Create(directory, git);
+            repository.Require("config core.autocrlf false");
+            repository.Require("config core.hooksPath .git/hooks");
+            if (!repository.WriteAndCommit("tracked.txt", "original\n", "Seed"))
+                throw new Exception("Could not seed commit workflow fixture: " + repository.LastError);
+
+            repository.WriteFile("tracked.txt", "edited\n");
+            repository.WriteFile("private.txt", "untracked\n");
+            using var session = GitSession.Open(repository.Dir);
+            if (session.CommitWorkingChanges("Selected only", null, false, false, false, null, false)
+                != GitSession.CommitFailureKind.NothingStaged)
+                throw new Exception("A selected-only commit must require a staged change.");
+
+            // A deliberately missing signer fails after --all has prepared the changes.
+            repository.Require("config gpg.format openpgp");
+            repository.Require("config gpg.openpgp.program gitui-smoke-missing-signer-" + Guid.NewGuid().ToString("N"));
+            repository.Require("config commit.gpgsign true");
+            var signingFailed = false;
+            try
+            {
+                session.CommitWorkingChanges("Sign all", null, false, false, false, null, true);
+            }
+            catch (InvalidOperationException ex) when (GitSession.DetectGpgError(ex.Message))
+            {
+                signingFailed = true;
+            }
+            if (!signingFailed || session.LoadStatus().Entries.Any(entry => entry.Staged)
+                || session.LoadHistory(1)[0].Summary != "Seed")
+                throw new Exception("A failed Commit All must leave both the index and history unchanged.");
+            repository.Require("config commit.gpgsign false");
+
+            // There is no staged file, but the normal Commit All command should work.
+            if (session.CommitWorkingChanges("Commit all tracked changes", null, false, false, false, null, true) != null
+                || session.LoadHistory(1)[0].Summary != "Commit all tracked changes")
+                throw new Exception("Commit All rejected a tracked edit with an empty index.");
+            if (!session.LoadStatus().Entries.Any(entry => entry.Path == "private.txt" && entry.Untracked))
+                throw new Exception("Commit All must leave untracked files out of history.");
+            if (session.CommitWorkingChanges("Untracked only", null, false, false, false, null, true)
+                != GitSession.CommitFailureKind.NothingStaged)
+                throw new Exception("Commit All must not accept untracked files as tracked changes.");
+
+            repository.WriteFile("selected.txt", "select me\n");
+            session.Stage(new[] { "selected.txt" });
+            if (session.CommitWorkingChanges("Commit explicitly selected file", null, false, false, false, null, true) != null
+                || session.LoadStatus().Entries.Any(entry => entry.Path == "selected.txt"))
+                throw new Exception("Commit All must include explicitly staged files.");
+        }
+
+        public static void RunProjectSetup()
+        {
+            VerifyProjectSetup();
+            Debug.Log("[gitui-setup] ALL OK");
+        }
+
+        private static void VerifyProjectSetup()
+        {
+            var parent = System.IO.Path.GetDirectoryName(Environment.CurrentDirectory);
+            var project = System.IO.Path.Combine(parent, "e2e-project-setup-" + Guid.NewGuid().ToString("N"));
+            var assets = System.IO.Path.Combine(project, "Assets", "Library");
+            var generated = System.IO.Path.Combine(project, "Library");
+            System.IO.Directory.CreateDirectory(assets);
+            System.IO.Directory.CreateDirectory(generated);
+            try
+            {
+                const string assetPath = "Assets/Library/Story.txt";
+                System.IO.File.WriteAllText(System.IO.Path.Combine(assets, "Story.txt"), "An example asset.\n");
+                System.IO.File.WriteAllText(System.IO.Path.Combine(generated, "generated.txt"), "Unity cache.\n");
+                try
+                {
+                    using var unexpectedSession = GitSession.Open(project);
+                    throw new Exception("An unmanaged project opened as an existing repository.");
+                }
+                catch (GitSession.RepositoryNotFoundException) { }
+
+                GitSession.InitializeUnityProject(project);
+                using var session = GitSession.Open(project);
+                if (session.LoadHistory(1).Count != 0)
+                    throw new Exception("Enabling history should start with no commits.");
+                var status = session.LoadStatus();
+                if (!status.Entries.Any(entry => entry.path.Replace('\\', '/') == assetPath && entry.Untracked)
+                    || !status.Entries.Any(entry => entry.path.Replace('\\', '/') == "Library/generated.txt" && entry.Ignored))
+                    throw new Exception("Setup must keep Assets/Library available and ignore the root Library cache.");
+                if (status.Entries.Any(entry => entry.Staged))
+                    throw new Exception("Setup staged files without a selection.");
+
+                var git = session.Platform.Environment.GitExecutablePath.ToString();
+                foreach (var configuration in new[] { "commit.gpgsign false", "core.hooksPath .git/hooks" })
+                {
+                    RunCli(git, "config " + configuration, project, out var error, out _);
+                    if (!string.IsNullOrEmpty(error)) throw new Exception(error);
+                }
+                var identity = new GitUser("Unity 测试 \\ \"Profile\" Lab", "smoke@example.invalid");
+                try
+                {
+                    session.SaveCommitIdentity(new GitUser(identity.Name, "invalid address"));
+                    throw new Exception("An invalid identity was accepted.");
+                }
+                catch (ArgumentException) { }
+                session.SaveCommitIdentity(identity);
+                if (!session.LoadConfiguredIdentity().Equals(identity))
+                    throw new Exception("The project identity changed when saved and read back.");
+                var assetDirectory = new ChangeItem { Path = "Assets", IsDirectory = true };
+                var stageAssets = GitWindow.BuildFileContextActions(session, assetDirectory, status.Entries, false, null)
+                    .Single(action => action.Id == "stage.all");
+                if (!stageAssets.Enabled) throw new Exception("The Assets folder could not be selected for the first version.");
+                stageAssets.Run();
+                if (!session.LoadStatus().Entries.Any(entry => entry.path.Replace('\\', '/') == assetPath && entry.Staged))
+                    throw new Exception("Selecting Assets did not stage its nested file.");
+                session.Stage(new[] { ".gitignore" });
+                if (session.CommitWorkingChanges("First version", null, false, false, false, null, false) != null)
+                    throw new Exception("A newly enabled project could not save its first version.");
+                var firstVersion = session.LoadHistory(1).Single();
+                if (firstVersion.Summary != "First version" || firstVersion.AuthorName != identity.Name
+                    || firstVersion.AuthorEmail != identity.Email)
+                    throw new Exception("The first version did not use the configured project identity.");
+
+                GitSession.InitializeUnityProject(System.IO.Path.Combine(project, "Assets"));
+                if (System.IO.Directory.Exists(System.IO.Path.Combine(project, "Assets", ".git")))
+                    throw new Exception("Setup must keep using an existing parent repository.");
+
+                var custom = project + "-custom";
+                System.IO.Directory.CreateDirectory(custom);
+                try
+                {
+                    var ignorePath = System.IO.Path.Combine(custom, ".gitignore");
+                    const string existingIgnore = "# Team rules\r\n/Local/\r\n";
+                    System.IO.File.WriteAllText(ignorePath, existingIgnore);
+                    GitSession.InitializeUnityProject(custom);
+                    if (System.IO.File.ReadAllText(ignorePath) != existingIgnore)
+                        throw new Exception("Setup modified an existing .gitignore.");
+                }
+                finally
+                {
+                    DeleteDir(custom);
+                }
+            }
+            finally
+            {
+                DeleteDir(project);
+            }
+        }
+
+        public static void RunVersionExport()
+        {
+            VerifyVersionExport();
+            Debug.Log("[gitui-version-export] ALL OK");
+        }
+
+        private static void VerifyVersionExport()
+        {
+            using var host = GitSession.Open(Environment.CurrentDirectory);
+            var parent = System.IO.Path.GetDirectoryName(host.ProjectPath);
+            var sandbox = System.IO.Path.Combine(parent, "e2e-version-export-" + Guid.NewGuid().ToString("N"));
+            var git = host.Platform.Environment.GitExecutablePath.ToString();
+            try
+            {
+                using var fixture = RepoFixture.Create(System.IO.Path.Combine(sandbox, "repository"), git);
+                fixture.Require("config core.autocrlf false");
+                fixture.Require("config core.hooksPath .git/hooks");
+                const string asset = "Game/Assets/Example.txt";
+                fixture.WriteFile("other-project.txt", "Other project\n");
+                fixture.WriteFile("Game/.gitattributes", "local-only.txt export-ignore\n");
+                fixture.WriteFile("Game/local-only.txt", "Exclude from archives\n");
+                if (!fixture.WriteAndCommit(asset, "First edition\n", "First edition")
+                    || !fixture.WriteAndCommit(asset, "Second edition\n", "Second edition"))
+                    throw new Exception("Could not seed the version export fixture.");
+                using var repository = GitSession.Open(fixture.Dir);
+                var versions = repository.LoadHistory(2);
+                var oldVersion = versions[1];
+                fixture.WriteFile(asset, "Already staged\n");
+                repository.Stage(new[] { asset });
+                fixture.WriteFile(asset, "Still editing\n");
+                fixture.WriteFile("Game/Assets/Draft.txt", "Untracked\n");
+                var beforeStatus = FixtureUtil.RunCliOut(git, "status --porcelain", fixture.Dir);
+                var beforeIndex = FixtureUtil.RunCliOut(git, "show :" + asset, fixture.Dir);
+                var destination = System.IO.Path.Combine(sandbox, "旧版 测试.zip");
+
+                using var project = GitSession.Open(System.IO.Path.Combine(fixture.Dir, "Game"));
+                string exportedSelection = null;
+                var exportAction = GitWindow.BuildCommitContextActions(project, versions, 1, null, null,
+                    selected => exportedSelection = selected.CommitID).Single(action => action.Id == "export.version.zip");
+                exportAction.Run();
+                if (exportedSelection != oldVersion.CommitID)
+                    throw new Exception("The history action did not target the selected version.");
+                Debug.Log("[gitui-version-export] Exporting the older version");
+                project.ExportVersionZip(exportedSelection, destination);
+                Debug.Log("[gitui-version-export] Checking ZIP entries and contents");
+                VerifyVersionZipContents(destination, "First edition\n");
+
+                Debug.Log("[gitui-version-export] Checking that a failed archive preserves the ZIP");
+                var failed = false;
+                try { project.ExportVersionZip(new string('0', oldVersion.CommitID.Length), destination, replaceExisting: true); }
+                catch (InvalidOperationException) { failed = true; }
+                if (!failed || System.IO.Directory.EnumerateFiles(sandbox, ".gitui-export-*.tmp").Any())
+                    throw new Exception("A failed archive was not rejected and cleaned up.");
+                VerifyVersionZipContents(destination, "First edition\n");
+
+                Debug.Log("[gitui-version-export] Replacing the ZIP with the newer version");
+                project.ExportVersionZip(versions[0].CommitID, destination, replaceExisting: true);
+                VerifyVersionZipContents(destination, "Second edition\n");
+                if (repository.LoadHistory(1).Single().CommitID != versions[0].CommitID
+                    || beforeStatus != FixtureUtil.RunCliOut(git, "status --porcelain", fixture.Dir)
+                    || beforeIndex != FixtureUtil.RunCliOut(git, "show :" + asset, fixture.Dir)
+                    || System.IO.File.ReadAllText(System.IO.Path.Combine(fixture.Dir, asset)) != "Still editing\n")
+                    throw new Exception("Export changed the current version, staged files, or working files.");
+            }
+            finally
+            {
+                DeleteDir(sandbox);
+            }
+        }
+
+        private static void VerifyVersionZipContents(string destination, string expectedContent)
+        {
+            using var stream = System.IO.File.OpenRead(destination);
+            using var archive = new System.IO.Compression.ZipArchive(stream);
+            var asset = archive.GetEntry("Assets/Example.txt");
+            if (asset == null || archive.GetEntry("other-project.txt") != null || archive.GetEntry("local-only.txt") != null
+                || archive.GetEntry("Assets/Draft.txt") != null)
+                throw new Exception("Version ZIP did not contain the expected project files.");
+            using var text = new System.IO.StreamReader(asset.Open());
+            if (text.ReadToEnd() != expectedContent)
+                throw new Exception("Version ZIP did not use the selected historical contents.");
+        }
+
         /// <summary>冒烟辅助：前台运行 git 命令；error=stderr（失败含退出码），output=stdout。</summary>
         private static void RunCli(string exe, string args, string cwd, out string error, out string output)
         {

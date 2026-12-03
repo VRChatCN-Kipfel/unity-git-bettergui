@@ -1,0 +1,186 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Threading.Tasks;
+using UnityEditor;
+using UnityEngine.UIElements;
+
+namespace KF.GitUI
+{
+    public sealed partial class HistoryImportWindow
+    {
+        private SvnHistoryImporter.Preview svnPreview;
+        private TextField svnSource;
+        private TextField svnClient;
+        private TextField svnMessage;
+        private Label svnRange;
+        private Button svnInspect;
+        private ListView svnRevisions;
+
+        private VisualElement BuildSvnPanel()
+        {
+            var sourceValue = svnSource?.value ?? string.Empty;
+            var clientValue = svnClient?.value ?? string.Empty;
+            var selected = svnRevisions?.selectedIndex ?? -1;
+            var panel = new VisualElement { name = "history-svn-panel" };
+            panel.style.flexGrow = 1f;
+            panel.style.marginBottom = 8;
+
+            var guidance = new Label(I18n.L(I18n.Keys.SvnImportDetails));
+            guidance.style.whiteSpace = WhiteSpace.Normal;
+            guidance.style.marginBottom = 6;
+            panel.Add(guidance);
+
+            var sourceRow = ButtonRow();
+            svnSource = new TextField(I18n.L(I18n.Keys.SvnImportSource)) { name = "svn-source", value = sourceValue };
+            svnSource.style.flexGrow = 1f;
+            sourceRow.Add(svnSource);
+            sourceRow.Add(new Button(ChooseSvnWorkingCopy)
+            {
+                name = "svn-choose-working-copy",
+                text = I18n.L(I18n.Keys.SvnImportWorkingCopy),
+            });
+            panel.Add(sourceRow);
+
+            var clientRow = ButtonRow();
+            svnClient = new TextField(I18n.L(I18n.Keys.SvnImportClient))
+            {
+                name = "svn-client",
+                value = clientValue,
+                tooltip = I18n.L(I18n.Keys.SvnImportClientHint),
+            };
+            svnClient.style.flexGrow = 1f;
+            clientRow.Add(svnClient);
+            clientRow.Add(new Button(ChooseSvnClient) { text = I18n.L(I18n.Keys.SvnImportChooseClient) });
+            svnInspect = new Button(ReadSvnRevisions) { name = "svn-inspect", text = I18n.L(I18n.Keys.SvnImportInspect) };
+            clientRow.Add(svnInspect);
+            panel.Add(clientRow);
+
+            svnRange = new Label { name = "svn-revision-range" };
+            svnRange.style.whiteSpace = WhiteSpace.Normal;
+            svnRange.style.marginTop = 4;
+            panel.Add(svnRange);
+            svnRevisions = new ListView(Array.Empty<SvnHistoryImporter.Revision>(), 42, MakeSnapshotRow, BindSvnRow)
+            {
+                name = "svn-revisions",
+                selectionType = SelectionType.Single,
+                showAlternatingRowBackgrounds = AlternatingRowBackground.ContentOnly,
+            };
+            svnRevisions.style.flexGrow = 1f;
+            svnRevisions.style.minHeight = 84;
+            panel.Add(svnRevisions);
+            svnMessage = new TextField(I18n.L(I18n.Keys.SvnImportMessage))
+            {
+                name = "svn-revision-message",
+                isReadOnly = true,
+                multiline = true,
+            };
+            svnMessage.style.height = 50;
+            svnMessage.style.marginTop = 4;
+            panel.Add(svnMessage);
+
+            svnSource.RegisterValueChangedCallback(_ => ClearSvnPreview());
+            svnClient.RegisterValueChangedCallback(_ => ClearSvnPreview());
+            svnRevisions.selectionChanged += _ => RefreshSvnMessage();
+            ShowSvnPreview(selected);
+            return panel;
+        }
+
+        private void ChooseSvnWorkingCopy()
+        {
+            var folder = EditorUtility.OpenFolderPanel(I18n.L(I18n.Keys.SvnImportWorkingCopy), GitIgnoreTemplateLibrary.ProjectRoot(), "");
+            if (!string.IsNullOrEmpty(folder)) svnSource.value = folder;
+        }
+
+        private void ChooseSvnClient()
+        {
+            var extension = Path.DirectorySeparatorChar == '\\' ? "exe" : "";
+            var path = EditorUtility.OpenFilePanel(I18n.L(I18n.Keys.SvnImportChooseClient), GitIgnoreTemplateLibrary.ProjectRoot(), extension);
+            if (!string.IsNullOrEmpty(path)) svnClient.value = path;
+        }
+
+        private void ClearSvnPreview()
+        {
+            svnPreview = null;
+            ShowSvnPreview(-1);
+            ShowStatus(null);
+            UpdateControls();
+        }
+
+        private async void ReadSvnRevisions()
+        {
+            var source = svnSource.value.Trim();
+            if (Busy || source.Length == 0) return;
+            var client = svnClient.value.Trim();
+            if (client.Length == 0) client = "svn";
+
+            inspecting = true;
+            svnPreview = null;
+            ShowSvnPreview(-1);
+            ShowStatus(I18n.L(I18n.Keys.SvnImportInspecting));
+            UpdateControls();
+            try
+            {
+                var preview = await Task.Run(() => SvnHistoryImporter.Inspect(source, client));
+                if (this == null) return;
+                svnPreview = preview;
+                ShowSvnPreview(preview.Revisions.Count - 1);
+                ShowStatus(null);
+            }
+            catch (Exception ex)
+            {
+                if (this != null) ShowStatus(I18n.L(I18n.Keys.SvnImportInspectFailed) + "\n" + ex.Message, true);
+            }
+            finally
+            {
+                inspecting = false;
+                if (this != null) UpdateControls();
+            }
+        }
+
+        private void ShowSvnPreview(int selected)
+        {
+            var revisions = svnPreview?.Revisions.ToArray() ?? Array.Empty<SvnHistoryImporter.Revision>();
+            var count = revisions.Length;
+            svnRange.text = count > 0 ? I18n.L(I18n.Keys.SvnImportRevisionRange, count, revisions[0].Number,
+                revisions[count - 1].Number, svnPreview.PegRevision) : string.Empty;
+            svnRange.tooltip = svnPreview?.ProjectUrl;
+            svnRange.style.display = count > 0 ? DisplayStyle.Flex : DisplayStyle.None;
+            svnRevisions.itemsSource = revisions;
+            svnRevisions.Rebuild();
+            if (selected >= 0 && selected < count)
+            {
+                svnRevisions.SetSelectionWithoutNotify(new[] { selected });
+                svnRevisions.ScrollToItem(selected);
+            }
+            else svnRevisions.ClearSelection();
+            RefreshSvnMessage();
+        }
+
+        private void BindSvnRow(VisualElement row, int index)
+        {
+            var revision = (SvnHistoryImporter.Revision)svnRevisions.itemsSource[index];
+            var author = string.IsNullOrWhiteSpace(revision.Author) ? I18n.L(I18n.Keys.SvnImportNoAuthor) : revision.Author;
+            var date = revision.Date?.ToLocalTime().ToString("g") ?? I18n.L(I18n.Keys.SvnImportNoDate);
+            row.Q<Label>("snapshot-name").text = "r" + revision.Number + " · " + author + " · " + date;
+            var message = SourcedMessage(revision);
+            var end = message.IndexOfAny(new[] { '\r', '\n' });
+            row.Q<Label>("snapshot-details").text = end < 0 ? message : message.Substring(0, end);
+            row.tooltip = message;
+        }
+
+        private void RefreshSvnMessage()
+        {
+            var index = svnRevisions.selectedIndex;
+            var count = svnRevisions.itemsSource.Count;
+            var hasSelection = index >= 0 && index < count;
+            svnMessage.SetValueWithoutNotify(hasSelection ? SourcedMessage((SvnHistoryImporter.Revision)svnRevisions.itemsSource[index]) : "");
+            svnMessage.style.display = hasSelection ? DisplayStyle.Flex : DisplayStyle.None;
+        }
+
+        private static string SourcedMessage(SvnHistoryImporter.Revision revision)
+        {
+            return string.IsNullOrWhiteSpace(revision.Message) ? I18n.L(I18n.Keys.SvnImportNoMessage) : revision.Message.Trim();
+        }
+    }
+}

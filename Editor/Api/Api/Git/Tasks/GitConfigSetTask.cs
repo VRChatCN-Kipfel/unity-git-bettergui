@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Threading;
 using Unity.Editor.Tasks;
 
@@ -19,7 +19,7 @@ namespace Unity.VersionControl.Git.Tasks
                     configSource == GitConfigSource.Local ? "--replace-all --local" :
                         configSource == GitConfigSource.User ? "--replace-all --global" :
                             "--replace-all --system";
-            arguments = $"config {source} {key} \"{value}\"";
+            arguments = $"config {source} -- {key} {GitCommandLine.QuoteArgument(value, platform.Environment.IsWindows)}";
             Name = $"config {source} {key} \"{new string('*', value.Length)}\"";
         }
 

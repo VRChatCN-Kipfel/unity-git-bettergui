@@ -561,7 +561,7 @@ namespace KF.GitUI
 
         public void Select(int row)
         {
-            if (row < 0 || row >= (log?.Count ?? 0)) return;
+            if (row < -1 || row >= (log?.Count ?? 0)) return;
             var previous = selectedRow;
             if (previous == row) return;
             selectedRow = row;
@@ -570,7 +570,7 @@ namespace KF.GitUI
             // selectedRow/hoverRow 上底色），故只请求列表重建可见行即可。
             // 旧实现遍历 rowElements 是 S0-1 前渲染路径，已随批3 删除。
             RepaintAllCells();
-            RowSelected?.Invoke(row);
+            if (row >= 0) RowSelected?.Invoke(row);
         }
 
         /// <summary>泳道 → 色相（黄金角发散，任意 lane 数都区分）。

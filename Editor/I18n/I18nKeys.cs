@@ -11,8 +11,65 @@ namespace KF.GitUI
         {
         // -- 窗口 --
         public const string WindowTitle = "ui.window.title";
-        public const string GitUnavailable = "ui.window.gitUnavailable"; // {0}=错误消息
+        public const string SetupTitle = "ui.setup.title";
+        public const string SetupDescription = "ui.setup.description";
+        public const string SetupStart = "ui.setup.start";
+        public const string SetupStarting = "ui.setup.starting";
+        public const string SetupFailed = "ui.setup.failed";
+        public const string SetupRetry = "ui.setup.retry";
+        public const string SetupGitTitle = "ui.setup.gitTitle";
+        public const string SetupGitDescription = "ui.setup.gitDescription";
+        public const string SetupInstallGit = "ui.setup.installGit";
+        public const string FirstVersionDescription = "ui.setup.firstVersionDescription";
+        public const string FirstVersionReview = "ui.setup.firstVersionReview";
+        public const string FirstVersionSummary = "ui.setup.firstVersionSummary";
         public const string SelectACommit = "ui.detail.selectACommit";
+        public const string ExportVersionZip = "ui.detail.exportVersionZip";
+        public const string ExportVersionZipHint = "ui.detail.exportVersionZipHint";
+        public const string ExportVersionZipInProgress = "ui.detail.exportVersionZipInProgress";
+        public const string ExportVersionZipDone = "ui.detail.exportVersionZipDone";
+        public const string ExportVersionZipFailed = "ui.detail.exportVersionZipFailed";
+        public const string ExportVersionZipReveal = "ui.detail.exportVersionZipReveal";
+        public const string HistoryImportTitle = "ui.historyImport.title";
+        public const string HistoryImportOpen = "ui.historyImport.open";
+        public const string HistoryImportOrder = "ui.historyImport.order";
+        public const string HistoryImportAddZip = "ui.historyImport.addZip";
+        public const string HistoryImportAddFolder = "ui.historyImport.addFolder";
+        public const string HistoryImportEarlier = "ui.historyImport.earlier";
+        public const string HistoryImportLater = "ui.historyImport.later";
+        public const string HistoryImportRemove = "ui.historyImport.remove";
+        public const string HistoryImportEmpty = "ui.historyImport.empty";
+        public const string HistoryImportRowDetails = "ui.historyImport.rowDetails";
+        public const string HistoryImportZipRoot = "ui.historyImport.zipRoot";
+        public const string HistoryImportDestination = "ui.historyImport.destination";
+        public const string HistoryImportChooseParent = "ui.historyImport.chooseParent";
+        public const string HistoryImportDestinationRequired = "ui.historyImport.destinationRequired";
+        public const string HistoryImportConfirm = "ui.historyImport.confirm";
+        public const string HistoryImportIdentityHint = "ui.historyImport.identityHint";
+        public const string HistoryImportInspecting = "ui.historyImport.inspecting";
+        public const string HistoryImportInspectFailed = "ui.historyImport.inspectFailed";
+        public const string HistoryImportProgress = "ui.historyImport.progress";
+        public const string HistoryImportDone = "ui.historyImport.done";
+        public const string HistoryImportFailed = "ui.historyImport.failed";
+        public const string HistoryImportReveal = "ui.historyImport.reveal";
+        public const string HistoryImportMissingGit = "ui.historyImport.missingGit";
+        public const string HistoryImportSnapshots = "ui.historyImport.snapshots";
+        public const string HistoryImportSvn = "ui.historyImport.svn";
+        public const string SvnImportSource = "ui.historyImport.svn.source";
+        public const string SvnImportWorkingCopy = "ui.historyImport.svn.workingCopy";
+        public const string SvnImportClient = "ui.historyImport.svn.client";
+        public const string SvnImportChooseClient = "ui.historyImport.svn.chooseClient";
+        public const string SvnImportClientHint = "ui.historyImport.svn.clientHint";
+        public const string SvnImportInspect = "ui.historyImport.svn.inspect";
+        public const string SvnImportInspecting = "ui.historyImport.svn.inspecting";
+        public const string SvnImportInspectFailed = "ui.historyImport.svn.inspectFailed";
+        public const string SvnImportDetails = "ui.historyImport.svn.details";
+        public const string SvnImportRevisionRange = "ui.historyImport.svn.revisionRange";
+        public const string SvnImportNoAuthor = "ui.historyImport.svn.noAuthor";
+        public const string SvnImportNoDate = "ui.historyImport.svn.noDate";
+        public const string SvnImportNoMessage = "ui.historyImport.svn.noMessage";
+        public const string SvnImportMessage = "ui.historyImport.svn.message";
+        public const string SvnImportIdentityHint = "ui.historyImport.svn.identityHint";
 
         // -- 图谱 --
         public const string GraphLoading = "ui.graph.loading";
@@ -55,12 +112,21 @@ namespace KF.GitUI
         // -- 窗口 Tab / Commit 页 --
         public const string TabLog = "tab.log";
         public const string TabCommit = "tab.commit";
+        public const string TabCommitCount = "tab.commitCount";
+        public const string HistoryViewOptions = "ui.history.viewOptions";
+        public const string ChangesSelectionHint = "ui.changes.selectionHint";
         public const string CommitSummaryLabel = "commit.summaryLabel";
         public const string CommitBodyLabel = "commit.bodyLabel";
         public const string CommitAmend = "commit.amend";
         public const string CommitSignoff = "commit.signoff";
         public const string CommitNoVerify = "commit.noVerify";
         public const string CommitButton = "commit.commit";
+        public const string CommitInProgress = "commit.inProgress";
+        public const string CommitIdentityDescription = "commit.identity.description";
+        public const string CommitIdentityName = "commit.identity.name";
+        public const string CommitIdentityEmail = "commit.identity.email";
+        public const string CommitIdentitySave = "commit.identity.save";
+        public const string CommitIdentityInvalid = "commit.identity.invalid";
         public const string CommitRefresh = "commit.refresh";
         public const string CommitClean = "commit.clean";
         public const string CommitNoChanges = "commit.noChanges";
@@ -156,7 +222,6 @@ namespace KF.GitUI
         public const string DateColumnTitle = "graph.dateColumnTitle";
         public const string GraphColumnWidthItem = "graph.columnWidthItem";
         public const string GraphShowGraph = "graph.showGraph";
-        public const string GraphShowGraphOff = "graph.showGraphOff";
         public const string TabNested = "tab.nested";
         public const string NestedStashGroup = "nested.stashGroup";
         public const string NestedStashEmpty = "nested.stashEmpty";

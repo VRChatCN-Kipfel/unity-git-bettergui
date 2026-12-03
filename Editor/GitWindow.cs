@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -19,6 +20,9 @@ namespace KF.GitUI
     /// </summary>
     public class GitWindow : EditorWindow
     {
+        private enum WorkspacePage { Changes, History, RepositoryTools }
+
+        [SerializeField] private WorkspacePage activePage;
         private GitSession session;
         private List<GitLogEntry> logEntries = new List<GitLogEntry>();
         private GraphTable graphTable;
@@ -117,9 +121,26 @@ namespace KF.GitUI
         /// <summary>按当前语言重建整个界面（首次启用与语言切换共用同一入口）。</summary>
         private void RebuildUI()
         {
+            var summary = msgSummary?.value;
+            var description = msgBody?.value;
+            var author = authorField?.value;
+            var needsIdentity = NeedsCommitIdentity;
+            var identityName = commitIdentityName?.value;
+            var identityEmail = commitIdentityEmail?.value;
+            overlay?.Stop();
             rootVisualElement.Clear();
             rootVisualElement.Add(BuildLayout());
             graphTable.ContextActionProvider = ContextProvider;
+            msgSummary.SetValueWithoutNotify(summary ?? string.Empty);
+            msgBody.SetValueWithoutNotify(description ?? string.Empty);
+            authorField.SetValueWithoutNotify(author ?? string.Empty);
+            if (needsIdentity)
+            {
+                commitIdentityName.SetValueWithoutNotify(identityName ?? string.Empty);
+                commitIdentityEmail.SetValueWithoutNotify(identityEmail ?? string.Empty);
+                commitIdentityEditor.style.display = DisplayStyle.Flex;
+            }
+            UpdateCommitButton();
         }
 
         /// <summary>
@@ -129,8 +150,11 @@ namespace KF.GitUI
         private void OnLanguageChanged()
         {
             if (this == null) return;
+            var row = graphTable?.SelectedRow ?? -1;
+            var selected = row >= 0 && row < logEntries.Count ? logEntries[row].CommitID : null;
             RebuildUI();
             ReloadHistory();
+            if (selected != null && session != null) SelectCommitById(selected);
             Repaint();
         }
 
@@ -143,7 +167,7 @@ namespace KF.GitUI
                 var parts = msg.Split(new[] { "\n\n" }, System.StringSplitOptions.None);
                 msgSummary.SetValueWithoutNotify(parts[0]);
                 msgBody.SetValueWithoutNotify(parts.Length > 1 ? parts[1] : "");
-            });
+            }, ExportVersionZip);
         }
 
         // ---- Commit 页逻辑 ---- //
@@ -230,9 +254,8 @@ namespace KF.GitUI
             var paths = new List<string>();
             if (item.IsDirectory)
             {
-                var prefix = item.Path + "/";
                 foreach (var en in workingEntries)
-                    if (!en.Staged && en.path.StartsWith(prefix, StringComparison.Ordinal))
+                    if (!en.Staged && !en.Ignored && IsUnder(en.path, item.Path))
                         paths.Add(en.path);
             }
             else
@@ -248,9 +271,8 @@ namespace KF.GitUI
             var paths = new List<string>();
             if (item.IsDirectory)
             {
-                var prefix = item.Path + "/";
                 foreach (var en in workingEntries)
-                    if (en.Staged && en.path.StartsWith(prefix, StringComparison.Ordinal))
+                    if (en.Staged && IsUnder(en.path, item.Path))
                         paths.Add(en.path);
             }
             else
@@ -284,21 +306,26 @@ namespace KF.GitUI
             });
         }
 
-        /// <summary>重载工作区状态（后台 git status → 两个折叠区；Commit 页首开/操作后/提交后调用）。</summary>
+        private int workingStatusRequest;
+
+        /// <summary>在后台读取工作区状态，并以最近一次请求为准更新改动区。</summary>
         private void RefreshWorkingStatus()
         {
-            if (session == null) return;
+            var requestedSession = session;
+            if (requestedSession == null) return;
+            var request = ++workingStatusRequest;
             UntrackedOrStagedTreeClearHints();
-            var ctx = System.Threading.SynchronizationContext.Current;
-            System.Threading.Tasks.Task.Run(() =>
+            var ctx = SynchronizationContext.Current;
+            Task.Run(() =>
             {
                 try
                 {
-                    var st = session?.LoadStatus();
-                    var entries = st?.Entries ?? new List<GitStatusEntry>();
+                    var entries = requestedSession.LoadStatus().Entries ?? new List<GitStatusEntry>();
                     ctx?.Post(_ =>
                     {
+                        if (this == null || requestedSession != session || request != workingStatusRequest) return;
                         workingEntries = entries;
+                        UpdateChangesTab();
                         var conflicted = new List<GitStatusEntry>();
                         var staged = new List<GitStatusEntry>();
                         var unstaged = new List<GitStatusEntry>();
@@ -341,9 +368,19 @@ namespace KF.GitUI
                 }
                 catch (Exception ex)
                 {
-                    ctx?.Post(_ => SetCommitError(ex.Message), null);
+                    ctx?.Post(_ =>
+                    {
+                        if (this != null && requestedSession == session && request == workingStatusRequest)
+                            SetCommitError(ex.Message);
+                    }, null);
                 }
             });
+        }
+
+        private void UpdateChangesTab()
+        {
+            var count = workingEntries.Count(entry => !entry.Ignored);
+            tabCommit.text = count > 0 ? I18n.L(I18n.Keys.TabCommitCount, count) : I18n.L(I18n.Keys.TabCommit);
         }
 
         private void UntrackedOrStagedTreeClearHints()
@@ -358,7 +395,58 @@ namespace KF.GitUI
             var hasSummary = msgSummary != null && msgSummary.value.Trim().Length > 0;
             // 用户拍板（2026-10）：commit 按钮不在前端拦截——点击后实际校验是否需要变更。
             // 只要求有摘要（无摘要 git 会报 empty commit message；无暂存则点按钮时给出明确提示）。
-            commitButton.SetEnabled(hasSummary);
+            commitButton.SetEnabled(hasSummary && session != null && !commitInFlight);
+            commitButton.text = I18n.L(commitInFlight ? I18n.Keys.CommitInProgress :
+                NeedsCommitIdentity ? I18n.Keys.CommitIdentitySave : I18n.Keys.CommitButton);
+        }
+
+        private bool NeedsCommitIdentity => commitIdentityEditor?.style.display.value == DisplayStyle.Flex;
+
+        private async Task RequestCommitIdentity(GitSession committingSession)
+        {
+            var configured = default(GitUser);
+            try
+            {
+                configured = await Task.Run(committingSession.LoadConfiguredIdentity);
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[gitui] Could not prefill the repository identity: " + ex.GetType().Name);
+            }
+            if (this == null || session != committingSession) return;
+            commitIdentityName.SetValueWithoutNotify(configured.Name ?? string.Empty);
+            commitIdentityEmail.SetValueWithoutNotify(configured.Email);
+            commitIdentityEditor.style.display = DisplayStyle.Flex;
+            var nextField = string.IsNullOrWhiteSpace(configured.Name) ? commitIdentityName : commitIdentityEmail;
+            nextField.schedule.Execute(nextField.Focus);
+        }
+
+        private VisualElement commitIdentityEditor;
+        private TextField commitIdentityName;
+        private TextField commitIdentityEmail;
+
+        private VisualElement BuildCommitIdentityEditor()
+        {
+            var panel = new VisualElement { name = "commit-identity" };
+            panel.style.display = DisplayStyle.None;
+            panel.style.marginTop = 8;
+            var guidance = new Label(I18n.L(I18n.Keys.CommitIdentityDescription));
+            guidance.style.whiteSpace = WhiteSpace.Normal;
+            panel.Add(guidance);
+            commitIdentityName = new TextField(I18n.L(I18n.Keys.CommitIdentityName)) { name = "commit-identity-name" };
+            commitIdentityEmail = new TextField(I18n.L(I18n.Keys.CommitIdentityEmail)) { name = "commit-identity-email" };
+            panel.Add(commitIdentityName);
+            panel.Add(commitIdentityEmail);
+            var cancel = new Button(() =>
+            {
+                panel.style.display = DisplayStyle.None;
+                SetCommitError(null);
+                UpdateCommitButton();
+                commitButton.Focus();
+            }) { text = I18n.L(I18n.Keys.DialogCancel) };
+            cancel.style.alignSelf = Align.FlexEnd;
+            panel.Add(cancel);
+            return panel;
         }
 
         private void SetCommitError(string message)
@@ -367,120 +455,101 @@ namespace KF.GitUI
             commitError.text = message ?? string.Empty;
         }
 
-        private void CommitNow()
+        private async void CommitNow()
         {
-            var summary = msgSummary.value.Trim();
+            var committingSession = session;
+            if (commitInFlight || committingSession == null) return;
+            var enteredSummary = msgSummary.value;
+            var summary = enteredSummary.Trim();
             if (summary.Length == 0) return;
-            // 前后端双管齐下：点击时实际计算是否有需要变更（用户拍板 2026-10）。
-            // 强制重载最新状态：3-way 冲突解决（onResolved 异步刷新）后 workingEntries 可能还是旧缓存
-            // → 这里同步 LoadStatus 拿真实 staged（M3 人工测试：解决完冲突立刻提交被 Nothing staged 拦下的根因）。
-            var anyStaged = false;
-            try
-            {
-                if (session != null)
-                {
-                    var fresh = session.LoadStatus(); // GitStatus 是 struct，直接取值（非 Nullable）
-                    if (fresh.Entries != null)
-                    {
-                        foreach (var en in fresh.Entries)
-                            if (en.Staged) { anyStaged = true; break; }
-                    }
-                }
-            }
-            catch { anyStaged = false; }
-            if (!anyStaged)
-            {
-                // merge/rebase 进行中？——git 语义：冲突全部解决（哪怕内容=HEAD，porcelain 无条目）
-                // 后，git commit 即可结束 merge。此时不应拦截（M3 人工测试实证：Accept Ours 内容=HEAD，
-                // porcelain 空但 MERGE_HEAD 仍在 → 必须允许提交完成 merge）。
-                var mergeResolved = false;
-                try
-                {
-                    if (session != null && session.IsMergeInProgressQuiet())
-                    {
-                        // 确认所有冲突已解决（无 UU 残留）才放行
-                        var conflictPaths = session.LoadConflictPaths();
-                        mergeResolved = conflictPaths.Count == 0;
-                    }
-                }
-                catch { mergeResolved = false; }
-                if (mergeResolved)
-                {
-                    // 放行：交给 git commit（git 会读 MERGE_MSG 生成 merge 提交）
-                }
-                else
-                {
-                    if (session != null && (session.IsMergeInProgressQuiet() || session.IsRebaseInProgressQuiet()))
-                        SetCommitError(I18n.L(I18n.Keys.CommitConflictInProgress));
-                    else
-                        SetCommitError(I18n.L(I18n.Keys.CommitNothingStaged));
-                    return;
-                }
-            }
-            commitButton.SetEnabled(false);
-            SetCommitError("");
+
+            var body = msgBody.value ?? string.Empty;
             var amend = optAmend.value;
             var signoff = optSignoff.value;
             var noVerify = optNoVerify.value;
-            var body = msgBody.value ?? string.Empty;
-            // S2-10：Author 覆盖。空 = 不传，回落 git config（JetBrains 同语义）
-            var author = authorField != null && !string.IsNullOrWhiteSpace(authorField.value)
-                ? authorField.value.Trim() : null;
-            var ctx = System.Threading.SynchronizationContext.Current;
-            var commitAll = optCommitAll != null && optCommitAll.value;
-            System.Threading.Tasks.Task.Run(() =>
+            var author = authorField?.value.Trim();
+            var includeTrackedChanges = optCommitAll.value;
+            var savingIdentity = NeedsCommitIdentity;
+            var identity = default(GitUser);
+            if (savingIdentity)
             {
-                try
+                identity = new GitUser(commitIdentityName.value, commitIdentityEmail.value);
+                if (!GitSession.IsValidCommitIdentity(identity))
                 {
-                    // S3-10 / C10：Commit All —— 用 git add -u 把全部 tracked 改动纳入暂存。
-                    // 用 -u（而非 -A）以排除未跟踪文件：JetBrains 同语义，
-                    // 未跟踪文件是否入库应由用户在 Changes 区手动勾选决定。
-                    if (commitAll && session != null)
-                        session.StageTracked();
-                    session?.Commit(summary, body, amend, signoff, noVerify, author);
-                    ctx?.Post(_ =>
-                    {
-                        // 成功：历史+refs 全量刷新（自动刷新 1.5s 也会兜底），工作区状态重载，清空消息
-                        RefreshData();
-                        RefreshWorkingStatus();
-                        // M3 P1：记录本会话成功提交的消息（模板下拉复用）
-                        var lastMsg = (msgSummary.value ?? "").Trim();
-                        if (lastMsg.Length > 0 && !sessionMessages.Contains(lastMsg))
-                            sessionMessages.Insert(0, lastMsg);
-                        msgSummary.SetValueWithoutNotify("");
-                        msgBody.SetValueWithoutNotify("");
-                        SetCommitError("");
-                    }, null);
+                    SetCommitError(I18n.L(I18n.Keys.CommitIdentityInvalid));
+                    return;
                 }
-                catch (Exception ex)
+            }
+            commitInFlight = true;
+            UpdateCommitButton();
+            SetCommitError("");
+
+            GitSession.CommitFailureKind? failure;
+            try
+            {
+                if (savingIdentity)
                 {
-                    ctx?.Post(_ =>
-                    {
-                        var msg = ex.Message;
-                        // S3-10 / C15：按失败类型给不同提示。pinentry 优先于 gpg——
-                        // pinentry 失败的 stderr 常同时含 "gpg failed to sign"，
-                        // 先判 gpg 会把可修的 pinentry 问题误报成签名问题
-                        switch (GitSession.ClassifyCommitFailure(msg))
-                        {
-                            case GitSession.CommitFailureKind.Pinentry:
-                                msg += "\n" + I18n.L(I18n.Keys.CommitPinentryHint);
-                                break;
-                            case GitSession.CommitFailureKind.GpgSign:
-                                msg += "\n" + I18n.L(I18n.Keys.CommitGpgHint);
-                                break;
-                        }
-                        SetCommitError(msg);
-                        UpdateCommitButton();
-                    }, null);
+                    await Task.Run(() => committingSession.SaveCommitIdentity(identity));
+                    if (this == null || session != committingSession) return;
+                    commitIdentityEditor.style.display = DisplayStyle.None;
                 }
-            });
+                failure = await Task.Run(() => committingSession.CommitWorkingChanges(summary, body, amend, signoff,
+                    noVerify, author, includeTrackedChanges));
+            }
+            catch (Exception ex)
+            {
+                if (this == null || session != committingSession) return;
+                var message = ex.Message;
+                switch (GitSession.ClassifyCommitFailure(message))
+                {
+                    case GitSession.CommitFailureKind.Pinentry:
+                        message += "\n" + I18n.L(I18n.Keys.CommitPinentryHint);
+                        break;
+                    case GitSession.CommitFailureKind.GpgSign:
+                        message += "\n" + I18n.L(I18n.Keys.CommitGpgHint);
+                        break;
+                    case GitSession.CommitFailureKind.MissingIdentity:
+                        await RequestCommitIdentity(committingSession);
+                        if (savingIdentity && this != null && session == committingSession)
+                            SetCommitError(message);
+                        return;
+                }
+                SetCommitError(message);
+                RefreshWorkingStatus();
+                return;
+            }
+            finally
+            {
+                commitInFlight = false;
+                if (this != null) UpdateCommitButton();
+            }
+
+            if (this == null || session != committingSession) return;
+            if (failure.HasValue)
+            {
+                SetCommitError(I18n.L(failure == GitSession.CommitFailureKind.ConflictInProgress
+                    ? I18n.Keys.CommitConflictInProgress : I18n.Keys.CommitNothingStaged));
+                RefreshWorkingStatus();
+                return;
+            }
+
+            if (!sessionMessages.Contains(summary)) sessionMessages.Insert(0, summary);
+            // 保留提交期间用户新编辑的消息。
+            if (msgSummary.value == enteredSummary && msgBody.value == body)
+            {
+                msgSummary.SetValueWithoutNotify("");
+                msgBody.SetValueWithoutNotify("");
+            }
+            UpdateCommitButton();
+            RefreshData();
+            RefreshWorkingStatus();
         }
 
         // ---- 文件/目录语境右键 ---- //
 
         private static bool IsUnder(string path, string dir)
         {
-            return !string.IsNullOrEmpty(path) && path.StartsWith(dir + "/", StringComparison.Ordinal);
+            return !string.IsNullOrEmpty(path) && path.Replace('\\', '/').StartsWith(dir + "/", StringComparison.Ordinal);
         }
 
         /// <summary>
@@ -499,9 +568,8 @@ namespace KF.GitUI
             {
                 if (entries != null)
                 {
-                    var prefix = item.Path + "/";
                     foreach (var en in entries)
-                        if (en.path.StartsWith(prefix, StringComparison.Ordinal))
+                        if (!en.Ignored && IsUnder(en.path, item.Path))
                             paths.Add(en.path);
                 }
             }
@@ -518,10 +586,9 @@ namespace KF.GitUI
                     var anyCanStage = false;
                     if (entries != null)
                     {
-                        var prefix = item.Path + "/";
                         foreach (var en in entries)
                         {
-                            if (!en.path.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                            if (en.Ignored || !IsUnder(en.path, item.Path)) continue;
                             if (en.Staged) anyStaged = true;
                             else if (en.WorkTreeStatus != GitFileStatus.None || en.Untracked) anyCanStage = true;
                         }
@@ -761,7 +828,8 @@ namespace KF.GitUI
         }
 
         public static IEnumerable<IGitContextAction> BuildCommitContextActions(GitSession session,
-            List<GitLogEntry> log, int row, Action onMutated, Action<string> onUncommittedMessage)
+            List<GitLogEntry> log, int row, Action onMutated, Action<string> onUncommittedMessage,
+            Action<GitLogEntry> onVersionExport = null)
         {
             if (session == null || log == null || row < 0 || row >= log.Count) yield break;
             var e = log[row];
@@ -770,6 +838,9 @@ namespace KF.GitUI
                 () => GUIUtility.systemCopyBuffer = e.CommitID);
             yield return new DelegateAction("copy.summary", I18n.L(I18n.Keys.MenuCopySummary),
                 () => GUIUtility.systemCopyBuffer = e.Summary);
+            if (onVersionExport != null)
+                yield return new DelegateAction("export.version.zip", I18n.L(I18n.Keys.ExportVersionZip),
+                    () => onVersionExport(e));
             yield return GitContextSeparator.Instance;
             yield return new DelegateAction("new.branch", I18n.L(I18n.Keys.MenuNewBranch),
                 () => PromptNewBranch(session, e, onMutated));
@@ -798,6 +869,91 @@ namespace KF.GitUI
             // M3 P2：Cherry-Pick（冲突走 3-way；非 HEAD 分支右键场景任意行可挑）
             yield return new DelegateAction("cherrypick", I18n.L(I18n.Keys.MenuCherryPick, e.ShortID),
                 () => ConfirmCherryPick(session, e, onMutated));
+        }
+
+        private GitLogEntry versionToExport;
+        private bool exportingVersion;
+        private string versionExportMessage;
+        private string exportedVersionPath;
+        private Button exportVersionButton;
+        private Label versionExportStatus;
+        private Button revealVersionButton;
+
+        private void SelectVersionForExport(GitLogEntry entry)
+        {
+            versionToExport = entry;
+            UpdateVersionExportControls();
+        }
+
+        private void UpdateVersionExportControls()
+        {
+            exportVersionButton.style.display = string.IsNullOrEmpty(versionToExport.CommitID)
+                ? DisplayStyle.None : DisplayStyle.Flex;
+            exportVersionButton.SetEnabled(!exportingVersion);
+            versionExportStatus.text = versionExportMessage ?? string.Empty;
+            versionExportStatus.style.display = string.IsNullOrEmpty(versionExportMessage)
+                ? DisplayStyle.None : DisplayStyle.Flex;
+            revealVersionButton.style.display = string.IsNullOrEmpty(exportedVersionPath)
+                ? DisplayStyle.None : DisplayStyle.Flex;
+        }
+
+        private async void ExportVersionZip(GitLogEntry entry)
+        {
+            var exportingSession = session;
+            if (exportingVersion || exportingSession == null || string.IsNullOrEmpty(entry.CommitID)) return;
+
+            var project = new DirectoryInfo(exportingSession.ProjectPath);
+            var destination = EditorUtility.SaveFilePanel(I18n.L(I18n.Keys.ExportVersionZip),
+                project.Parent?.FullName ?? project.FullName, project.Name + "-" + entry.ShortID, "zip");
+            if (string.IsNullOrEmpty(destination)) return;
+
+            exportingVersion = true;
+            exportedVersionPath = null;
+            versionExportMessage = I18n.L(I18n.Keys.ExportVersionZipInProgress, entry.ShortID);
+            UpdateVersionExportControls();
+            try
+            {
+                var replaceExisting = File.Exists(destination);
+                await Task.Run(() => exportingSession.ExportVersionZip(entry.CommitID, destination, replaceExisting));
+                exportedVersionPath = destination;
+                versionExportMessage = I18n.L(I18n.Keys.ExportVersionZipDone, Path.GetFileName(destination));
+            }
+            catch (Exception ex)
+            {
+                versionExportMessage = I18n.L(I18n.Keys.ExportVersionZipFailed) + "\n" + ex.Message;
+            }
+            finally
+            {
+                exportingVersion = false;
+                if (this != null) UpdateVersionExportControls();
+            }
+        }
+
+        private VisualElement BuildVersionExportControls()
+        {
+            var controls = new VisualElement();
+            controls.style.paddingTop = 4;
+            controls.style.paddingLeft = 6;
+            controls.style.paddingRight = 6;
+            exportVersionButton = new Button(() => ExportVersionZip(versionToExport))
+            {
+                name = "export-version-zip",
+                text = I18n.L(I18n.Keys.ExportVersionZip),
+                tooltip = I18n.L(I18n.Keys.ExportVersionZipHint),
+            };
+            exportVersionButton.style.alignSelf = Align.FlexStart;
+            controls.Add(exportVersionButton);
+            versionExportStatus = new Label { name = "version-export-status" };
+            versionExportStatus.style.whiteSpace = WhiteSpace.Normal;
+            controls.Add(versionExportStatus);
+            revealVersionButton = new Button(() => EditorUtility.RevealInFinder(exportedVersionPath))
+            {
+                text = I18n.L(I18n.Keys.ExportVersionZipReveal),
+            };
+            revealVersionButton.style.alignSelf = Align.FlexStart;
+            controls.Add(revealVersionButton);
+            SelectVersionForExport(default);
+            return controls;
         }
 
         private static void ConfirmCherryPick(GitSession session, GitLogEntry e, Action onMutated)
@@ -914,12 +1070,20 @@ namespace KF.GitUI
         /// <summary>打开/重开会话并加载。自动刷新只调 RefreshData（保留会话与不可变缓存）。</summary>
         private void ReloadHistory()
         {
+            if (initializingProject)
+            {
+                ShowSetup(I18n.Keys.SetupTitle, I18n.L(I18n.Keys.SetupStarting));
+                return;
+            }
+
             session?.Dispose();
+            session = null;
             try
             {
-                session = GitSession.Open(Environment.CurrentDirectory);
+                session = GitSession.Open(GitIgnoreTemplateLibrary.ProjectRoot());
                 lastFingerprint = session.GetFingerprint();
                 branchesPanel?.Bind(session, OnBranchesChanged);
+                nestedPanel?.Bind(session);
                 // 恢复持久化的图谱分支筛选（ref 已不存在则回退全部）
                 var savedFilter = EditorPrefs.GetString(PrefGraphFilter, string.Empty);
                 var validFilter = false;
@@ -932,13 +1096,119 @@ namespace KF.GitUI
                 graphFilterRevision = validFilter ? savedFilter : null;
                 UpdateFilterButton();
                 RefreshData();
+                setupPanel.style.display = DisplayStyle.None;
+                repositoryContent.style.display = DisplayStyle.Flex;
+                if (activePage == WorkspacePage.Changes && firstVersionButton.style.display.value == DisplayStyle.Flex)
+                    PrefillFirstVersionTitle();
+                if (activePage == WorkspacePage.RepositoryTools) RefreshNested();
                 RefreshWorkingStatus();
+            }
+            catch (GitSession.RepositoryNotFoundException)
+            {
+                ShowProjectSetup();
+            }
+            catch (GitSession.GitUnavailableException)
+            {
+                ShowSetup(I18n.Keys.SetupGitTitle, I18n.L(I18n.Keys.SetupGitDescription),
+                    I18n.Keys.SetupInstallGit, () => Application.OpenURL("https://git-scm.com/downloads"), showRetry: true);
             }
             catch (Exception ex)
             {
-                graphStatus.text = I18n.L(I18n.Keys.GitUnavailable, ex.Message);
+                session?.Dispose();
+                session = null;
+                ShowSetup(I18n.Keys.SetupFailed, ex.Message, showRetry: true);
                 Debug.LogWarning("[gitui] " + ex);
             }
+        }
+
+        private VisualElement repositoryContent;
+        private VisualElement setupPanel;
+        private Button firstVersionButton;
+        private bool initializingProject;
+
+        private void ShowSetup(string title, string description, string actionLabel = null, Action action = null,
+            bool showRetry = false, bool showImport = false)
+        {
+            repositoryContent.style.display = DisplayStyle.None;
+            setupPanel.Clear();
+            setupPanel.style.display = DisplayStyle.Flex;
+
+            var heading = new Label(I18n.L(title));
+            heading.style.fontSize = 20;
+            heading.style.unityFontStyleAndWeight = FontStyle.Bold;
+            setupPanel.Add(heading);
+            var detail = new Label(description);
+            detail.style.whiteSpace = WhiteSpace.Normal;
+            detail.style.marginTop = 6;
+            detail.style.marginBottom = 12;
+            setupPanel.Add(detail);
+
+            var actions = new VisualElement();
+            actions.style.flexDirection = FlexDirection.Row;
+            if (action != null)
+                actions.Add(new Button(action) { name = "setup-primary", text = I18n.L(actionLabel) });
+            if (showImport) actions.Add(BuildImportHistoryButton());
+            if (showRetry)
+                actions.Add(new Button(ReloadHistory) { name = "setup-retry", text = I18n.L(I18n.Keys.SetupRetry) });
+            setupPanel.Add(actions);
+        }
+
+        private void ShowProjectSetup(string error = null)
+        {
+            var description = I18n.L(I18n.Keys.SetupDescription);
+            if (!string.IsNullOrEmpty(error)) description += "\n\n" + error;
+            ShowSetup(I18n.Keys.SetupTitle, description, I18n.Keys.SetupStart, InitializeProject,
+                showRetry: true, showImport: true);
+        }
+
+        private static Button BuildImportHistoryButton()
+        {
+            var button = new Button(HistoryImportWindow.Open)
+            {
+                name = "open-history-import",
+                text = I18n.L(I18n.Keys.HistoryImportOpen),
+            };
+            button.style.flexShrink = 0;
+            return button;
+        }
+
+        private async void InitializeProject()
+        {
+            if (initializingProject) return;
+            var projectRoot = GitIgnoreTemplateLibrary.ProjectRoot();
+            var uiContext = SynchronizationContext.Current;
+            initializingProject = true;
+            ShowSetup(I18n.Keys.SetupTitle, I18n.L(I18n.Keys.SetupStarting));
+            try
+            {
+                await Task.Run(() => GitSession.InitializeUnityProject(projectRoot, uiContext));
+            }
+            catch (Exception ex)
+            {
+                if (this != null) ShowProjectSetup(ex.Message);
+                return;
+            }
+            finally
+            {
+                initializingProject = false;
+            }
+            if (this != null)
+            {
+                activePage = WorkspacePage.Changes;
+                RenderActivePage();
+                ReloadHistory();
+            }
+        }
+
+        private void ReviewFirstVersion()
+        {
+            ActivatePage(WorkspacePage.Changes);
+            PrefillFirstVersionTitle();
+        }
+
+        private void PrefillFirstVersionTitle()
+        {
+            if (string.IsNullOrWhiteSpace(msgSummary.value)) msgSummary.value = I18n.L(I18n.Keys.FirstVersionSummary);
         }
 
         /// <summary>重载历史 + refs + 重建管线（不重建会话，保留 commit 变更缓存）；尽量保住选中提交。</summary>
@@ -957,20 +1227,20 @@ namespace KF.GitUI
             branchesPanel?.Refresh(); // refs 变化同步到左侧分支面板
             UpdateLoadMoreButton();
 
-            if (keepCommit != null)
-                for (var i = 0; i < logEntries.Count; i++)
-                    if (logEntries[i].CommitID == keepCommit)
-                    {
-                        graphTable.Select(i);
-                        // S0-1：列表选区也要跟上（否则 VisualElement 选中了、列表高亮没动）
-                        if (graphList != null)
-                            graphList.SetSelectionWithoutNotify(new[] { i });
-                        // 恢复选中不算"用户导航"，不入历史栈
-                        navRestoring = true;
-                        ShowCommitDetail(i);
-                        navRestoring = false;
-                        break;
-                    }
+            var row = keepCommit == null ? -1 : logEntries.FindIndex(entry => entry.CommitID == keepCommit);
+            if (row < 0)
+            {
+                graphList?.SetSelectionWithoutNotify(Array.Empty<int>());
+                ClearCommitDetail();
+                return;
+            }
+
+            graphTable.Select(row);
+            graphList?.SetSelectionWithoutNotify(new[] { row });
+            // 恢复选中不算用户导航。
+            navRestoring = true;
+            ShowCommitDetail(row);
+            navRestoring = false;
         }
 
         /// <summary>单页提交数（P2-b）。原为硬编码 200：超过就看不到更早历史。</summary>
@@ -1237,10 +1507,12 @@ namespace KF.GitUI
                 graphList.itemsSource = logEntries;
                 graphList.Rebuild();
             }
+            var hasNoVersions = logEntries.Count == 0 && graphFilterRevision == null && refs?.Count == 0;
+            firstVersionButton.style.display = hasNoVersions ? DisplayStyle.Flex : DisplayStyle.None;
             graphStatus.text = logEntries.Count > 0
                 ? I18n.L(I18n.Keys.GraphStatusFormat, logEntries.Count, layout.LaneCount,
                     refs?.Count ?? 0, logEntries[0].ShortID, logEntries[0].Summary)
-                : I18n.L(I18n.Keys.GraphEmpty);
+                : I18n.L(hasNoVersions ? I18n.Keys.FirstVersionDescription : I18n.Keys.GraphEmpty);
         }
 
         /// <summary>
@@ -1412,14 +1684,9 @@ namespace KF.GitUI
         public bool SelectCommit(string commitId)
         {
             if (string.IsNullOrEmpty(commitId)) return false;
-            var row = FindCommitRow(logEntries, commitId);
-            if (row < 0) return false;
-            graphTable.Select(row);
-            graphList?.SetSelectionWithoutNotify(new[] { row });
-            navRestoring = true; // 外部定位不算用户导航，不压历史栈
-            ShowCommitDetail(row);
-            navRestoring = false;
-            UpdateNavButtons();
+            if (FindCommitRow(logEntries, commitId) < 0) return false;
+            ActivatePage(WorkspacePage.History);
+            SelectCommitById(commitId);
             return true;
         }
 
@@ -1428,10 +1695,13 @@ namespace KF.GitUI
         {
             var row = FindCommitRow(logEntries, commitId);
             if (row < 0) return;
+            navRestoring = true;
+            var alreadySelected = graphTable.SelectedRow == row;
             graphTable.Select(row);
             graphList?.SetSelectionWithoutNotify(new[] { row });
-            navRestoring = true; // 导航本身就是移动栈游标，不该再压栈
-            ShowCommitDetail(row);
+            if (activePage == WorkspacePage.History) graphList?.ScrollToItem(row);
+            // 图谱改变选区时自行触发详情加载。
+            if (alreadySelected) ShowCommitDetail(row);
             navRestoring = false;
             UpdateNavButtons();
         }
@@ -1486,9 +1756,18 @@ namespace KF.GitUI
             return (files, ins, del);
         }
 
+        private void ClearCommitDetail()
+        {
+            SelectVersionForExport(default);
+            changesTree.SetFiles(null);
+            changesTree.SetHint(string.Empty);
+            detailText.text = I18n.L(I18n.Keys.SelectACommit);
+        }
+
         private void ShowMultiCommitDetail(System.Collections.Generic.IList<int> rows)
         {
             if (rows == null || rows.Count == 0) return;
+            SelectVersionForExport(default);
             changesTree.SetFiles(null);
             changesTree.SetHint(I18n.L(I18n.Keys.MultiSelectHint));
             var sb = new System.Text.StringBuilder();
@@ -1510,6 +1789,7 @@ namespace KF.GitUI
             // 故用标志区分——正在恢复中不记录）
             if (!navRestoring && navHistory != null) navHistory.NavigateTo(logEntries[row].CommitID);
             var e = logEntries[row];
+            SelectVersionForExport(e);
             changesTree.SetFiles(null);
             changesTree.SetHint("");
             var changes = e.Changes;
@@ -1730,14 +2010,11 @@ namespace KF.GitUI
             set
             {
                 EditorPrefs.SetBool(PrefGraphOverlay, value);
-                // 闭环：图谱显示/隐藏需立刻生效（浮层元素存在性在建页时决定，
-                // 故此处走整页重建；开销仅一次，不影响滚动路径）
-                RebuildUI();
+                UpdateGraphOverlayVisibility();
             }
         }
 
         private Button tabCommit;
-        private Button graphBtn;             // 图谱浮层显隐（kf.gitui.graph.overlay）
         private Button tabNested;           // S4-5 / F7：第 3 Tab 按钮
         private ChangesTree commitTree;
         private ChangesTree stagedTree;   // Commit 页：已暂存折叠区（JetBrains 直觉，用户拍板 2026-10）
@@ -1865,6 +2142,7 @@ namespace KF.GitUI
         private Label authorMismatch;
         private Label commitError;
         private Button commitButton;
+        private bool commitInFlight;
         private List<GitStatusEntry> workingEntries = new List<GitStatusEntry>();
         private BranchesPanel branchesPanel;
         private VisualElement branchesPane;
@@ -1885,94 +2163,40 @@ namespace KF.GitUI
             var root = new VisualElement();
             root.style.flexGrow = 1f;
 
-            // 顶部工具条：Log | Commit Tab + 分支筛选下拉（JetBrains Log branch filter 语义，单选/不选）
-            var toolbar = new VisualElement();
-            toolbar.name = "toolbar";
+            setupPanel = new VisualElement { name = "repository-setup" };
+            setupPanel.style.display = DisplayStyle.None;
+            setupPanel.style.alignSelf = Align.Center;
+            setupPanel.style.width = Length.Percent(85);
+            setupPanel.style.maxWidth = 540;
+            setupPanel.style.marginTop = 48;
+            root.Add(setupPanel);
+            repositoryContent = new VisualElement { name = "repository-content" };
+            repositoryContent.style.flexGrow = 1f;
+            root.Add(repositoryContent);
+
+            var toolbar = new VisualElement { name = "toolbar" };
             toolbar.style.flexDirection = FlexDirection.Row;
             toolbar.style.alignItems = Align.Center;
-            toolbar.style.paddingTop = 2;
-            toolbar.style.paddingLeft = 4;
-            tabLog = new Button(() => ActivateTab(0)) { text = I18n.L(I18n.Keys.TabLog) };
-            tabLog.name = "tab-log";
-            tabCommit = new Button(() => ActivateTab(1)) { text = I18n.L(I18n.Keys.TabCommit) };
-            tabCommit.name = "tab-commit";
-            toolbar.Add(tabLog);
+            toolbar.style.flexWrap = Wrap.Wrap;
+            toolbar.style.paddingTop = 3;
+            toolbar.style.paddingBottom = 3;
+            toolbar.style.paddingLeft = 6;
+            toolbar.style.paddingRight = 6;
+            tabCommit = BuildWorkspaceTab("tab-commit", I18n.Keys.TabCommit, WorkspacePage.Changes);
+            tabLog = BuildWorkspaceTab("tab-log", I18n.Keys.TabLog, WorkspacePage.History);
+            tabNested = BuildWorkspaceTab("tab-nested", I18n.Keys.TabNested, WorkspacePage.RepositoryTools);
             toolbar.Add(tabCommit);
-            // S4-5 / F7：Nested Tab（Stash/Submodule/Subtree）。D1：常驻，
-            // 空态也能 Save Stash（否则用户没处点新建）
-            tabNested = new Button(() => ActivateTab(2)) { text = I18n.L(I18n.Keys.TabNested) };
-            tabNested.tooltip = I18n.L(I18n.Keys.TabNested);
+            toolbar.Add(tabLog);
             toolbar.Add(tabNested);
-            branchFilterBtn = new Button(ShowBranchFilterMenu) { text = I18n.L(I18n.Keys.BranchFilterAll) };
-            branchFilterBtn.name = "btn-branches";
-            branchFilterBtn.tooltip = I18n.L(I18n.Keys.BranchFilterAll);
-            toolbar.Add(branchFilterBtn);
-            // M4 的「忽略模板」入口只在 Window → Git 子菜单（MenuItem），
-            // 不再占工具条——工具条只放与当前仓库状态相关的操作
-            // （模板管理与仓库状态无关，且菜单已有入口）。
-            // S3-2：per-parent 变更开关（合并提交的详情面板）。工具条常驻，
-            // 用户不用进设置就能切——JetBrains 亦在 Log 工具条直接给 BooleanPropertyToggleAction
-            var changesParentsBtn = new Button(() => ShowChangesFromParents = !ShowChangesFromParents)
-            {
-                text = I18n.L(I18n.Keys.ChangesFromParentsShow),
-            };
-            changesParentsBtn.name = "btn-changes-parents";
-            changesParentsBtn.tooltip = I18n.L(I18n.Keys.ChangesFromParentsShow);
-            toolbar.Add(changesParentsBtn);
+            toolbar.Add(new VisualElement { style = { flexGrow = 1f } });
 
-            // S3-3：长边显隐开关（图谱可读性）。关模式下方差极大的跨度全隐（含箭头），
-            // 只留泳道位——JetBrains ShowLongEdgesAction 语义
-            var longEdgesBtn = new Button(() => ShowLongEdges = !ShowLongEdges)
-            {
-                text = I18n.L(I18n.Keys.GraphShowLongEdges),
-            };
-            longEdgesBtn.name = "btn-long-edges";
-            longEdgesBtn.tooltip = I18n.L(I18n.Keys.GraphShowLongEdges);
-            toolbar.Add(longEdgesBtn);
-
-            // 图谱浮层显隐（开关总则：默认开、UI 可改、关掉不静默消失——
-            // 按钮文案本身就提示"已隐藏，点击显示"）
-            graphBtn = new Button(() => ShowGraph = !ShowGraph)
-            {
-                text = I18n.L(ShowGraph ? I18n.Keys.GraphShowGraph : I18n.Keys.GraphShowGraphOff),
-            };
-            graphBtn.name = "btn-show-graph";
-            graphBtn.tooltip = I18n.L(I18n.Keys.GraphShowGraph);
-            toolbar.Add(graphBtn);
-
-            // S4-7：Go to hash/ref（JetBrains VcsLogUiUtil.java:115-123）
-            var goToBtn = new Button(ShowGoToHashOrRef)
-            {
-                text = I18n.L(I18n.Keys.GoToHashOrRef),
-            };
-            goToBtn.name = "btn-goto";
-            goToBtn.tooltip = I18n.L(I18n.Keys.GoToHashOrRef);
-            toolbar.Add(goToBtn);
-
-            // S3-6：导航历史（前进/后退；JetBrains 的 query place 栈）
-            navBackBtn = new Button(NavigateBack) { text = I18n.L(I18n.Keys.NavBack) };
-            navBackBtn.name = "btn-nav-back";
-            navBackBtn.tooltip = I18n.L(I18n.Keys.NavBack);
-            navBackBtn.SetEnabled(false);
-            toolbar.Add(navBackBtn);
-            navForwardBtn = new Button(NavigateForward) { text = I18n.L(I18n.Keys.NavForward) };
-            navForwardBtn.name = "btn-nav-forward";
-            navForwardBtn.tooltip = I18n.L(I18n.Keys.NavForward);
-            navForwardBtn.SetEnabled(false);
-            toolbar.Add(navForwardBtn);
-
-            // S4-4 / L5：列显隐菜单已从工具条移至 Window → Git → Columns…
-            // （作者 2026-10-16 GUI 验收：工具条只放与当前仓库状态相关的操作）。
-            // 开关总则仍满足：可关的列在菜单里能开回来，不会静默消失。
-
-            // M3：冲突徽标（merge/rebase 冲突时出现，点击开 3-way 视图）
-            conflictBadge = new Button(OpenMerge3) { text = "" };
-            conflictBadge.name = "btn-conflicts";
+            conflictBadge = new Button(OpenMerge3) { name = "btn-conflicts" };
             conflictBadge.style.display = DisplayStyle.None;
             conflictBadge.style.backgroundColor = new Color(0.85f, 0.30f, 0.30f, 1f);
             conflictBadge.style.color = Color.white;
             toolbar.Add(conflictBadge);
-            root.Add(toolbar);
+            toolbar.Add(BuildImportHistoryButton());
+            repositoryContent.Add(toolbar);
 
             // 主体：左 = 常驻分支面板（用户拍板保留在主窗口左侧，不弹窗）；右 = Log|Commit 页面
             var bodySplit = new TwoPaneSplitView(0, 210, TwoPaneSplitViewOrientation.Horizontal);
@@ -1993,14 +2217,17 @@ namespace KF.GitUI
             branchesPaneEl.Add(branchesPanel);
             bodySplit.Add(branchesPaneEl);
 
-            // 页面容器：两个页面各自保留状态，仅切换 display
+            // 切换任务页时保留各页自己的选区和输入。
             var pagesHost = new VisualElement();
             pagesHost.name = "pages";
             pagesHost.style.flexGrow = 1f;
             pageLog = new VisualElement();
             pageLog.name = "page-log";
             pageLog.style.flexGrow = 1f;
-            pageLog.Add(BuildLogPage());
+            pageLog.Add(BuildHistoryToolbar());
+            var logContent = BuildLogPage();
+            logContent.style.flexGrow = 1f;
+            pageLog.Add(logContent);
             pageCommit = BuildCommitPage();
             pageCommit.name = "page-commit";
             pagesHost.Add(pageLog);
@@ -2010,9 +2237,9 @@ namespace KF.GitUI
             pageNested.name = "page-nested";
             pagesHost.Add(pageNested);
             bodySplit.Add(pagesHost);
-            root.Add(bodySplit);
+            repositoryContent.Add(bodySplit);
 
-            ActivateTab(0);
+            RenderActivePage();
             return root;
         }
 
@@ -2323,7 +2550,12 @@ namespace KF.GitUI
                 var list = indices as System.Collections.Generic.IList<int>
                     ?? new System.Collections.Generic.List<int>(indices);
                 var first = list.Count > 0 ? list[0] : -1;
-                if (first < 0) return;
+                if (first < 0)
+                {
+                    graphTable.Select(-1);
+                    ClearCommitDetail();
+                    return;
+                }
                 graphTable.Select(first);
                 if (list.Count > 1) ShowMultiCommitDetail(list);
                 else ShowCommitDetail(first);
@@ -2452,20 +2684,81 @@ namespace KF.GitUI
             return rev;
         }
 
-        // S4-5 / F7：三个 Tab（Log / Commit / Nested）。每加一个 Tab
-        // 加一对 display/加粗行即可。
-        private void ActivateTab(int index)
+        private Button BuildWorkspaceTab(string name, string title, WorkspacePage page)
         {
-            pageLog.style.display = index == 0 ? DisplayStyle.Flex : DisplayStyle.None;
-            pageCommit.style.display = index == 1 ? DisplayStyle.Flex : DisplayStyle.None;
-            tabLog.style.unityFontStyleAndWeight = index == 0 ? FontStyle.Bold : FontStyle.Normal;
-            if (pageNested != null)
-                pageNested.style.display = index == 2 ? DisplayStyle.Flex : DisplayStyle.None;
-            tabCommit.style.unityFontStyleAndWeight = index == 1 ? FontStyle.Bold : FontStyle.Normal;
-            if (index == 1) RefreshWorkingStatus();
-            if (tabNested != null)
-                tabNested.style.unityFontStyleAndWeight = index == 2 ? FontStyle.Bold : FontStyle.Normal;
-            if (index == 2) RefreshNested();
+            var button = new Button(() => ActivatePage(page)) { name = name, text = I18n.L(title) };
+            button.style.borderBottomWidth = 2;
+            button.style.transitionProperty = new List<StylePropertyName> { new StylePropertyName("border-bottom-color") };
+            button.style.transitionDuration = new List<TimeValue> { new TimeValue(120, TimeUnit.Millisecond) };
+            return button;
+        }
+
+        private void ActivatePage(WorkspacePage page)
+        {
+            activePage = page;
+            RenderActivePage();
+            if (page == WorkspacePage.Changes) RefreshWorkingStatus();
+            if (page == WorkspacePage.RepositoryTools) RefreshNested();
+        }
+
+        private void RenderActivePage()
+        {
+            var changes = activePage == WorkspacePage.Changes;
+            var history = activePage == WorkspacePage.History;
+            var tools = activePage == WorkspacePage.RepositoryTools;
+            pageCommit.style.display = changes ? DisplayStyle.Flex : DisplayStyle.None;
+            pageLog.style.display = history ? DisplayStyle.Flex : DisplayStyle.None;
+            pageNested.style.display = tools ? DisplayStyle.Flex : DisplayStyle.None;
+            StyleWorkspaceTab(tabCommit, changes);
+            StyleWorkspaceTab(tabLog, history);
+            StyleWorkspaceTab(tabNested, tools);
+            UpdateChangesTab();
+            UpdateGraphOverlayVisibility();
+        }
+
+        private static void StyleWorkspaceTab(Button button, bool active)
+        {
+            var accent = EditorGUIUtility.isProSkin ? new Color(0.40f, 0.66f, 1f) : new Color(0.13f, 0.38f, 0.72f);
+            button.style.unityFontStyleAndWeight = active ? FontStyle.Bold : FontStyle.Normal;
+            button.style.borderBottomColor = active ? accent : Color.clear;
+        }
+
+        private void UpdateGraphOverlayVisibility()
+        {
+            if (overlay == null) return;
+            var visible = ShowGraph && activePage == WorkspacePage.History;
+            overlay.style.display = visible ? DisplayStyle.Flex : DisplayStyle.None;
+            if (visible) overlay.Start();
+            else overlay.Stop();
+        }
+
+        private VisualElement BuildHistoryToolbar()
+        {
+            var toolbar = new VisualElement { name = "history-toolbar" };
+            toolbar.style.flexDirection = FlexDirection.Row;
+            toolbar.style.flexWrap = Wrap.Wrap;
+            toolbar.style.alignItems = Align.Center;
+            branchFilterBtn = new Button(ShowBranchFilterMenu) { name = "btn-branches", text = I18n.L(I18n.Keys.BranchFilterAll) };
+            branchFilterBtn.tooltip = I18n.L(I18n.Keys.BranchFilterAll);
+            toolbar.Add(branchFilterBtn);
+            toolbar.Add(new Button(ShowGoToHashOrRef) { name = "btn-goto", text = I18n.L(I18n.Keys.GoToHashOrRef) });
+            navBackBtn = new Button(NavigateBack) { name = "btn-nav-back", text = I18n.L(I18n.Keys.NavBack) };
+            navForwardBtn = new Button(NavigateForward) { name = "btn-nav-forward", text = I18n.L(I18n.Keys.NavForward) };
+            toolbar.Add(navBackBtn);
+            toolbar.Add(navForwardBtn);
+            UpdateNavButtons();
+            toolbar.Add(new Button(ShowHistoryViewOptions) { name = "history-view-options", text = I18n.L(I18n.Keys.HistoryViewOptions) });
+            return toolbar;
+        }
+
+        private void ShowHistoryViewOptions()
+        {
+            var menu = new GenericMenu();
+            menu.AddItem(new GUIContent(I18n.L(I18n.Keys.GraphShowGraph)), ShowGraph, () => ShowGraph = !ShowGraph);
+            menu.AddItem(new GUIContent(I18n.L(I18n.Keys.GraphShowLongEdges)), ShowLongEdges, () => ShowLongEdges = !ShowLongEdges);
+            menu.AddItem(new GUIContent(I18n.L(I18n.Keys.ChangesFromParentsShow)), ShowChangesFromParents,
+                () => ShowChangesFromParents = !ShowChangesFromParents);
+            menu.ShowAsContext();
         }
 
         /// <summary>
@@ -2491,7 +2784,16 @@ namespace KF.GitUI
             // 左：图谱表格（S0-1：MultiColumnListView 两列 —— 契约 (a) 固定宽度图谱列 + 消息列）
             var graphPane = new VisualElement();
             graphStatus = new Label(I18n.L(I18n.Keys.GraphLoading));
+            graphStatus.style.whiteSpace = WhiteSpace.Normal;
             graphPane.Add(graphStatus);
+            firstVersionButton = new Button(ReviewFirstVersion)
+            {
+                name = "review-first-version",
+                text = I18n.L(I18n.Keys.FirstVersionReview),
+            };
+            firstVersionButton.style.display = DisplayStyle.None;
+            firstVersionButton.style.alignSelf = Align.FlexStart;
+            graphPane.Add(firstVersionButton);
             // GraphTable 仍作数据/几何提供者（SetData/BuildGraphCell/BuildMessageCell/Select），
             // 不再作为 VisualElement 挂进 ScrollView——行由 MultiColumnListView 虚拟化创建
             graphTable = new GraphTable();
@@ -2565,20 +2867,16 @@ namespace KF.GitUI
             // 跨行边（落点在邻行）永远画不出来（实测接缝断线）。
             // 几何计算走线程池（GraphGeometry 纯数据），主线程只发 Painter2D 指令。
             // 开关 kf.gitui.graph.overlay：关掉则完全不画图谱（消息列仍在）。
-            if (EditorPrefs.GetBool(PrefGraphOverlay, true))
-            {
-                var overlayHost = new VisualElement { name = "graph-overlay-host" };
-                overlayHost.style.position = Position.Absolute;
-                overlayHost.style.left = 0;
-                overlayHost.style.top = 0;
-                overlayHost.style.right = 0;
-                overlayHost.style.bottom = 0;
-                overlayHost.pickingMode = PickingMode.Ignore;
-                overlay = new GraphOverlay(graphList, graphTable);
-                overlayHost.Add(overlay);
-                graphPane.Add(overlayHost);
-                overlay.Start();
-            }
+            var overlayHost = new VisualElement { name = "graph-overlay-host" };
+            overlayHost.style.position = Position.Absolute;
+            overlayHost.style.left = 0;
+            overlayHost.style.top = 0;
+            overlayHost.style.right = 0;
+            overlayHost.style.bottom = 0;
+            overlayHost.pickingMode = PickingMode.Ignore;
+            overlay = new GraphOverlay(graphList, graphTable);
+            overlayHost.Add(overlay);
+            graphPane.Add(overlayHost);
 
             // S3-5：speed search 状态提示（输入中显示累积串）
             speedStatusLabel = new Label();
@@ -2603,6 +2901,7 @@ namespace KF.GitUI
             changesTree.ItemChosen += OpenCommitFileDiff;
             inner.Add(changesTree);
             var detailScroll = new ScrollView(ScrollViewMode.Vertical);
+            detailScroll.Add(BuildVersionExportControls());
             detailText = new Label(I18n.L(I18n.Keys.SelectACommit));
             detailText.style.whiteSpace = WhiteSpace.Normal;
             detailText.style.paddingLeft = 6;
@@ -2638,6 +2937,12 @@ namespace KF.GitUI
             var left = new VisualElement();
             left.style.flexDirection = FlexDirection.Column;
             left.style.flexGrow = 1f;
+            var selectionHint = new Label(I18n.L(I18n.Keys.ChangesSelectionHint)) { name = "changes-selection-hint" };
+            selectionHint.style.whiteSpace = WhiteSpace.Normal;
+            selectionHint.style.marginLeft = 6;
+            selectionHint.style.marginTop = 4;
+            selectionHint.style.marginBottom = 5;
+            left.Add(selectionHint);
 
             // 1) Conflicts（merge/rebase 在途的未解决条目）
             var conflictedFold = new Foldout { text = I18n.L(I18n.Keys.CommitConflictedGroup) };
@@ -2726,7 +3031,7 @@ namespace KF.GitUI
             editor.Add(msgSummary);
 
             editor.Add(new Label(I18n.L(I18n.Keys.CommitBodyLabel)));
-            msgBody = new TextField { multiline = true };
+            msgBody = new TextField { name = "msg-body", multiline = true };
             msgBody.style.height = 110;
             msgBody.style.whiteSpace = WhiteSpace.Normal;
             editor.Add(msgBody);
@@ -2797,10 +3102,13 @@ namespace KF.GitUI
             authorMismatch.style.whiteSpace = WhiteSpace.Normal;
             editor.Add(authorMismatch);
 
+            commitIdentityEditor = BuildCommitIdentityEditor();
+            editor.Add(commitIdentityEditor);
+
             var btns = new VisualElement();
             btns.style.flexDirection = FlexDirection.Row;
             btns.style.paddingTop = 2;
-            commitButton = new Button(CommitNow) { text = I18n.L(I18n.Keys.CommitButton) };
+            commitButton = new Button(CommitNow) { name = "commit-submit", text = I18n.L(I18n.Keys.CommitButton) };
             commitButton.SetEnabled(false);
             var refreshBtn = new Button(RefreshWorkingStatus) { text = I18n.L(I18n.Keys.CommitRefresh) };
             btns.Add(commitButton);

@@ -1,4 +1,5 @@
 using System;
+using System.Text;
 using System.Threading;
 using Unity.Editor.Tasks;
 using Unity.VersionControl.Git;
@@ -18,6 +19,7 @@ namespace KF.GitUI
         private readonly string message;
         private readonly string body;
         private readonly string arguments;
+        private readonly bool importingSnapshot;
 
         private SPath tempFile;
 
@@ -25,30 +27,37 @@ namespace KF.GitUI
             string message, string body,
             bool amend = false, bool signoff = false, bool noVerify = false,
             string author = null, string authorDate = null,
-            CancellationToken token = default)
+            CancellationToken token = default, bool includeTrackedChanges = false, bool importingSnapshot = false)
             : base(platform, null, outputProcessor: new StringOutputProcessor(), token)
         {
             Guard.ArgumentNotNullOrWhiteSpace(message, "message");
             Name = "git commit";
             this.message = message;
             this.body = body ?? string.Empty;
+            this.importingSnapshot = importingSnapshot;
 
             tempFile = SPath.GetTempFilename("GitCommitTaskEx");
-            var args = "-c i18n.commitencoding=utf8 commit --file \"{0}\"";
+            var windows = platform.Environment.IsWindows;
+            var args = "-c i18n.commitencoding=utf8";
+            if (importingSnapshot) args += " -c core.hooksPath=" + (windows ? "NUL" : "/dev/null");
+            args += " commit --file " + GitCommandLine.QuoteArgument(tempFile.ToString(), windows);
+            if (importingSnapshot) args += " --allow-empty --no-gpg-sign --cleanup=verbatim";
+            if (includeTrackedChanges) args += " --all";
             if (amend) args += " --amend";
             if (signoff) args += " --signoff";
             if (noVerify) args += " --no-verify";
-            // author/authorDate 来自 UI 文本框（用户可输入引号/反斜杠），
-            // 必须转义后再拼进 args——否则构成 git 参数注入（与 GitAddTask/Quote 同一处理）
-            if (!string.IsNullOrWhiteSpace(author)) args += " --author=" + Quote(author);
-            if (!string.IsNullOrWhiteSpace(authorDate)) args += " --date=" + Quote(authorDate);
-            arguments = string.Format(args, tempFile);
+            if (!string.IsNullOrWhiteSpace(author)) args += " --author=" + GitCommandLine.QuoteArgument(author, windows);
+            if (!string.IsNullOrWhiteSpace(authorDate)) args += " --date=" + GitCommandLine.QuoteArgument(authorDate, windows);
+            arguments = args;
         }
 
         protected override void RaiseOnStart()
         {
             base.RaiseOnStart();
-            tempFile.WriteAllLines(new[] { message, Environment.NewLine, body });
+            if (importingSnapshot)
+                tempFile.WriteAllText(message + "\n" + (body.Length == 0 ? "" : "\n" + body + "\n"), new UTF8Encoding(false));
+            else
+                tempFile.WriteAllLines(new[] { message, Environment.NewLine, body });
         }
 
         protected override void RaiseOnEnd()
@@ -61,10 +70,5 @@ namespace KF.GitUI
         public override TaskAffinity Affinity { get; set; } = TaskAffinity.Exclusive;
         public override string Message { get; set; } = "Committing...";
 
-        /// <summary>包裹为带引号的 git 参数字面量（转义 \ 与 "）。</summary>
-        private static string Quote(string s)
-        {
-            return "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
-        }
     }
 }
