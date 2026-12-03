@@ -189,6 +189,7 @@ namespace KF.GitUI
                 [Keys.HistoryRevealSavedFile] = "Show copy in folder",
                 [Keys.CommitSummaryLabel] = "Summary",
                 [Keys.CommitBodyLabel] = "Description",
+                [Keys.CommitDraftRestored] = "Restored your commit draft from this Unity session.",
                 [Keys.CommitAmend] = "Amend",
                 [Keys.CommitSignoff] = "Sign off",
                 [Keys.CommitNoVerify] = "No verify (skip hooks)",

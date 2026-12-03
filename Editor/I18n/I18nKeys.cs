@@ -178,6 +178,7 @@ namespace KF.GitUI
         public const string HistoryRevealSavedFile = "ui.history.revealSavedFile";
         public const string CommitSummaryLabel = "commit.summaryLabel";
         public const string CommitBodyLabel = "commit.bodyLabel";
+        public const string CommitDraftRestored = "commit.draftRestored";
         public const string CommitAmend = "commit.amend";
         public const string CommitSignoff = "commit.signoff";
         public const string CommitNoVerify = "commit.noVerify";

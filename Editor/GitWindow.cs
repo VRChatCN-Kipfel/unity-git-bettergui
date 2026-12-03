@@ -113,6 +113,7 @@ namespace KF.GitUI
             // 语言先于建界面：恢复已保存/系统语言，再按当前语言构建一遍
             I18n.InitFromPreferences();
             I18n.LanguageChanged += OnLanguageChanged;
+            CommitDraftFinished += OnCommitDraftFinished;
             RebuildUI();
             EditorApplication.update += OnEditorUpdate;
             ReloadHistory();
@@ -156,11 +157,7 @@ namespace KF.GitUI
         {
             return BuildCommitContextActions(session, logEntries, row, RefreshData, msg =>
             {
-                // Uncommit 后回填 Commit 编辑器（JetBrains GitUncommitAction onSuccess 语义）
-                if (msgSummary == null || msgBody == null) return;
-                var parts = msg.Split(new[] { "\n\n" }, System.StringSplitOptions.None);
-                msgSummary.SetValueWithoutNotify(parts[0]);
-                msgBody.SetValueWithoutNotify(parts.Length > 1 ? parts[1] : "");
+                ApplyTemplate(msg);
             }, ExportVersionZip);
         }
 
@@ -224,10 +221,10 @@ namespace KF.GitUI
         private void ApplyTemplate(string message)
         {
             if (msgSummary == null || msgBody == null) return;
-            var parts = message.Split(new[] { "\n\n" }, System.StringSplitOptions.None);
+            var parts = message.Split(new[] { "\n\n" }, 2, StringSplitOptions.None);
             msgSummary.SetValueWithoutNotify(parts[0]);
             msgBody.SetValueWithoutNotify(parts.Length > 1 ? parts[1] : "");
-            UpdateCommitButton();
+            CommitDraftEdited();
         }
 
         /// <summary>已暂存区勾选：勾选（或取消勾选）已暂存文件 → 取消暂存（Unstage，JetBrains 直觉：勾选框=是否纳入提交）。</summary>
@@ -425,14 +422,99 @@ namespace KF.GitUI
             if (unstagedTree != null) unstagedTree.SetHint(I18n.L(I18n.Keys.LoadingChanges));
         }
 
+        [Serializable]
+        private sealed class CommitMessageDraft
+        {
+            public string Summary;
+            public string Body;
+            public string Revision;
+        }
+
+        private static readonly HashSet<string> PendingCommits = new HashSet<string>();
+        private static event Action<string, string> CommitDraftFinished;
+        private string commitDraftKey;
+        private string commitDraftRecord;
+        private Label commitDraftHint;
+        private bool commitDraftRestored;
+        private bool CommitIsPending => commitDraftKey != null && PendingCommits.Contains(commitDraftKey);
+
+        private void BindCommitDraft(GitSession repository)
+        {
+            var paths = Path.GetFullPath(repository.ProjectPath) + "\n"
+                + Path.GetFullPath(repository.Environment.RepositoryPath.ToString());
+            if (repository.Environment.IsWindows) paths = paths.ToUpperInvariant();
+            using var sha = System.Security.Cryptography.SHA256.Create();
+            var digest = Convert.ToBase64String(sha.ComputeHash(System.Text.Encoding.UTF8.GetBytes(paths)));
+            var key = "kf.gitui.commitDraft." + digest;
+            if (key != commitDraftKey)
+            {
+                commitDraftKey = key;
+                commitDraftRecord = SessionState.GetString(key, "");
+                var draft = string.IsNullOrEmpty(commitDraftRecord) ? null : JsonUtility.FromJson<CommitMessageDraft>(commitDraftRecord);
+                msgSummary.SetValueWithoutNotify(draft?.Summary ?? "");
+                msgBody.SetValueWithoutNotify(draft?.Body ?? "");
+                commitDraftRestored = draft != null;
+            }
+            UpdateCommitDraftHint();
+            UpdateCommitButton();
+        }
+
+        private void PersistCommitDraft()
+        {
+            if (commitDraftKey == null) return;
+            var summary = msgSummary.value ?? "";
+            var body = msgBody.value ?? "";
+            if (summary.Length == 0 && body.Length == 0)
+            {
+                SessionState.EraseString(commitDraftKey);
+                commitDraftRecord = "";
+                return;
+            }
+            commitDraftRecord = JsonUtility.ToJson(new CommitMessageDraft
+            {
+                Summary = summary,
+                Body = body,
+                Revision = Guid.NewGuid().ToString("N"),
+            });
+            SessionState.SetString(commitDraftKey, commitDraftRecord);
+        }
+
+        private void CommitDraftEdited()
+        {
+            PersistCommitDraft();
+            commitDraftRestored = false;
+            UpdateCommitDraftHint();
+            UpdateCommitButton();
+        }
+
+        private void UpdateCommitDraftHint()
+        {
+            commitDraftHint.style.display = commitDraftRestored ? DisplayStyle.Flex : DisplayStyle.None;
+        }
+
+        private void OnCommitDraftFinished(string key, string consumedRecord)
+        {
+            if (key != commitDraftKey) return;
+            if (consumedRecord != null && consumedRecord == commitDraftRecord)
+            {
+                commitDraftRecord = "";
+                msgSummary.SetValueWithoutNotify("");
+                msgBody.SetValueWithoutNotify("");
+                commitDraftRestored = false;
+                UpdateCommitDraftHint();
+            }
+            UpdateCommitButton();
+        }
+
         private void UpdateCommitButton()
         {
             if (commitButton == null) return;
             var hasSummary = msgSummary != null && msgSummary.value.Trim().Length > 0;
             // 用户拍板（2026-10）：commit 按钮不在前端拦截——点击后实际校验是否需要变更。
             // 只要求有摘要（无摘要 git 会报 empty commit message；无暂存则点按钮时给出明确提示）。
-            commitButton.SetEnabled(hasSummary && session != null && !commitInFlight);
-            commitButton.text = I18n.L(commitInFlight ? I18n.Keys.CommitInProgress :
+            var pendingCommit = CommitIsPending;
+            commitButton.SetEnabled(hasSummary && session != null && !pendingCommit);
+            commitButton.text = I18n.L(pendingCommit ? I18n.Keys.CommitInProgress :
                 NeedsCommitIdentity ? I18n.Keys.CommitIdentitySave : I18n.Keys.CommitButton);
         }
 
@@ -548,7 +630,7 @@ namespace KF.GitUI
         private async void CommitNow()
         {
             var committingSession = session;
-            if (commitInFlight || committingSession == null) return;
+            if (committingSession == null || commitDraftKey == null || CommitIsPending) return;
             var enteredSummary = msgSummary.value;
             var summary = enteredSummary.Trim();
             if (summary.Length == 0) return;
@@ -570,7 +652,10 @@ namespace KF.GitUI
                     return;
                 }
             }
-            commitInFlight = true;
+            PersistCommitDraft();
+            var draftKey = commitDraftKey;
+            var submittedRecord = commitDraftRecord;
+            PendingCommits.Add(draftKey);
             UpdateCommitButton();
             SetCommitError("");
             savedCommitSummary = null;
@@ -578,6 +663,8 @@ namespace KF.GitUI
             UpdateSavedCommitFeedback();
 
             (GitSession.CommitFailureKind? Failure, string CommitId) result;
+            var saved = false;
+            var consumedDraft = false;
             try
             {
                 if (savingIdentity)
@@ -592,6 +679,7 @@ namespace KF.GitUI
                         noVerify, author, includeTrackedChanges, out var commitId);
                     return (failure, commitId);
                 });
+                saved = !result.Failure.HasValue;
             }
             catch (Exception ex)
             {
@@ -617,8 +705,10 @@ namespace KF.GitUI
             }
             finally
             {
-                commitInFlight = false;
-                if (this != null) UpdateCommitButton();
+                consumedDraft = saved && SessionState.GetString(draftKey, "") == submittedRecord;
+                if (consumedDraft) SessionState.EraseString(draftKey);
+                PendingCommits.Remove(draftKey);
+                CommitDraftFinished?.Invoke(draftKey, consumedDraft ? submittedRecord : null);
             }
 
             if (this == null || session != committingSession) return;
@@ -637,13 +727,7 @@ namespace KF.GitUI
             savedCommitPanel.style.opacity = 0.4f;
             savedCommitPanel.schedule.Execute(() => savedCommitPanel.style.opacity = 1f);
 
-            // 保留提交期间用户新编辑的消息。
-            if (msgSummary.value == enteredSummary && msgBody.value == body)
-            {
-                msgSummary.SetValueWithoutNotify("");
-                msgBody.SetValueWithoutNotify("");
-                if (activePage == WorkspacePage.Changes) viewSavedCommit.Focus();
-            }
+            if (consumedDraft && activePage == WorkspacePage.Changes) viewSavedCommit.Focus();
             UpdateCommitButton();
             RefreshWorkingStatus();
             RefreshData();
@@ -1322,6 +1406,7 @@ namespace KF.GitUI
             try
             {
                 session = GitSession.Open(GitIgnoreTemplateLibrary.ProjectRoot());
+                BindCommitDraft(session);
                 lastFingerprint = null;
                 historyRefs = new List<GitSession.GitRefInfo>();
                 workingStatus = default;
@@ -1431,8 +1516,8 @@ namespace KF.GitUI
             {
                 activePage = WorkspacePage.Changes;
                 RenderActivePage();
-                PrefillFirstVersionTitle();
                 ReloadHistory();
+                if (session != null) PrefillFirstVersionTitle();
             }
         }
 
@@ -1444,7 +1529,11 @@ namespace KF.GitUI
 
         private void PrefillFirstVersionTitle()
         {
-            if (string.IsNullOrWhiteSpace(msgSummary.value)) msgSummary.value = I18n.L(I18n.Keys.FirstVersionSummary);
+            if (string.IsNullOrEmpty(commitDraftRecord) && string.IsNullOrWhiteSpace(msgSummary.value) && string.IsNullOrWhiteSpace(msgBody.value))
+            {
+                msgSummary.SetValueWithoutNotify(I18n.L(I18n.Keys.FirstVersionSummary));
+                UpdateCommitButton();
+            }
         }
 
         private const int HistoryPageSize = 200;
@@ -1746,7 +1835,7 @@ namespace KF.GitUI
                     var description = parts[1].Split('\n').Where(line => !line.StartsWith("#", StringComparison.Ordinal));
                     msgBody.SetValueWithoutNotify(string.Join("\n", description).Trim());
                 }
-                UpdateCommitButton();
+                CommitDraftEdited();
             }
             msgSummary.schedule.Execute(() =>
             {
@@ -2428,7 +2517,6 @@ namespace KF.GitUI
         private Label authorMismatch;
         private Label commitError;
         private Button commitButton;
-        private bool commitInFlight;
         private List<GitStatusEntry> workingEntries = new List<GitStatusEntry>();
         private BranchesPanel branchesPanel;
         private VisualElement branchesPane;
@@ -3312,13 +3400,18 @@ namespace KF.GitUI
             editor.Add(new Label(I18n.L(I18n.Keys.CommitSummaryLabel)));
             msgSummary = new TextField();
             msgSummary.name = "msg-summary";
-            msgSummary.RegisterValueChangedCallback(_ => UpdateCommitButton());
+            msgSummary.RegisterValueChangedCallback(_ => CommitDraftEdited());
             editor.Add(msgSummary);
+            commitDraftHint = new Label(I18n.L(I18n.Keys.CommitDraftRestored)) { name = "commit-draft-restored" };
+            commitDraftHint.style.whiteSpace = WhiteSpace.Normal;
+            UpdateCommitDraftHint();
+            editor.Add(commitDraftHint);
 
             editor.Add(new Label(I18n.L(I18n.Keys.CommitBodyLabel)));
             msgBody = new TextField { name = "msg-body", multiline = true };
             msgBody.style.height = 110;
             msgBody.style.whiteSpace = WhiteSpace.Normal;
+            msgBody.RegisterValueChangedCallback(_ => CommitDraftEdited());
             editor.Add(msgBody);
 
             var opts = new VisualElement();
@@ -3426,6 +3519,8 @@ namespace KF.GitUI
         {
             EditorApplication.update -= OnEditorUpdate;
             I18n.LanguageChanged -= OnLanguageChanged;
+            CommitDraftFinished -= OnCommitDraftFinished;
+            commitDraftKey = null;
             historyRequest?.Cancel();
             historyRequest = null;
             session?.Dispose();

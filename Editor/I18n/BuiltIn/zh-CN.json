@@ -159,6 +159,7 @@
   "ui.history.revealSavedFile": "在文件夹中显示副本",
   "commit.summaryLabel": "摘要",
   "commit.bodyLabel": "描述",
+  "commit.draftRestored": "已恢复本次 Unity 会话中的提交草稿。",
   "commit.amend": "修补",
   "commit.signoff": "签署",
   "commit.noVerify": "不校验（跳过钩子）",

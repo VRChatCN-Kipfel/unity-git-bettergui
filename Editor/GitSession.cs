@@ -836,7 +836,7 @@ namespace KF.GitUI
         /// <summary>暂存指定路径（git add -- paths；含未跟踪文件）。</summary>
         public void Stage(IEnumerable<string> paths)
         {
-            RunOp("git add", new GitAddTask(platform, paths).Configure(platform.ProcessManager));
+            RunOp("git add", new GitAddTask(platform, paths).Configure(platform.ProcessManager), repositoryRoot: true);
         }
 
         /// <summary>
@@ -853,13 +853,13 @@ namespace KF.GitUI
         /// <summary>取消暂存（git reset HEAD -- paths；不丢工作区改动）。</summary>
         public void Unstage(IEnumerable<string> paths)
         {
-            RunOp("git reset HEAD", new GitRemoveFromIndexTask(platform, paths).Configure(platform.ProcessManager));
+            RunOp("git reset HEAD", new GitRemoveFromIndexTask(platform, paths).Configure(platform.ProcessManager), repositoryRoot: true);
         }
 
         /// <summary>撤销工作区改动到 HEAD（git checkout -- paths；危险操作由 UI 层确认）。</summary>
         public void Discard(IEnumerable<string> paths)
         {
-            RunOp("git checkout --", new GitCheckoutPathsTask(platform, paths).Configure(platform.ProcessManager));
+            RunOp("git checkout --", new GitCheckoutPathsTask(platform, paths).Configure(platform.ProcessManager), repositoryRoot: true);
         }
 
         /// <summary>提交（git commit -F 临时消息文件 + flags；失败抛 stderr（含 gpg 探测）。
