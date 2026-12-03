@@ -86,34 +86,46 @@ namespace KF.GitUI
             Func<int, string, string, ImportedVersion> materialize, SynchronizationContext uiContext,
             IProgress<int> completedVersions)
         {
+            if (count <= 0) throw new ArgumentException("Choose a history that contains at least one version.", nameof(count));
+            PublishNewProject(target, identity, uiContext, (session, worktree, source) =>
+            {
+                for (var index = 0; index < count; index++)
+                {
+                    ClearProjectFiles(worktree);
+                    if (Directory.Exists(source)) DeleteDirectory(source);
+                    var version = materialize(index, worktree, source);
+                    Directory.CreateDirectory(Path.Combine(worktree, "Assets"));
+                    GitSession.EnsureUnityIgnoreFile(worktree);
+                    session.SaveImportedSnapshot(version.Subject, version.Date, version.Body, version.Author);
+                    completedVersions?.Report(index + 1);
+                }
+                return count;
+            });
+        }
+
+        internal static T PublishNewProject<T>(DirectoryInfo target, GitUser identity, SynchronizationContext uiContext,
+            Func<GitSession, string, string, T> prepare)
+        {
             if (target.Exists || File.Exists(target.FullName)) throw new IOException("The destination already exists.");
             if (target.Parent == null || !target.Parent.Exists) throw new DirectoryNotFoundException("Choose an existing parent folder.");
-            if (count <= 0) throw new ArgumentException("Choose a history that contains at least one version.", nameof(count));
             if (!GitSession.IsValidCommitIdentity(identity))
                 throw new ArgumentException("A valid Git identity is required.", nameof(identity));
 
             var scratch = Path.Combine(target.Parent.FullName, ScratchPrefix + Guid.NewGuid().ToString("N"));
             var worktree = Path.Combine(scratch, "Project");
             var source = Path.Combine(scratch, "Source");
-            Directory.CreateDirectory(worktree);
             try
             {
+                Directory.CreateDirectory(worktree);
+                T result;
                 using (var session = GitSession.CreateSnapshotRepository(worktree, uiContext))
                 {
                     session.SaveCommitIdentity(identity);
-                    for (var index = 0; index < count; index++)
-                    {
-                        ClearProjectFiles(worktree);
-                        if (Directory.Exists(source)) DeleteDirectory(source);
-                        var version = materialize(index, worktree, source);
-                        Directory.CreateDirectory(Path.Combine(worktree, "Assets"));
-                        GitSession.EnsureUnityIgnoreFile(worktree);
-                        session.SaveImportedSnapshot(version.Subject, version.Date, version.Body, version.Author);
-                        completedVersions?.Report(index + 1);
-                    }
+                    result = prepare(session, worktree, source);
                 }
                 if (Directory.Exists(source)) DeleteDirectory(source);
                 Directory.Move(worktree, target.FullName);
+                return result;
             }
             finally
             {

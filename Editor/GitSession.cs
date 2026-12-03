@@ -112,6 +112,62 @@ namespace KF.GitUI
             }
         }
 
+        internal (string Branch, int CommitCount) ImportFastExport(Stream source, string requestedBranch)
+        {
+            var info = new System.Diagnostics.ProcessStartInfo(environment.GitExecutablePath.ToString(), "fast-import --quiet")
+            {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardInput = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardErrorEncoding = Encoding.UTF8,
+            };
+            platform.ProcessManager.GitProcessEnvironment.Configure(info);
+            PrepareProcess(info);
+            using (var process = System.Diagnostics.Process.Start(info))
+            {
+                var outputDrain = process.StandardOutput.BaseStream.CopyToAsync(Stream.Null);
+                var errors = process.StandardError.ReadToEndAsync();
+                IOException writeError = null;
+                try
+                {
+                    using var input = process.StandardInput.BaseStream;
+                    source.CopyTo(input);
+                }
+                catch (IOException ex) { writeError = ex; }
+                process.WaitForExit();
+                var error = errors.GetAwaiter().GetResult();
+                outputDrain.GetAwaiter().GetResult();
+                if (process.ExitCode != 0) throw new InvalidDataException("git fast-import failed: " + error.Trim(), writeError);
+                if (writeError != null) throw writeError;
+            }
+
+            const string heads = "refs/heads/";
+            var branches = RunImportCommand("for-each-ref --format=%(refname) " + heads)
+                .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(reference => reference.Substring(heads.Length)).ToArray();
+            if (branches.Length == 0) throw new InvalidDataException("The export does not contain any branches.");
+            var branch = requestedBranch?.Trim();
+            if (string.IsNullOrEmpty(branch))
+                branch = branches.Length == 1 ? branches[0] : new[] { "main", "master" }.FirstOrDefault(branches.Contains);
+            else if (branch.StartsWith(heads, StringComparison.Ordinal)) branch = branch.Substring(heads.Length);
+            if (!branches.Contains(branch))
+                throw new InvalidDataException(I18n.L(I18n.Keys.UvcsImportChooseBranch, string.Join(", ", branches.Take(12))));
+
+            RunImportCommand("fsck --connectivity-only --no-dangling");
+            RunImportCommand("symbolic-ref HEAD " + GitCommandLine.QuoteArgument(heads + branch, environment.IsWindows));
+            RunImportCommand("read-tree --reset -u HEAD");
+            var count = int.Parse(RunImportCommand("rev-list --count --all").Trim(), System.Globalization.CultureInfo.InvariantCulture);
+            return (branch, count);
+        }
+
+        private string RunImportCommand(string arguments)
+        {
+            var task = new GitProcessTask<string>(platform, arguments, new StringOutputProcessor()).Configure(platform.ProcessManager);
+            return RunOp("git " + arguments.Split(' ')[0], task);
+        }
+
         internal void SaveImportedSnapshot(string subject, DateTimeOffset sourceDate, string body = null,
             GitUser? sourceAuthor = null)
         {
@@ -218,22 +274,24 @@ namespace KF.GitUI
         /// </summary>
         private void Prepare(IProcessTask task)
         {
-            if (task?.Wrapper?.StartInfo != null)
-            {
-                task.Wrapper.StartInfo.WorkingDirectory = projectPath;
-                var variables = task.Wrapper.StartInfo.EnvironmentVariables;
-                variables["GIT_EDITOR"] = "true";
-                if (isolatedSnapshotImport)
-                {
-                    // 导入生成的新仓库不能接管调用方的仓库、对象库或过滤器。
-                    foreach (var key in new[] { "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
-                        "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_COUNT",
-                        "GIT_CONFIG_PARAMETERS", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL" })
-                        variables.Remove(key);
-                    variables["GIT_CONFIG_NOSYSTEM"] = "1";
-                    variables["GIT_CONFIG_GLOBAL"] = Path.Combine(projectPath, ".git", "gitui-empty-config");
-                }
-            }
+            var info = task?.Wrapper?.StartInfo;
+            if (info != null) PrepareProcess(info);
+        }
+
+        private void PrepareProcess(System.Diagnostics.ProcessStartInfo info)
+        {
+            info.WorkingDirectory = projectPath;
+            var variables = info.EnvironmentVariables;
+            variables["GIT_EDITOR"] = "true";
+            if (!isolatedSnapshotImport) return;
+
+            // 导入生成的新仓库不能接管调用方的仓库、对象库或过滤器。
+            foreach (var key in new[] { "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_CONFIG", "GIT_CONFIG_COUNT",
+                "GIT_CONFIG_PARAMETERS", "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL" })
+                variables.Remove(key);
+            variables["GIT_CONFIG_NOSYSTEM"] = "1";
+            variables["GIT_CONFIG_GLOBAL"] = Path.Combine(projectPath, ".git", "gitui-empty-config");
         }
 
         /// <summary>加载提交历史（含 parents 全量 + 文件变更列表），返回前强制拓扑序。</summary>

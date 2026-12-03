@@ -13,7 +13,7 @@ namespace KF.GitUI
 {
     public sealed partial class HistoryImportWindow : EditorWindow
     {
-        private enum HistorySource { Snapshots, Subversion }
+        private enum HistorySource { Snapshots, Subversion, UnityVersionControl }
 
         private HistorySource currentSource;
         private VisualElement snapshotPanel;
@@ -21,6 +21,12 @@ namespace KF.GitUI
         private Button snapshotTab;
         private Button svnTab;
         private Label identityHint;
+        private VisualElement uvcsPanel;
+        private Button uvcsTab;
+        private TextField uvcsExport;
+        private TextField uvcsBranch;
+
+        private bool IsUvcsSource => currentSource == HistorySource.UnityVersionControl;
 
         private readonly List<SnapshotHistoryImporter.Preview> snapshots = new List<SnapshotHistoryImporter.Preview>();
         private bool inspecting;
@@ -97,6 +103,12 @@ namespace KF.GitUI
             };
             modes.Add(snapshotTab);
             modes.Add(svnTab);
+            uvcsTab = new Button(() => SelectSource(HistorySource.UnityVersionControl))
+            {
+                name = "history-source-uvcs",
+                text = I18n.L(I18n.Keys.HistoryImportUvcs),
+            };
+            modes.Add(uvcsTab);
             form.Add(modes);
 
             snapshotPanel = new VisualElement { name = "history-snapshot-panel" };
@@ -143,6 +155,8 @@ namespace KF.GitUI
             form.Add(snapshotPanel);
             svnPanel = BuildSvnPanel();
             form.Add(svnPanel);
+            uvcsPanel = BuildUvcsPanel();
+            form.Add(uvcsPanel);
 
             var output = ButtonRow();
             destination = new TextField(I18n.L(I18n.Keys.HistoryImportDestination)) { name = "import-destination", value = targetValue };
@@ -188,6 +202,45 @@ namespace KF.GitUI
             sources.selectionChanged += _ => UpdateControls();
             destination.RegisterValueChangedCallback(_ => UpdateControls());
             UpdateControls();
+        }
+
+        private VisualElement BuildUvcsPanel()
+        {
+            var panel = new VisualElement { name = "history-uvcs-panel" };
+            panel.style.flexGrow = 1;
+            panel.style.marginBottom = 8;
+            var guide = new Label(I18n.L(I18n.Keys.UvcsImportDetails));
+            guide.style.whiteSpace = WhiteSpace.Normal;
+            panel.Add(guide);
+            var docs = new Button(() => Application.OpenURL("https://docs.unity.com/en-us/unity-version-control/uvcs-cli/fastexport"))
+            {
+                text = I18n.L(I18n.Keys.UvcsImportDocs),
+            };
+            docs.style.alignSelf = Align.FlexStart;
+            panel.Add(docs);
+
+            var row = ButtonRow();
+            uvcsExport = new TextField(I18n.L(I18n.Keys.UvcsImportSource))
+            {
+                name = "uvcs-export",
+                value = uvcsExport?.value ?? string.Empty,
+            };
+            uvcsExport.style.flexGrow = 1;
+            uvcsExport.RegisterValueChangedCallback(_ => { ShowStatus(null); UpdateControls(); });
+            row.Add(uvcsExport);
+            row.Add(new Button(() =>
+            {
+                var path = EditorUtility.OpenFilePanel(I18n.L(I18n.Keys.UvcsImportBrowse), GitIgnoreTemplateLibrary.ProjectRoot(), "");
+                if (!string.IsNullOrEmpty(path)) uvcsExport.value = path;
+            }) { text = I18n.L(I18n.Keys.UvcsImportBrowse) });
+            panel.Add(row);
+            uvcsBranch = new TextField(I18n.L(I18n.Keys.UvcsImportBranch))
+            {
+                name = "uvcs-branch",
+                value = uvcsBranch?.value ?? string.Empty,
+            };
+            panel.Add(uvcsBranch);
+            return panel;
         }
 
         private static VisualElement ButtonRow()
@@ -377,7 +430,10 @@ namespace KF.GitUI
         private async void ImportHistory()
         {
             var versionCount = VersionCount;
-            if (Busy || versionCount == 0) return;
+            var fromUvcs = IsUvcsSource;
+            var exportPath = fromUvcs ? uvcsExport.value?.Trim() : null;
+            var branch = fromUvcs ? uvcsBranch.value : null;
+            if (Busy || (fromUvcs ? string.IsNullOrWhiteSpace(exportPath) : versionCount == 0)) return;
             var target = destination.value?.Trim();
             if (string.IsNullOrEmpty(target) || !Path.IsPathRooted(target))
             {
@@ -394,12 +450,12 @@ namespace KF.GitUI
             }
 
             var svn = currentSource == HistorySource.Subversion ? svnPreview : null;
-            var orderedPaths = svn == null ? snapshots.Select(snapshot => snapshot.SourcePath).ToArray() : null;
+            var orderedPaths = svn == null && !fromUvcs ? snapshots.Select(snapshot => snapshot.SourcePath).ToArray() : null;
             var uiContext = SynchronizationContext.Current;
             importing = true;
             versionsWritten = 0;
             resultPath = null;
-            ShowStatus(null);
+            ShowStatus(fromUvcs ? I18n.L(I18n.Keys.UvcsImportWorking) : null);
             UpdateControls();
             var completed = new Progress<int>(count =>
             {
@@ -409,14 +465,24 @@ namespace KF.GitUI
             });
             try
             {
-                await Task.Run(() =>
+                string message;
+                if (fromUvcs)
                 {
-                    if (svn == null) SnapshotHistoryImporter.Import(orderedPaths, target, identity, uiContext, completed);
-                    else SvnHistoryImporter.Import(svn, target, identity, uiContext, completed);
-                });
+                    var result = await Task.Run(() => UvcsHistoryImporter.Import(exportPath, branch, target, identity, uiContext));
+                    message = I18n.L(I18n.Keys.UvcsImportDone, result.CommitCount, result.Branch);
+                }
+                else
+                {
+                    await Task.Run(() =>
+                    {
+                        if (svn == null) SnapshotHistoryImporter.Import(orderedPaths, target, identity, uiContext, completed);
+                        else SvnHistoryImporter.Import(svn, target, identity, uiContext, completed);
+                    });
+                    message = I18n.L(I18n.Keys.HistoryImportDone, versionCount);
+                }
                 if (this == null) return;
                 resultPath = Path.GetFullPath(target);
-                ShowStatus(I18n.L(I18n.Keys.HistoryImportDone, versionCount) + "\n" + resultPath);
+                ShowStatus(message + "\n" + resultPath);
             }
             catch (GitSession.GitUnavailableException)
             {
@@ -444,7 +510,7 @@ namespace KF.GitUI
 
         private void UpdateProgress()
         {
-            progress.style.display = importing ? DisplayStyle.Flex : DisplayStyle.None;
+            progress.style.display = importing && !IsUvcsSource ? DisplayStyle.Flex : DisplayStyle.None;
             var versionCount = VersionCount;
             progress.highValue = Math.Max(1, versionCount);
             progress.value = versionsWritten;
@@ -456,17 +522,22 @@ namespace KF.GitUI
             var index = sources.selectedIndex;
             form.SetEnabled(!Busy);
             var showSvn = currentSource == HistorySource.Subversion;
-            snapshotPanel.style.display = showSvn ? DisplayStyle.None : DisplayStyle.Flex;
+            var showSnapshots = currentSource == HistorySource.Snapshots;
+            snapshotPanel.style.display = showSnapshots ? DisplayStyle.Flex : DisplayStyle.None;
             svnPanel.style.display = showSvn ? DisplayStyle.Flex : DisplayStyle.None;
-            snapshotTab.style.unityFontStyleAndWeight = showSvn ? FontStyle.Normal : FontStyle.Bold;
+            uvcsPanel.style.display = IsUvcsSource ? DisplayStyle.Flex : DisplayStyle.None;
+            snapshotTab.style.unityFontStyleAndWeight = showSnapshots ? FontStyle.Bold : FontStyle.Normal;
             svnTab.style.unityFontStyleAndWeight = showSvn ? FontStyle.Bold : FontStyle.Normal;
-            identityHint.text = I18n.L(showSvn ? I18n.Keys.SvnImportIdentityHint : I18n.Keys.HistoryImportIdentityHint);
+            uvcsTab.style.unityFontStyleAndWeight = IsUvcsSource ? FontStyle.Bold : FontStyle.Normal;
+            identityHint.text = I18n.L(IsUvcsSource ? I18n.Keys.UvcsImportIdentityHint
+                : showSvn ? I18n.Keys.SvnImportIdentityHint : I18n.Keys.HistoryImportIdentityHint);
             svnInspect.SetEnabled(!string.IsNullOrWhiteSpace(svnSource.value));
             emptyHint.style.display = snapshots.Count == 0 ? DisplayStyle.Flex : DisplayStyle.None;
             moveEarlier.SetEnabled(index > 0);
             moveLater.SetEnabled(index >= 0 && index < snapshots.Count - 1);
             remove.SetEnabled(index >= 0);
-            import.SetEnabled(VersionCount > 0 && !string.IsNullOrWhiteSpace(destination.value));
+            var hasSource = IsUvcsSource ? !string.IsNullOrWhiteSpace(uvcsExport.value) : VersionCount > 0;
+            import.SetEnabled(hasSource && !string.IsNullOrWhiteSpace(destination.value));
             reveal.style.display = resultPath == null ? DisplayStyle.None : DisplayStyle.Flex;
             ShowStatus(statusText, statusIsError);
             UpdateProgress();

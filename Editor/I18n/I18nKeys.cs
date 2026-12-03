@@ -55,6 +55,17 @@ namespace KF.GitUI
         public const string HistoryImportMissingGit = "ui.historyImport.missingGit";
         public const string HistoryImportSnapshots = "ui.historyImport.snapshots";
         public const string HistoryImportSvn = "ui.historyImport.svn";
+        public const string HistoryImportUvcs = "ui.historyImport.uvcs";
+        public const string UvcsImportDetails = "ui.historyImport.uvcs.details";
+        public const string UvcsImportDocs = "ui.historyImport.uvcs.docs";
+        public const string UvcsImportSource = "ui.historyImport.uvcs.source";
+        public const string UvcsImportBrowse = "ui.historyImport.uvcs.browse";
+        public const string UvcsImportBranch = "ui.historyImport.uvcs.branch";
+        public const string UvcsImportIdentityHint = "ui.historyImport.uvcs.identityHint";
+        public const string UvcsImportChooseBranch = "ui.historyImport.uvcs.chooseBranch";
+        public const string UvcsImportProjectMissing = "ui.historyImport.uvcs.projectMissing";
+        public const string UvcsImportWorking = "ui.historyImport.uvcs.working";
+        public const string UvcsImportDone = "ui.historyImport.uvcs.done";
         public const string SvnImportSource = "ui.historyImport.svn.source";
         public const string SvnImportWorkingCopy = "ui.historyImport.svn.workingCopy";
         public const string SvnImportClient = "ui.historyImport.svn.client";
