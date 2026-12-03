@@ -254,7 +254,7 @@ namespace KF.GitUI
                 paths.Add(item.OpsPath ?? item.Path);
             }
             if (paths.Count == 0) return;
-            RunStatusOp(() => session.Stage(paths));
+            RunStatusOp(repository => repository.Stage(paths));
         }
 
         private void UnstagePaths(ChangeItem item)
@@ -271,30 +271,35 @@ namespace KF.GitUI
                 paths.Add(item.OpsPath ?? item.Path);
             }
             if (paths.Count == 0) return;
-            RunStatusOp(() => session.Unstage(paths));
+            RunStatusOp(repository => repository.Unstage(paths));
         }
 
-        /// <summary>后台执行暂存/取消暂存，完成后回主线程刷新状态树。</summary>
-        private void RunStatusOp(Action op)
+        private Task queuedIndexOperation = Task.CompletedTask;
+        private int pendingIndexOperations;
+        private string keyboardSelectionPath;
+
+        /// <summary>让连续勾选和拖放按发起次序更新同一个 Git 索引。</summary>
+        private async void RunStatusOp(Action<GitSession> op)
         {
-            commitButton.SetEnabled(false);
-            var ctx = System.Threading.SynchronizationContext.Current;
-            System.Threading.Tasks.Task.Run(() =>
+            var repository = session;
+            if (repository == null) return;
+            if (selectedWorkingTree?.TogglingWithKeyboard == true) keyboardSelectionPath = selectedWorkingPath;
+            pendingIndexOperations++;
+            UpdateCommitButton();
+            var previous = queuedIndexOperation;
+            var next = Task.Run(async () =>
             {
-                try
-                {
-                    op();
-                    ctx?.Post(_ => RefreshWorkingStatus(), null);
-                }
-                catch (Exception ex)
-                {
-                    ctx?.Post(_ =>
-                    {
-                        SetCommitError(ex.Message);
-                        RefreshWorkingStatus();
-                    }, null);
-                }
+                await previous;
+                try { op(repository); return null; }
+                catch (Exception ex) { return ex.Message; }
             });
+            queuedIndexOperation = next;
+            var error = await next;
+            pendingIndexOperations--;
+            if (this == null || session == null) return;
+            UpdateCommitButton();
+            if (session == repository && error != null) SetCommitError(error);
+            if (pendingIndexOperations == 0) RefreshWorkingStatus();
         }
 
         private int workingStatusRequest;
@@ -338,6 +343,13 @@ namespace KF.GitUI
                             else unstaged.Add(en);
                         }
                         // Rebuilding the trees can emit selection events for an old row index.
+                        var followKeyboardFocus = false;
+                        if (pendingIndexOperations == 0 && keyboardSelectionPath != null)
+                        {
+                            followKeyboardFocus = activePage == WorkspacePage.Changes && keyboardSelectionPath == selectedWorkingPath
+                                && (rootVisualElement.focusController?.focusedElement == null || selectedWorkingTree?.ContainsKeyboardFocus == true);
+                            keyboardSelectionPath = null;
+                        }
                         applyingWorkingStatus = true;
                         try
                         {
@@ -348,7 +360,7 @@ namespace KF.GitUI
                             FillChangesTree(ignoredTree, ignored, I18n.Keys.CommitNoIgnored);
                         }
                         finally { applyingWorkingStatus = false; }
-                        RestoreWorkingFile();
+                        RestoreWorkingFile(followKeyboardFocus);
                         UpdateCommitButton();
                     }, null);
                 }
@@ -395,14 +407,16 @@ namespace KF.GitUI
             workingDiff.SetFile(session, item);
         }
 
-        private void RestoreWorkingFile()
+        private void RestoreWorkingFile(bool followKeyboardFocus)
         {
             if (selectedWorkingPath == null) return;
             foreach (var tree in WorkingTrees())
             {
                 if (!tree.RestoreFileSelection(selectedWorkingPath)) continue;
+                var moved = tree != selectedWorkingTree;
                 selectedWorkingTree = tree;
                 workingDiff.SetFile(session, tree.SelectedItem);
+                if (moved && followKeyboardFocus) tree.FocusSelectedFile();
                 return;
             }
             selectedWorkingPath = null;
@@ -513,9 +527,24 @@ namespace KF.GitUI
             // 用户拍板（2026-10）：commit 按钮不在前端拦截——点击后实际校验是否需要变更。
             // 只要求有摘要（无摘要 git 会报 empty commit message；无暂存则点按钮时给出明确提示）。
             var pendingCommit = CommitIsPending;
-            commitButton.SetEnabled(hasSummary && session != null && !pendingCommit);
-            commitButton.text = I18n.L(pendingCommit ? I18n.Keys.CommitInProgress :
-                NeedsCommitIdentity ? I18n.Keys.CommitIdentitySave : I18n.Keys.CommitButton);
+            commitButton.SetEnabled(hasSummary && session != null && !pendingCommit && pendingIndexOperations == 0);
+            commitButton.text = I18n.L(pendingCommit ? I18n.Keys.CommitInProgress
+                : pendingIndexOperations > 0 ? I18n.Keys.CommitUpdatingSelection
+                : NeedsCommitIdentity ? I18n.Keys.CommitIdentitySave : I18n.Keys.CommitButton);
+        }
+
+        private static bool UseCommandForCommit => Application.platform == RuntimePlatform.OSXEditor;
+
+        private void SubmitDraftWithKeyboard(KeyDownEvent evt)
+        {
+            if (evt.keyCode != KeyCode.Return && evt.keyCode != KeyCode.KeypadEnter) return;
+            var modifier = UseCommandForCommit ? evt.commandKey && !evt.ctrlKey : evt.ctrlKey && !evt.commandKey;
+            if (!modifier || evt.shiftKey || evt.altKey || activePage != WorkspacePage.Changes) return;
+            if (!(evt.target is VisualElement target)) return;
+            if (target != msgSummary && target != msgBody && !msgSummary.Contains(target) && !msgBody.Contains(target)) return;
+            evt.PreventDefault();
+            evt.StopImmediatePropagation();
+            if (commitButton.enabledInHierarchy) CommitNow();
         }
 
         private bool NeedsCommitIdentity => commitIdentityEditor?.style.display.value == DisplayStyle.Flex;
@@ -630,7 +659,7 @@ namespace KF.GitUI
         private async void CommitNow()
         {
             var committingSession = session;
-            if (committingSession == null || commitDraftKey == null || CommitIsPending) return;
+            if (committingSession == null || commitDraftKey == null || CommitIsPending || pendingIndexOperations > 0) return;
             var enteredSummary = msgSummary.value;
             var summary = enteredSummary.Trim();
             if (summary.Length == 0) return;
@@ -2487,21 +2516,10 @@ namespace KF.GitUI
         {
             var paths = CommitDragDrop.CollectPaths(items);
             if (paths.Count == 0) return;
-            var sessionCopy = session;
-            if (sessionCopy == null) return;
-            var ctx = System.Threading.SynchronizationContext.Current;
-            System.Threading.Tasks.Task.Run(() =>
+            RunStatusOp(repository =>
             {
-                try
-                {
-                    if (intent == DropIntent.Stage) sessionCopy.Stage(paths.ToArray());
-                    else sessionCopy.Unstage(paths.ToArray());
-                    ctx?.Post(_ => RefreshWorkingStatus(), null);
-                }
-                catch (Exception ex)
-                {
-                    ctx?.Post(_ => SetCommitError(ex.Message), null);
-                }
+                if (intent == DropIntent.Stage) repository.Stage(paths);
+                else repository.Unstage(paths);
             });
         }
         /// <summary>S4-4 / L5：图谱列模型（含持久化的可见性与宽度）。</summary>
@@ -3390,6 +3408,7 @@ namespace KF.GitUI
             split.Add(left);
 
             var editor = new VisualElement();
+            editor.RegisterCallback<KeyDownEvent>(SubmitDraftWithKeyboard, TrickleDown.TrickleDown);
             editor.style.flexDirection = FlexDirection.Column;
             editor.style.flexGrow = 1f;
             editor.style.paddingLeft = 6;
@@ -3486,7 +3505,12 @@ namespace KF.GitUI
             var btns = new VisualElement();
             btns.style.flexDirection = FlexDirection.Row;
             btns.style.paddingTop = 2;
-            commitButton = new Button(CommitNow) { name = "commit-submit", text = I18n.L(I18n.Keys.CommitButton) };
+            commitButton = new Button(CommitNow)
+            {
+                name = "commit-submit",
+                text = I18n.L(I18n.Keys.CommitButton),
+                tooltip = I18n.L(I18n.Keys.CommitKeyboardHint, UseCommandForCommit ? "⌘+Enter" : "Ctrl+Enter"),
+            };
             commitButton.SetEnabled(false);
             var refreshBtn = new Button(RefreshWorkingStatus) { text = I18n.L(I18n.Keys.CommitRefresh) };
             btns.Add(commitButton);

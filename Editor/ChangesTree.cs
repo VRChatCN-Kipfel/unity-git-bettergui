@@ -79,15 +79,41 @@ namespace KF.GitUI
             Add(tree);
         }
 
+        internal bool TogglingWithKeyboard { get; private set; }
+
         private void ToggleSelectedWithKeyboard(KeyDownEvent evt)
         {
             if (evt.keyCode != KeyCode.Space || evt.modifiers != EventModifiers.None || SelectedItem == null) return;
             for (var target = evt.target as VisualElement; target != null && target != tree; target = target.parent)
                 if (target is Toggle) return;
 
-            ToggleChanged?.Invoke(SelectedItem, !SelectedItem.IsStaged);
+            TogglingWithKeyboard = true;
+            try { ToggleChanged?.Invoke(SelectedItem, !SelectedItem.IsStaged); }
+            finally { TogglingWithKeyboard = false; }
             evt.PreventDefault();
             evt.StopImmediatePropagation();
+        }
+
+        internal bool ContainsKeyboardFocus
+        {
+            get
+            {
+                return focusController?.focusedElement is VisualElement focused && (focused == this || Contains(focused));
+            }
+        }
+
+        internal void FocusSelectedFile()
+        {
+            if (tree.selectedIndex < 0) return;
+            var foldout = GetFirstAncestorOfType<Foldout>();
+            if (foldout != null) foldout.value = true;
+            tree.Q<ScrollView>().contentContainer.Focus();
+            tree.ScrollToItem(tree.selectedIndex);
+            var groups = GetFirstAncestorOfType<ScrollView>();
+            if (groups != null) schedule.Execute(() =>
+            {
+                if (ContainsKeyboardFocus) groups.ScrollTo(this);
+            });
         }
 
         internal void FitWorkingGroup()

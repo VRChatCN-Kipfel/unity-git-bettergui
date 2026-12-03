@@ -184,6 +184,8 @@ namespace KF.GitUI
         public const string CommitNoVerify = "commit.noVerify";
         public const string CommitButton = "commit.commit";
         public const string CommitInProgress = "commit.inProgress";
+        public const string CommitUpdatingSelection = "commit.updatingSelection";
+        public const string CommitKeyboardHint = "commit.keyboardHint";
         public const string CommitSaved = "commit.saved";
         public const string CommitViewSaved = "commit.viewSaved";
         public const string CommitSavedHistoryUnavailable = "commit.savedHistoryUnavailable";

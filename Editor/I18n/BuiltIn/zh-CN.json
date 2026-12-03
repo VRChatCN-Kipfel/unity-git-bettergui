@@ -165,6 +165,8 @@
   "commit.noVerify": "不校验（跳过钩子）",
   "commit.commit": "提交",
   "commit.inProgress": "正在保存提交…",
+  "commit.updatingSelection": "正在更新勾选的文件…",
+  "commit.keyboardHint": "在摘要或描述中按 {0} 提交。",
   "commit.saved": "已保存「{0}」",
   "commit.viewSaved": "查看刚保存的版本",
   "commit.savedHistoryUnavailable": "版本已保存。历史暂时无法显示这一版。",

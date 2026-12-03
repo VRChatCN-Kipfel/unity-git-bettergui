@@ -195,6 +195,8 @@ namespace KF.GitUI
                 [Keys.CommitNoVerify] = "No verify (skip hooks)",
                 [Keys.CommitButton] = "Commit",
                 [Keys.CommitInProgress] = "Saving commit…",
+                [Keys.CommitUpdatingSelection] = "Updating selected files…",
+                [Keys.CommitKeyboardHint] = "Press {0} in the summary or description to submit.",
                 [Keys.CommitSaved] = "Saved ‘{0}’",
                 [Keys.CommitViewSaved] = "View saved version",
                 [Keys.CommitSavedHistoryUnavailable] = "The version was saved. History couldn’t show it yet.",
