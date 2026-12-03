@@ -1,7 +1,7 @@
 {
   "name": "com.kf.gitui",
   "displayName": "Unity Git Better GUI",
-  "version": "0.2.0-rc.2",
+  "version": "0.2.0-rc.3",
   "unity": "2022.3",
   "description": "Save Unity project versions, compare changes, recover files, and resolve Git conflicts in the Editor.",
   "files": [
