@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -1618,11 +1618,10 @@ namespace KF.GitUI
             // 用户要求：merge/rebase 完成或中止前按钮不消失（含 0 冲突但 process 进行中）
             if (paths.Count > 0 || inMerge || inRebase)
             {
-                var label = inRebase
-                    ? I18n.L(I18n.Keys.RebaseConflictHint, paths.Count)
-                    : inMerge
-                        ? I18n.L(I18n.Keys.MergeConflictHint, paths.Count)
-                        : I18n.L(I18n.Keys.ConflictHint, paths.Count);
+                var label = paths.Count == 0
+                    ? I18n.L(inRebase ? I18n.Keys.Merge3RebaseReady : I18n.Keys.Merge3MergeReady)
+                    : I18n.L(inRebase ? I18n.Keys.RebaseConflictHint
+                        : inMerge ? I18n.Keys.MergeConflictHint : I18n.Keys.ConflictHint, paths.Count);
                 conflictBadge.text = label;
                 conflictBadge.style.display = DisplayStyle.Flex;
                 // 0 冲突 = 已全部解决、等待 commit/continue → 绿色（在途可继续）；仍有冲突 → 红
@@ -1638,24 +1637,46 @@ namespace KF.GitUI
             }
         }
 
-        private void OpenMerge3()
+        private void OpenMerge3() => OpenMerge3(null);
+
+        private void OpenMerge3(ChangeItem item)
         {
-            Merge3Window.Open(session, () =>
+            var repository = session;
+            if (repository == null) return;
+            Merge3Window.Open(repository, item?.OpsPath ?? item?.Path, snapshot =>
             {
-                // 冲突解决/中止后：刷新历史+工作区树（勾选树才能显示已解决文件）
+                if (this == null || session != repository) return;
+                // Discard a poll that started before the resolution finished.
+                pollGeneration++;
+                pollInFlight = false;
+                ApplyConflictBadge(snapshot.ConflictPaths, snapshot.InMerge, snapshot.InRebase);
                 RefreshWorkingStatus();
-                // merge 冲突解决后预填提交消息（git 的 MERGE_MSG）
-                if (msgSummary != null && string.IsNullOrEmpty(msgSummary.value))
+            }, () => ReviewMergeCommit(repository));
+        }
+
+        private async void ReviewMergeCommit(GitSession repository)
+        {
+            if (this == null || session != repository) return;
+            ActivatePage(WorkspacePage.Changes);
+            var message = await Task.Run(repository.LoadMergeMessage);
+            if (this == null || session != repository || activePage != WorkspacePage.Changes) return;
+            if (!string.IsNullOrWhiteSpace(message) && string.IsNullOrWhiteSpace(msgSummary.value))
+            {
+                var parts = message.Replace("\r\n", "\n").Split(new[] { '\n' }, 2);
+                msgSummary.SetValueWithoutNotify(parts[0].Trim());
+                if (parts.Length == 2 && string.IsNullOrWhiteSpace(msgBody.value))
                 {
-                    var m = session?.LoadMergeMessage();
-                    if (!string.IsNullOrEmpty(m))
-                    {
-                        var parts = m.Split(new[] { "\n\n" }, System.StringSplitOptions.None);
-                        msgSummary.SetValueWithoutNotify(parts[0].Trim());
-                        if (parts.Length > 1) msgBody.SetValueWithoutNotify(parts[1].Trim());
-                        UpdateCommitButton();
-                    }
+                    // Git's merge message can contain commented conflict notes after the summary.
+                    var description = parts[1].Split('\n').Where(line => !line.StartsWith("#", StringComparison.Ordinal));
+                    msgBody.SetValueWithoutNotify(string.Join("\n", description).Trim());
                 }
+                UpdateCommitButton();
+            }
+            msgSummary.schedule.Execute(() =>
+            {
+                if (activePage != WorkspacePage.Changes) return;
+                msgSummary.GetFirstAncestorOfType<ScrollView>()?.ScrollTo(msgSummary);
+                msgSummary.Focus();
             });
         }
 

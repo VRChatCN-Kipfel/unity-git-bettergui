@@ -220,7 +220,7 @@ namespace KF.GitUI
         public const string Merge3BlockProgress = "merge3.blockProgress";
         public const string Merge3BlockWriteBack = "merge3.blockWriteBack";
         public const string Merge3BlockPending = "merge3.blockPending";
-        public const string Merge3BlockUndecided = "merge3.blockUndecided";
+        public const string Merge3BlockChanged = "merge3.blockChanged";
         public const string CommitConflictedGroup = "commit.conflictedGroup";
         public const string CommitUntrackedGroup = "commit.untrackedGroup";
         public const string CommitNoConflicts = "commit.noConflicts";
@@ -363,6 +363,15 @@ namespace KF.GitUI
 
         // M3 3-way 冲突视图
         public const string Merge3Title = "merge3.title";
+        public const string Merge3Reading = "merge3.reading";
+        public const string Merge3Applying = "merge3.applying";
+        public const string Merge3FilePosition = "merge3.filePosition";
+        public const string Merge3ReviewCommit = "merge3.reviewCommit";
+        public const string Merge3MergeReady = "merge3.mergeReady";
+        public const string Merge3RebaseReady = "merge3.rebaseReady";
+        public const string Merge3ChooseBlocks = "merge3.chooseBlocks";
+        public const string Merge3WholeFile = "merge3.wholeFile";
+        public const string Merge3KeepDeletion = "merge3.keepDeletion";
         public const string Merge3NoConflicts = "merge3.noConflicts";
         public const string Merge3File = "merge3.file"; // {0}=路径
         public const string Merge3Yours = "merge3.yours";

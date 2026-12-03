@@ -4473,6 +4473,7 @@ namespace KF.GitUI.Tests
             }
 
             VerifyCommitWorkflow();
+            VerifyConflictCompletion();
             VerifyProjectSetup();
             VerifyVersionExport();
             VerifyHistoricalFileCopy();
@@ -4544,6 +4545,51 @@ namespace KF.GitUI.Tests
             if (session.CommitWorkingChanges("Commit explicitly selected file", null, false, false, false, null, true) != null
                 || session.LoadStatus().Entries.Any(entry => entry.Path == "selected.txt"))
                 throw new Exception("Commit All must include explicitly staged files.");
+        }
+
+        public static void RunConflictCompletion()
+        {
+            VerifyConflictCompletion();
+            Debug.Log("[gitui-conflict-completion] ALL OK");
+        }
+
+        private static void VerifyConflictCompletion()
+        {
+            using var host = GitSession.Open(Environment.CurrentDirectory);
+            var git = host.Platform.Environment.GitExecutablePath.ToString();
+            var folder = System.IO.Path.GetDirectoryName(host.ProjectPath);
+            var fixturePath = System.IO.Path.Combine(folder, "e2e-conflict-completion-" + Guid.NewGuid().ToString("N"));
+            using var fixture = RebaseConflictFixture.Create(fixturePath, git, "Game/Assets/Scene.txt");
+            fixture.Require("config core.hooksPath .git/hooks");
+            using var nested = GitSession.Open(System.IO.Path.Combine(fixturePath, "Game"));
+            const string scene = "Game/Assets/Scene.txt";
+
+            nested.Merge("topic");
+            var snapshot = nested.LoadConflictSnapshot();
+            if (!snapshot.InMerge || snapshot.InRebase || snapshot.ConflictPaths.Count != 1)
+                throw new Exception("The nested project did not identify its merge conflict.");
+            nested.AcceptConflictSide(scene, GitCheckoutSide.Ours);
+            snapshot = nested.LoadConflictSnapshot();
+            if (!snapshot.InMerge || snapshot.ConflictPaths.Count != 0 || string.IsNullOrWhiteSpace(nested.LoadMergeMessage())
+                || nested.LoadStatus().Entries.Any(entry => entry.Staged))
+                throw new Exception("A resolved merge with an empty index did not remain ready to commit.");
+            if (nested.CommitWorkingChanges("Finish merge", null, false, false, false, null, false) != null
+                || nested.LoadHistory(1).Single().Parents.Count != 2 || nested.LoadConflictSnapshot().InMerge)
+                throw new Exception("The resolved merge could not be committed.");
+
+            fixture.Require("branch rebase-base main^1");
+            fixture.Require("checkout -q -b rebase-topic topic");
+            nested.Rebase("rebase-base");
+            snapshot = nested.LoadConflictSnapshot();
+            if (!snapshot.InRebase || snapshot.InMerge || snapshot.ConflictPaths.Count != 1)
+                throw new Exception("The nested project did not identify its rebase conflict.");
+            nested.AcceptConflictSide(scene, GitCheckoutSide.Theirs);
+            snapshot = nested.LoadConflictSnapshot();
+            if (!snapshot.InRebase || snapshot.ConflictPaths.Count != 0)
+                throw new Exception("The resolved rebase lost its Continue state.");
+            nested.RebaseContinue();
+            if (nested.LoadConflictSnapshot().InRebase || !System.IO.File.ReadAllText(System.IO.Path.Combine(fixturePath, scene)).Contains("TOPIC"))
+                throw new Exception("Continuing the rebase did not retain the selected edit.");
         }
 
         public static void RunProjectSetup()

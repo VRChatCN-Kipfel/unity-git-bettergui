@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text;
 using System.Threading;
 using Unity.Editor.Tasks;
@@ -607,9 +608,10 @@ namespace KF.GitUI
         /// 注意：必须用 IProcessTask&lt;T&gt;（接口 ITask&lt;T&gt; 重声明的 RunSynchronously 才会内联执行
         /// 进程）；ITask/IProcessTask 接口上的 void RunSynchronously 是旧调度版本，会静默空转。
         /// </summary>
-        private T RunOp<T>(string name, IProcessTask<T> task)
+        private T RunOp<T>(string name, IProcessTask<T> task, bool repositoryRoot = false)
         {
             Prepare(task);
+            if (repositoryRoot) task.Wrapper.StartInfo.WorkingDirectory = environment.RepositoryPath.ToString();
             T result;
             try
             {
@@ -1003,7 +1005,7 @@ namespace KF.GitUI
         {
             try
             {
-                var p = System.IO.Path.Combine(projectPath, ".git", "MERGE_MSG");
+                var p = Path.Combine(GetGitDirectory(), "MERGE_MSG");
                 return System.IO.File.Exists(p) ? System.IO.File.ReadAllText(p) : null;
             }
             catch { return null; }
@@ -1052,50 +1054,46 @@ namespace KF.GitUI
         /// </summary>
         public ConflictSnapshot LoadConflictSnapshot()
         {
-            var st = LoadStatus();
-            var paths = new List<string>();
-            if (st.Entries != null)
-                foreach (var e in st.Entries)
-                    if (e.Unmerged)
-                        paths.Add(e.path);
-
+            var paths = LoadConflictPaths();
+            var gitDirectory = GetGitDirectory();
             return new ConflictSnapshot
             {
                 ConflictPaths = paths,
-                InMerge = IsMergeInProgressQuiet(),
-                InRebase = IsRebaseInProgressQuiet(st),
+                InMerge = File.Exists(Path.Combine(gitDirectory, "MERGE_HEAD")),
+                InRebase = IsRebaseDirectory(gitDirectory),
             };
         }
 
-        /// <summary>rebase 进行中快速查询（3-way 视图标签对调用；失败静默返回 false）。
-        /// <paramref name="preloadedStatus"/> 非 null 时复用调用方已加载的 status，
-        /// 不再为同一次判定另起一次 `git status`（轮询路径见 LoadConflictSnapshot）。</summary>
-        public bool IsRebaseInProgressQuiet(GitStatus? preloadedStatus = null)
+        private string resolvedGitDirectory;
+
+        private string GetGitDirectory()
         {
-            try
-            {
-                // git 标准判定：.git/rebase-merge 或 rebase-apply 目录存在 = rebase 进行中
-                // （不依赖冲突数——解决完冲突(0 unmerged)但未 continue 时仍是 rebase 中，
-                //   这才符合用户"完成/中止前按钮不消失"的语义）。失败时退回 status 解析。
-                var gitDir = System.IO.Path.Combine(projectPath, ".git");
-                if (System.IO.Directory.Exists(System.IO.Path.Combine(gitDir, "rebase-merge"))
-                    || System.IO.Directory.Exists(System.IO.Path.Combine(gitDir, "rebase-apply")))
-                    return true;
-                var st = preloadedStatus ?? LoadStatus();
-                return AnalyzeRebaseState(st, out var inR, out var _) && inR;
-            }
-            catch { return false; }
+            if (resolvedGitDirectory != null) return resolvedGitDirectory;
+            var task = new GitProcessTask<string>(platform, "rev-parse --git-dir", new StringOutputProcessor())
+                .Configure(platform.ProcessManager);
+            var directory = RunOp("git rev-parse --git-dir", task).Trim();
+            return resolvedGitDirectory = Path.GetFullPath(Path.Combine(projectPath, directory));
         }
 
-        /// <summary>merge 进行中（.git/MERGE_HEAD 存在；merge 冲突解决但未 commit 时也 true）。
-        /// 用于冲突徽标持续显示（用户要求：完成/中止前按钮不消失）。失败静默 false。</summary>
+        private static bool IsRebaseDirectory(string gitDirectory)
+        {
+            return Directory.Exists(Path.Combine(gitDirectory, "rebase-merge"))
+                || Directory.Exists(Path.Combine(gitDirectory, "rebase-apply"));
+        }
+
+        public bool IsRebaseInProgressQuiet(GitStatus? preloadedStatus = null)
+        {
+            try { return IsRebaseDirectory(GetGitDirectory()); }
+            catch
+            {
+                var status = preloadedStatus ?? LoadStatusQuiet();
+                return AnalyzeRebaseState(status, out var inRebase, out _) && inRebase;
+            }
+        }
+
         public bool IsMergeInProgressQuiet()
         {
-            try
-            {
-                var p = System.IO.Path.Combine(projectPath, ".git", "MERGE_HEAD");
-                return System.IO.File.Exists(p);
-            }
+            try { return File.Exists(Path.Combine(GetGitDirectory(), "MERGE_HEAD")); }
             catch { return false; }
         }
 
@@ -1775,14 +1773,8 @@ namespace KF.GitUI
 
         private string ShowStage(string path, int stage)
         {
-            var task = new GitDiffNameStatusTask(platform,
-                    "show :" + stage + ":" + SanitizePath(path))
-                .Configure(platform.ProcessManager);
-            Prepare(task);
-            var output = task.RunSynchronously();
-            if (!task.Successful || output == null)
-                throw new InvalidOperationException("git show stage " + stage + " failed for " + path);
-            return output;
+            var objectName = ":" + stage + ":" + path.Replace('\\', '/');
+            return RunConflictCommand("show " + GitCommandLine.QuoteArgument(objectName, environment.IsWindows));
         }
 
         private static string SanitizePath(string path)
@@ -1790,15 +1782,34 @@ namespace KF.GitUI
             return path.Replace("\\", "/").Replace("\"", "\\\"");
         }
 
-        /// <summary>冲突整侧接受（TWO-STEP 语义，M3-SOLUTION §1.1-5/§3.4）：
-        /// checkout --ours/--theirs → git add（标记解决；DELETED 侧用 rm 由调用方依据 stage 存在性决定）。</summary>
+        /// <summary>采用冲突的一侧并在索引中记录解决结果。</summary>
         public void AcceptConflictSide(string path, GitCheckoutSide side)
         {
             if (side != GitCheckoutSide.Ours && side != GitCheckoutSide.Theirs) return;
-            RunOp("git checkout --side",
-                new GitCheckoutPathsTask(platform, new[] { path }, side).Configure(platform.ProcessManager));
-            // checkout 只更新工作区，index 仍 UU → add 标记解决（探针实证必需）
-            RunOp("git add", new GitAddTask(platform, new[] { path }).Configure(platform.ProcessManager));
+            var paths = ComparisonPaths(path.Replace('\\', '/'), null);
+            var stages = RunConflictCommand("ls-files --unmerged " + paths);
+            if (string.IsNullOrWhiteSpace(stages)) throw new InvalidOperationException("The file no longer has a Git conflict.");
+            var stageMarker = side == GitCheckoutSide.Ours ? " 2\t" : " 3\t";
+            if (!stages.Split('\n').Any(line => line.Contains(stageMarker)))
+            {
+                RunConflictCommand("rm -f " + paths);
+                return;
+            }
+            var option = side == GitCheckoutSide.Ours ? "--ours" : "--theirs";
+            RunConflictCommand("checkout " + option + " " + paths);
+            StageConflictResolution(path);
+        }
+
+        internal void StageConflictResolution(string path)
+        {
+            RunConflictCommand("add " + ComparisonPaths(path.Replace('\\', '/'), null));
+        }
+
+        private string RunConflictCommand(string arguments)
+        {
+            var task = new GitProcessTask<string>(platform, arguments, new StringOutputProcessor())
+                .Configure(platform.ProcessManager);
+            return RunOp("git " + arguments.Split(' ')[0], task, repositoryRoot: true);
         }
 
         /// <summary>删除侧冲突解决：对"对侧已删除"的路径用 git rm（而不是 add）。</summary>

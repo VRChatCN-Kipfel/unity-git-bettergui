@@ -28,7 +28,7 @@ namespace KF.GitUI
         private CancellationTokenSource pending;
         private bool openWhenReady;
 
-        internal FileDiffPreview(bool historical, Action resolveConflicts = null, Action<ChangeItem> saveHistoricalFile = null)
+        internal FileDiffPreview(bool historical, Action<ChangeItem> resolveConflicts = null, Action<ChangeItem> saveHistoricalFile = null)
         {
             this.historical = historical;
             var role = historical ? "history" : "working";
@@ -63,7 +63,7 @@ namespace KF.GitUI
                 };
                 toolbar.Add(saveFile);
             }
-            resolve = new Button(() => resolveConflicts?.Invoke()) { name = role + "-preview-resolve", text = I18n.L(I18n.Keys.ChangesPreviewResolve) };
+            resolve = new Button(() => resolveConflicts?.Invoke(selected)) { name = role + "-preview-resolve", text = I18n.L(I18n.Keys.ChangesPreviewResolve) };
             toolbar.Add(resolve);
             Add(toolbar);
 

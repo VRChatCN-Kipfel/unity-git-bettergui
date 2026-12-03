@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.IO;
+using System.Threading.Tasks;
 using UnityEditor;
 using UnityEngine;
 using UnityEngine.UIElements;
@@ -20,13 +22,20 @@ namespace KF.GitUI
         private string currentPath;
         private string error = string.Empty;
         private bool rebaseMode;
+        private bool mergeMode;
+        private bool busy;
+        private bool fileReady;
+        private int fileRequest;
+        private Button acceptOurs;
+        private Button acceptTheirs;
+        private Button blockModeButton;
+        private Action onReviewMerge;
         private Label oursLabel;
         private Label theirsLabel;
         private Label baseLabel;
         private Label headerLabel;
         private ListView fileList;
-        private Dictionary<string, GitSession.ConflictBlobs> cache = new Dictionary<string, GitSession.ConflictBlobs>();
-        private Action onResolved; // 冲突解决/中止后通知主窗口刷新（workingEntries 等）
+        private Action<GitSession.ConflictSnapshot> onStateChanged;
 
         // ---- S2-7 逐块模式状态 ----
         private const string PrefBlockMode = "kf.gitui.merge3.blockMode";
@@ -35,6 +44,7 @@ namespace KF.GitUI
         private List<ConflictParser.Section> blockSections;
         /// <summary>每个冲突块的抉择（索引与 blockSections 中 Conflict 段一一对应；null = 未决）。</summary>
         private List<ConflictSide?> blockChoices;
+        private string blockInput;
         /// <summary>逐块抉择按钮容器（块模式才显示）。</summary>
         private VisualElement blockButtonsPanel;
 
@@ -45,15 +55,24 @@ namespace KF.GitUI
 
         public static void Open(GitSession session, Action onResolved)
         {
+            Open(session, null, _ => onResolved?.Invoke(), null);
+        }
+
+        internal static void Open(GitSession session, string preferredPath,
+            Action<GitSession.ConflictSnapshot> onStateChanged, Action onReviewMerge)
+        {
             if (session == null) return;
-            var w = GetWindow<Merge3Window>(true, I18n.L(I18n.Keys.Merge3Title));
-            w.session = session;
-            w.onResolved = onResolved;
-            w.Reload();
-            w.Show();
-            // S3-9 / M16：已开窗口再次触发时前置聚焦（JetBrains
-            // MergeConflictResolveUtil.kt:62,127-132：用户点徽标应立即看到冲突窗）
-            w.FocusToFront();
+            var window = GetWindow<Merge3Window>(true, I18n.L(I18n.Keys.Merge3Title));
+            window.minSize = new Vector2(740, 420);
+            window.Show();
+            window.FocusToFront();
+            if (window.busy) return;
+            var previousPath = window.session == session ? window.currentPath : null;
+            window.session = session;
+            window.onStateChanged = onStateChanged;
+            window.onReviewMerge = onReviewMerge;
+            window.blockMode = EditorPrefs.GetBool(PrefBlockMode, false);
+            window.Reload(preferredPath ?? previousPath);
         }
 
         /// <summary>
@@ -93,81 +112,64 @@ namespace KF.GitUI
             return idx < 0 ? string.Empty : norm.Substring(0, idx);
         }
 
-        /// <summary>
-        /// S3-9 / 矩阵 M16：窗口前置聚焦（再次触发冲突视图时）。
-        /// EditorWindow.Focus() 已是平台能力，此处只做防御性判空与日志。
-        /// </summary>
-        // ---- S3-9 / 矩阵 M18：冲突失效检测 ----
         private double lastStaleCheck;
-        private bool staleNoticeShown;
-        private const double StaleCheckIntervalSec = 3.0;
+        private bool polling;
 
-        /// <summary>
-        /// M18：外部 git（命令行/其他客户端）解决了全部冲突时通知用户，
-        /// 而非让窗口静默显示空列表——用户会以为自己的操作丢了。
-        /// JetBrains GitMergeHandler.java:191-208 语义。
-        /// 仅在仍有已知冲突时检查；检测到即停（只通知一次）。
-        /// </summary>
-        private void CheckConflictStaleness()
-        {
-            if (session == null || conflictPaths == null || conflictPaths.Count == 0) return;
-            if (staleNoticeShown) return;
-            var now = EditorApplication.timeSinceStartup;
-            if (now - lastStaleCheck < StaleCheckIntervalSec) return;
-            lastStaleCheck = now;
-            try
-            {
-                var current = session.LoadConflictPaths();
-                if (current != null && current.Count == 0)
-                {
-                    staleNoticeShown = true;
-                    headerLabel.text = I18n.L(I18n.Keys.Merge3ConflictsGoneExternally);
-                }
-            }
-            catch { /* 探测失败不打扰用户：下次再试 */ }
-        }
+        private void Reload(string preferredPath) => RunResolution(null, preferredPath);
 
-        private void Reload()
+        private void ApplySnapshot(GitSession.ConflictSnapshot snapshot, string preferredPath, int nextIndex)
         {
-            conflictPaths = new List<string>();
+            conflictPaths = SortByDirectory(snapshot.ConflictPaths);
+            mergeMode = snapshot.InMerge;
+            rebaseMode = snapshot.InRebase;
             currentPath = null;
-            cache.Clear();
-            blockMode = EditorPrefs.GetBool(PrefBlockMode, false); // S2-7：沿用上次偏好
-            blockSections = null;
-            blockChoices = null;
+            fileReady = false;
+            BuildUI();
+            if (conflictPaths.Count == 0) return;
+
+            var preferred = preferredPath?.Replace('\\', '/');
+            var index = preferred == null ? -1 : conflictPaths.FindIndex(path => path.Replace('\\', '/') == preferred);
+            SelectFile(index >= 0 ? index : Math.Min(nextIndex, conflictPaths.Count - 1));
+        }
+
+        private void ShowError(string message)
+        {
+            error = message;
+            headerLabel.text = message;
+        }
+
+        private void OnEnable() => BuildUI();
+
+        private async void Update()
+        {
+            if (session == null || busy || polling || !mergeMode && !rebaseMode && conflictPaths.Count == 0) return;
+            var now = EditorApplication.timeSinceStartup;
+            if (now - lastStaleCheck < 3) return;
+            lastStaleCheck = now;
+            var repository = session;
+            var request = fileRequest;
+            polling = true;
             try
             {
-                var st = session.LoadStatus();
-                // 目录级检测：rebase 解决完冲突(0 unmerged)未 continue 时仍判 rebase 中（Continue 按钮不消失）
-                rebaseMode = session.IsRebaseInProgressQuiet();
-                conflictPaths = session.LoadConflictPaths();
-                // S3-9 / M20：按目录分组排序（同目录相邻），大仓库冲突列表才可读
-                conflictPaths = SortByDirectory(conflictPaths);
+                var snapshot = await Task.Run(repository.LoadConflictSnapshot);
+                if (this == null || repository != session || busy || request != fileRequest) return;
+                if (snapshot.InMerge == mergeMode && snapshot.InRebase == rebaseMode
+                    && SortByDirectory(snapshot.ConflictPaths).SequenceEqual(conflictPaths)) return;
+                ApplySnapshot(snapshot, currentPath, 0);
+                onStateChanged?.Invoke(snapshot);
             }
-            catch (Exception ex) { error = ex.Message; }
-            BuildUI();
-            if (conflictPaths.Count > 0)
-                SelectFile(0);
-        }
-
-        private void OnEnable()
-        {
-            BuildUI();
-        }
-
-        /// <summary>每帧探测外部解决（S3-9 / M18）。间隔由 StaleCheckIntervalSec 控制，
-        /// 不做无节流的全帧 git 调用。</summary>
-        private void Update()
-        {
-            CheckConflictStaleness();
+            catch (Exception ex)
+            {
+                if (this != null && repository == session && !busy && request == fileRequest) ShowError(ex.Message);
+            }
+            finally { polling = false; }
         }
 
         private void BuildUI()
         {
             rootVisualElement.Clear();
-            error = string.Empty;
-
-            headerLabel = new Label();
+            headerLabel = new Label { name = "merge3-header" };
+            headerLabel.style.whiteSpace = WhiteSpace.Normal;
             headerLabel.style.paddingTop = 4;
             headerLabel.style.paddingLeft = 6;
             rootVisualElement.Add(headerLabel);
@@ -175,7 +177,8 @@ namespace KF.GitUI
             if (conflictPaths.Count == 0)
             {
                 // 全部解决（或本就无冲突）：仍保留操作条——merge/rebase 完成或中止前按钮不消失（用户要求）
-                rootVisualElement.Add(new Label(I18n.L(I18n.Keys.Merge3AllResolved)));
+                headerLabel.text = error.Length > 0 ? error : I18n.L(rebaseMode ? I18n.Keys.Merge3AllResolvedRebase
+                    : mergeMode ? I18n.Keys.Merge3AllResolvedMerge : I18n.Keys.Merge3NoConflicts);
                 rootVisualElement.Add(BuildOperationBar());
                 return;
             }
@@ -186,7 +189,8 @@ namespace KF.GitUI
                 ((Label)el).text = conflictPaths[i];
                 ((Label)el).style.paddingLeft = 4;
             });
-            fileList.style.maxHeight = 90;
+            fileList.name = "merge3-files";
+            fileList.style.height = Math.Min(88, conflictPaths.Count * 22);
             fileList.selectionChanged += items =>
             {
                 var first = items.FirstOrDefault() as string;
@@ -218,8 +222,10 @@ namespace KF.GitUI
             var oursPane = WrapLabel("merge3-ours-pane", oursLabel, rebaseMode ? I18n.L(I18n.Keys.Merge3Theirs) : I18n.L(I18n.Keys.Merge3Yours));
             var theirsPane = WrapLabel("merge3-theirs-pane", theirsLabel, rebaseMode ? I18n.L(I18n.Keys.Merge3Yours) : I18n.L(I18n.Keys.Merge3Theirs));
             split.Add(basePane);
-            split.Add(oursPane);
-            split.Add(theirsPane);
+            var alternatives = new TwoPaneSplitView(0, 260, TwoPaneSplitViewOrientation.Horizontal) { name = "merge3-alternatives" };
+            alternatives.Add(oursPane);
+            alternatives.Add(theirsPane);
+            split.Add(alternatives);
             rootVisualElement.Add(split);
 
             // S2-7：逐块抉择按钮面板（块模式才填充内容；始终创建以免切换时重建整个 UI）
@@ -234,67 +240,127 @@ namespace KF.GitUI
             rootVisualElement.Add(BuildOperationBar());
         }
 
-        /// <summary>操作条：Accept Yours/Theirs + ‹› 导航 + Abort（merge/rebase 通吃）+ rebase 时 Continue。</summary>
         private VisualElement BuildOperationBar()
         {
-            var ops = new VisualElement();
+            var ops = new VisualElement { name = "merge3-operations" };
             ops.style.flexDirection = FlexDirection.Row;
+            ops.style.flexWrap = Wrap.Wrap;
+            ops.style.alignItems = Align.Center;
             ops.style.paddingTop = 4;
-            // 注意：rebase 时 Ours/Theirs 标签对调，按钮语义随标签（"Accept Ours" 操作对应当前侧）
-            var acceptOurs = new Button(() => Accept(GitCheckoutSide.Ours)) { text = I18n.L(I18n.Keys.Merge3AcceptOurs) };
-            var acceptTheirs = new Button(() => Accept(GitCheckoutSide.Theirs)) { text = I18n.L(I18n.Keys.Merge3AcceptTheirs) };
-            var prev = new Button(() => Navigate(-1)) { text = "‹" };
-            var next = new Button(() => Navigate(1)) { text = "›" };
-            ops.Add(prev);
-            ops.Add(next);
-            ops.Add(acceptOurs);
-            ops.Add(acceptTheirs);
-            // S2-7：逐块模式开关（整侧接受是粗粒度，逐块才够细——JetBrains
-            // MergeThreesideViewer.java:301-397 语义）。持久化用户偏好。
-            var blockBtn = new Button(ToggleBlockMode) { text = I18n.L(I18n.Keys.Merge3BlockWriteBack) };
-            blockBtn.name = "btn-block-mode";
-            blockBtn.tooltip = I18n.L(I18n.Keys.Merge3BlockWriteBack);
-            blockBtn.style.marginLeft = 8;
-            ops.Add(blockBtn);
-            var spacer = new Label("    ");
-            ops.Add(spacer);
-            // M3 冲突流程控制：Abort（merge/rebase 通吃）+ rebase 冲突可 Continue
-            var abort = new Button(AbortOperation) { text = I18n.L(I18n.Keys.MergeAbort) };
-            ops.Add(abort);
-            if (rebaseMode)
+            if (conflictPaths.Count > 0)
             {
-                var cont = new Button(ContinueRebase) { text = I18n.L(I18n.Keys.RebaseContinue) };
-                ops.Add(cont);
+                var previous = new Button(() => Navigate(-1)) { name = "merge3-previous", text = "‹", tooltip = I18n.L(I18n.Keys.NavBack) };
+                var next = new Button(() => Navigate(1)) { name = "merge3-next", text = "›", tooltip = I18n.L(I18n.Keys.NavForward) };
+                previous.SetEnabled(conflictPaths.Count > 1);
+                next.SetEnabled(conflictPaths.Count > 1);
+                ops.Add(previous);
+                ops.Add(next);
+                acceptOurs = new Button(() => Accept(GitCheckoutSide.Ours)) { name = "merge3-accept-ours" };
+                acceptTheirs = new Button(() => Accept(GitCheckoutSide.Theirs)) { name = "merge3-accept-theirs" };
+                ops.Add(acceptOurs);
+                ops.Add(acceptTheirs);
+                blockModeButton = new Button(ToggleBlockMode) { name = "btn-block-mode" };
+                ops.Add(blockModeButton);
+                UpdateFileActions();
             }
+
+            ops.Add(new VisualElement { style = { flexGrow = 1 } });
+            ops.Add(new Button(() => Reload(currentPath)) { name = "merge3-refresh", text = I18n.L(I18n.Keys.CommitRefresh) });
+            if (mergeMode || rebaseMode)
+                ops.Add(new Button(AbortOperation) { name = "merge3-abort", text = I18n.L(I18n.Keys.MergeAbort) });
+            if (conflictPaths.Count == 0 && rebaseMode)
+                ops.Add(new Button(ContinueRebase) { name = "merge3-continue-rebase", text = I18n.L(I18n.Keys.RebaseContinue) });
+            if (conflictPaths.Count == 0 && mergeMode && onReviewMerge != null)
+                ops.Add(new Button(() => { onReviewMerge(); Close(); })
+                {
+                    name = "merge3-review-commit",
+                    text = I18n.L(I18n.Keys.Merge3ReviewCommit),
+                });
             return ops;
+        }
+
+        private void UpdateFileActions(bool hasOurs = true, bool hasTheirs = true)
+        {
+            acceptOurs.text = hasOurs ? I18n.L(rebaseMode ? I18n.Keys.Merge3AcceptTheirs : I18n.Keys.Merge3AcceptOurs)
+                : I18n.L(I18n.Keys.Merge3KeepDeletion, SideTitle(ConflictSide.Ours));
+            acceptTheirs.text = hasTheirs ? I18n.L(rebaseMode ? I18n.Keys.Merge3AcceptOurs : I18n.Keys.Merge3AcceptTheirs)
+                : I18n.L(I18n.Keys.Merge3KeepDeletion, SideTitle(ConflictSide.Theirs));
+            acceptOurs.SetEnabled(fileReady);
+            acceptTheirs.SetEnabled(fileReady);
+            blockModeButton.text = I18n.L(blockMode ? I18n.Keys.Merge3WholeFile : I18n.Keys.Merge3ChooseBlocks);
+            blockModeButton.SetEnabled(fileReady);
+        }
+
+        private string SideTitle(ConflictSide side)
+        {
+            if (side == ConflictSide.Base) return I18n.L(I18n.Keys.Merge3Base);
+            var yours = (side == ConflictSide.Ours) != rebaseMode;
+            return I18n.L(yours ? I18n.Keys.Merge3Yours : I18n.Keys.Merge3Theirs);
         }
 
         private void AbortOperation()
         {
-            if (session == null) return;
+            if (session == null || busy || !mergeMode && !rebaseMode) return;
             if (!EditorUtility.DisplayDialog(I18n.L(I18n.Keys.MergeAbort),
                     I18n.L(I18n.Keys.MergeAbortConfirm), I18n.L(I18n.Keys.DialogOk), I18n.L(I18n.Keys.DialogCancel)))
                 return;
-            try
+            var rebase = rebaseMode;
+            RunResolution(repository =>
             {
-                if (rebaseMode) session.RebaseAbort();
-                else session.MergeAbort();
-                onResolved?.Invoke();
-                Close();
-            }
-            catch (Exception ex) { headerLabel.text = ex.Message; }
+                if (rebase) repository.RebaseAbort();
+                else repository.MergeAbort();
+            }, closeWhenComplete: true);
         }
 
         private void ContinueRebase()
         {
-            if (session == null) return;
+            if (!rebaseMode || conflictPaths.Count != 0) return;
+            RunResolution(repository => repository.RebaseContinue(), closeWhenComplete: true);
+        }
+
+        private async void RunResolution(Action<GitSession> operation, string preferredPath = null, bool closeWhenComplete = false)
+        {
+            var repository = session;
+            if (repository == null || busy) return;
+            var nextIndex = Math.Max(0, conflictPaths.IndexOf(currentPath));
+            var previousPath = currentPath;
+            busy = true;
+            fileRequest++;
+            rootVisualElement.SetEnabled(false);
+            headerLabel.text = I18n.L(operation == null ? I18n.Keys.Merge3Reading : I18n.Keys.Merge3Applying);
             try
             {
-                session.RebaseContinue();
-                onResolved?.Invoke();
-                Close();
+                var result = await Task.Run(() =>
+                {
+                    string failure = null;
+                    try { operation?.Invoke(repository); }
+                    catch (Exception ex) { failure = ex.Message; }
+                    return (Snapshot: repository.LoadConflictSnapshot(), Failure: failure);
+                });
+                if (this == null || session != repository) return;
+                onStateChanged?.Invoke(result.Snapshot);
+                if (closeWhenComplete && result.Failure == null && result.Snapshot.ConflictPaths.Count == 0
+                    && !result.Snapshot.InMerge && !result.Snapshot.InRebase)
+                {
+                    Close();
+                    return;
+                }
+                error = result.Failure ?? "";
+                ApplySnapshot(result.Snapshot, result.Failure == null ? preferredPath : previousPath, nextIndex);
+                if (result.Failure != null) ShowError(result.Failure);
             }
-            catch (Exception ex) { headerLabel.text = ex.Message; }
+            catch (Exception ex)
+            {
+                if (this != null && session == repository) ShowError(ex.Message);
+            }
+            finally
+            {
+                if (this != null && session == repository)
+                {
+                    busy = false;
+                    rootVisualElement.SetEnabled(true);
+                }
+            }
         }
 
         private static VisualElement WrapLabel(string name, Label label, string title)
@@ -306,77 +372,61 @@ namespace KF.GitUI
             titleLabel.style.paddingLeft = 4;
             label.style.flexGrow = 1f;
             pane.Add(titleLabel);
-            pane.Add(label);
+            var content = new ScrollView(ScrollViewMode.Vertical);
+            content.style.flexGrow = 1;
+            content.Add(label);
+            pane.Add(content);
             return pane;
         }
 
-        private void SelectFile(int index)
+        private async void SelectFile(int index)
         {
-            if (index < 0 || index >= conflictPaths.Count) return;
-            currentPath = conflictPaths[index];
-            headerLabel.text = string.Format(I18n.L(I18n.Keys.Merge3File), currentPath)
-                + (rebaseMode ? "   " + I18n.L(I18n.Keys.Merge3RebaseSwapNote) : "");
-            if (fileList != null) fileList.SetSelectionWithoutNotify(new[] { index });
-
-            var me = this;
-            var sessionCopy = session;
-            var pathCopy = currentPath;
-            var ctx = System.Threading.SynchronizationContext.Current;
-            System.Threading.Tasks.Task.Run(() =>
+            if (index < 0 || index >= conflictPaths.Count || session == null) return;
+            var path = conflictPaths[index];
+            currentPath = path;
+            fileReady = false;
+            UpdateFileActions();
+            blockSections = null;
+            blockChoices = null;
+            blockButtonsPanel.style.display = DisplayStyle.None;
+            oursLabel.text = theirsLabel.text = baseLabel.text = "";
+            var heading = I18n.L(I18n.Keys.Merge3FilePosition, index + 1, conflictPaths.Count, path);
+            headerLabel.text = heading + " · " + I18n.L(I18n.Keys.Merge3Reading);
+            fileList.SetSelectionWithoutNotify(new[] { index });
+            var request = ++fileRequest;
+            var repository = session;
+            var readBlocks = blockMode;
+            try
             {
-                try
+                var data = await Task.Run(() =>
                 {
-                    // S1-4：保留 hasOurs/hasTheirs（原先是 out _ 丢弃）——
-                    // 删除侧冲突（对侧 stage 不存在）需要据此在 UI 呈现并用正确动作解决，
-                    // 否则用户看到空侧还以为是自己那边内容为空。
-                    var blobs = sessionCopy.LoadConflictBlobs(pathCopy, out var hasOurs, out var hasTheirs);
-                    ctx?.Post(_ => me.ShowBlobs(pathCopy, blobs, hasOurs, hasTheirs), null);
-                }
-                catch (Exception ex)
+                    var blobs = repository.LoadConflictBlobs(path, out var hasOurs, out var hasTheirs);
+                    var fullPath = Path.Combine(repository.Environment.RepositoryPath.ToString(), path);
+                    var worktree = readBlocks && File.Exists(fullPath) ? File.ReadAllText(fullPath) : null;
+                    return (Blobs: blobs, HasOurs: hasOurs, HasTheirs: hasTheirs, Worktree: worktree);
+                });
+                if (this == null || request != fileRequest || repository != session) return;
+                if (!data.HasOurs && !data.HasTheirs)
                 {
-                    ctx?.Post(_ => { error = ex.Message; headerLabel.text = error; }, null);
+                    ShowError(I18n.L(I18n.Keys.Merge3ConflictsGoneExternally));
+                    return;
                 }
-            });
-        }
-
-        private void ShowBlobs(string path, GitSession.ConflictBlobs blobs)
-        {
-            ShowBlobs(path, blobs, true, true);
-        }
-
-        private void ShowBlobs(string path, GitSession.ConflictBlobs blobs, bool hasOurs, bool hasTheirs)
-        {
-            if (path != currentPath) return;
-            cache[path] = blobs;
-            if (oursLabel == null || theirsLabel == null || baseLabel == null) return;
-
-            // 词级高亮：对 ours↔theirs 行做逐行配对（DiffRows 风格）；两侧文本 + 行级底色由 label 样式承担
-            oursLabel.text = BuildSideText(blobs.Ours ?? string.Empty, blobs.Theirs ?? string.Empty, sideIsOurs: true);
-            theirsLabel.text = BuildSideText(blobs.Ours ?? string.Empty, blobs.Theirs ?? string.Empty, sideIsOurs: false);
-
-            baseLabel.text = BuildBaseText(blobs.Base);
-
-            // S2-7：逐块模式。冲突标记只存在于工作区文本，故此处读文件后解析。
-            if (blockMode)
-            {
-                string worktree = null;
-                try
-                {
-                    var full = System.IO.Path.Combine(session.ProjectPath,
-                        path.Replace('/', System.IO.Path.DirectorySeparatorChar));
-                    if (System.IO.File.Exists(full)) worktree = System.IO.File.ReadAllText(full);
-                }
-                catch { worktree = null; }
-                BuildBlockView(worktree);
-                return;
+                fileReady = true;
+                UpdateFileActions(data.HasOurs, data.HasTheirs);
+                var ours = data.Blobs.Ours ?? "";
+                var theirs = data.Blobs.Theirs ?? "";
+                oursLabel.text = BuildSideText(ours, theirs, sideIsOurs: true);
+                theirsLabel.text = BuildSideText(ours, theirs, sideIsOurs: false);
+                baseLabel.text = BuildBaseText(data.Blobs.Base);
+                headerLabel.text = error.Length == 0 ? heading : error;
+                if (!data.HasOurs) headerLabel.text += " · " + I18n.L(rebaseMode ? I18n.Keys.Merge3SideDeletedTheirs : I18n.Keys.Merge3SideDeletedOurs);
+                if (!data.HasTheirs) headerLabel.text += " · " + I18n.L(rebaseMode ? I18n.Keys.Merge3SideDeletedOurs : I18n.Keys.Merge3SideDeletedTheirs);
+                    if (blockMode && ConflictParser.HasConflict(data.Worktree)) BuildBlockView(data.Worktree);
             }
-
-            // S1-4：删除侧冲突（某侧 stage 不存在）不能只显示空文本，那会被误读为该侧内容为空
-            var deletedNotice = new System.Text.StringBuilder();
-            if (!hasOurs) deletedNotice.Append(I18n.L(I18n.Keys.Merge3SideDeletedOurs)).Append("  ");
-            if (!hasTheirs) deletedNotice.Append(I18n.L(I18n.Keys.Merge3SideDeletedTheirs));
-            if (deletedNotice.Length > 0)
-                headerLabel.text = deletedNotice.ToString();
+            catch (Exception ex)
+            {
+                if (this != null && request == fileRequest && repository == session) ShowError(ex.Message);
+            }
         }
 
         /// <summary>Base 栏文本：有共同祖先则原文呈现，无则占位提示（空白会被误读为「base 内容为空」）。</summary>
@@ -478,12 +528,12 @@ namespace KF.GitUI
                 return;
             }
 
+            blockInput = worktreeText;
             blockSections = ConflictParser.Parse(worktreeText);
             // null = 未决：若预填 Ours，进度条会显示"全部已决"，
             // 用户根本没看过的块也被当成决过了
-            blockChoices = new List<ConflictSide?>();
-            foreach (var sec in blockSections)
-                blockChoices.Add(sec.Kind == ConflictSectionKind.Conflict ? (ConflictSide?)null : null);
+            blockChoices = blockSections.Where(section => section.Kind == ConflictSectionKind.Conflict)
+                .Select(_ => (ConflictSide?)null).ToList();
 
             RenderBlocks();
             RenderBlockButtons();
@@ -512,24 +562,28 @@ namespace KF.GitUI
                 title.style.unityFontStyleAndWeight = FontStyle.Bold;
                 row.Add(title);
 
-                row.Add(MakeBlockButton(idx, ConflictSide.Ours, "Ours", sec.Ours.Count));
+                row.Add(MakeBlockButton(idx, ConflictSide.Ours, SideTitle(ConflictSide.Ours), sec.Ours.Count));
                 if (sec.Base.Count > 0)
-                    row.Add(MakeBlockButton(idx, ConflictSide.Base, "Base", sec.Base.Count));
-                row.Add(MakeBlockButton(idx, ConflictSide.Theirs, "Theirs", sec.Theirs.Count));
+                    row.Add(MakeBlockButton(idx, ConflictSide.Base, SideTitle(ConflictSide.Base), sec.Base.Count));
+                row.Add(MakeBlockButton(idx, ConflictSide.Theirs, SideTitle(ConflictSide.Theirs), sec.Theirs.Count));
 
                 var state = new Label(blockChoices[idx].HasValue
-                    ? "→ " + blockChoices[idx].Value
+                    ? "→ " + SideTitle(blockChoices[idx].Value)
                     : I18n.L(I18n.Keys.Merge3BlockPending));
                 state.style.color = new Color(0.6f, 0.6f, 0.65f, 1f);
                 row.Add(state);
                 blockButtonsPanel.Add(row);
             }
+            var write = new Button(WriteBlockResolution) { name = "merge3-write-blocks", text = I18n.L(I18n.Keys.Merge3BlockWriteBack) };
+            write.SetEnabled(blockChoices.All(choice => choice.HasValue));
+            blockButtonsPanel.Add(write);
         }
 
         private Button MakeBlockButton(int index, ConflictSide side, string caption, int lineCount)
         {
             var btn = new Button(() => ChooseBlock(index, side))
             {
+                name = "merge3-block-" + index + "-" + side,
                 text = caption + " (" + lineCount + ")",
             };
             btn.style.marginRight = 4;
@@ -553,11 +607,11 @@ namespace KF.GitUI
                 var chosen = blockChoices[blockIdx];
                 blockIdx++;
                 sb.Append("── block ").Append(blockIdx).Append(" → ")
-                  .Append(chosen.HasValue ? chosen.Value.ToString() : I18n.L(I18n.Keys.Merge3BlockPending))
+                  .Append(chosen.HasValue ? SideTitle(chosen.Value) : I18n.L(I18n.Keys.Merge3BlockPending))
                   .Append(" ──\n");
-                foreach (var l in sec.Ours) sb.Append(DiffRichText.BuildPlainLine("  ours   " + l)).Append('\n');
-                foreach (var l in sec.Base) sb.Append(DiffRichText.BuildPlainLine("  base   " + l)).Append('\n');
-                foreach (var l in sec.Theirs) sb.Append(DiffRichText.BuildPlainLine("  theirs " + l)).Append('\n');
+                foreach (var l in sec.Ours) sb.Append(DiffRichText.BuildPlainLine("  " + SideTitle(ConflictSide.Ours) + "   " + l)).Append('\n');
+                foreach (var l in sec.Base) sb.Append(DiffRichText.BuildPlainLine("  " + SideTitle(ConflictSide.Base) + "   " + l)).Append('\n');
+                foreach (var l in sec.Theirs) sb.Append(DiffRichText.BuildPlainLine("  " + SideTitle(ConflictSide.Theirs) + "   " + l)).Append('\n');
             }
             oursLabel.text = sb.ToString();
             theirsLabel.text = string.Empty;
@@ -579,83 +633,28 @@ namespace KF.GitUI
             RenderBlockButtons();
         }
 
-        /// <summary>
-        /// S2-7：写回解决结果 = Resolve（按块抉择） → 写工作区 → git add → 移出冲突列表。
-        /// 未决的块按 Ours 处理（与 ConflictParser.Resolve 的缺省一致），
-        /// 但会先弹确认列出未决块数——不让用户漏看任何一块。
-        /// </summary>
         private void WriteBlockResolution()
         {
-            if (session == null || string.IsNullOrEmpty(currentPath) || blockSections == null) return;
-            var undecided = blockChoices.Count(c => !c.HasValue);
-            if (undecided > 0 && !EditorUtility.DisplayDialog(I18n.L(I18n.Keys.Merge3BlockWriteBack),
-                    string.Format(I18n.L(I18n.Keys.Merge3BlockUndecided), undecided),
-                    I18n.L(I18n.Keys.DialogOk), I18n.L(I18n.Keys.DialogCancel)))
-                return;
-            try
+            if (busy || !fileReady || blockSections == null || blockChoices.Any(choice => !choice.HasValue)) return;
+            var path = currentPath;
+            var original = blockInput;
+            var changedMessage = I18n.L(I18n.Keys.Merge3BlockChanged);
+            var resolved = ConflictParser.Resolve(blockSections, blockChoices.Select(choice => choice.Value).ToList());
+            RunResolution(repository =>
             {
-                var full = System.IO.Path.Combine(session.ProjectPath,
-                    currentPath.Replace('/', System.IO.Path.DirectorySeparatorChar));
-                // Resolve 需要非空列表：未决块按 Ours 填入（与对话框告知一致）
-                var filled = new List<ConflictSide>();
-                foreach (var c in blockChoices) filled.Add(c ?? ConflictSide.Ours);
-                var resolved = ConflictParser.Resolve(blockSections, filled);
-                System.IO.File.WriteAllText(full, resolved);
-                session.Stage(new[] { currentPath });
-                conflictPaths.Remove(currentPath);
-                cache.Remove(currentPath);
-                currentPath = null;
-                blockSections = null;
-                blockChoices = null;
-                if (conflictPaths.Count == 0)
-                {
-                    headerLabel.text = rebaseMode
-                        ? I18n.L(I18n.Keys.Merge3AllResolvedRebase)
-                        : I18n.L(I18n.Keys.Merge3AllResolvedMerge);
-                    oursLabel.text = "";
-                    theirsLabel.text = "";
-                    onResolved?.Invoke();
-                    BuildUI();
-                    return;
-                }
-                SelectFile(0);
-            }
-            catch (Exception ex)
-            {
-                headerLabel.text = ex.Message;
-            }
+                var fullPath = Path.Combine(repository.Environment.RepositoryPath.ToString(), path);
+                if (!File.Exists(fullPath) || File.ReadAllText(fullPath) != original)
+                    throw new InvalidOperationException(changedMessage);
+                File.WriteAllText(fullPath, resolved);
+                repository.StageConflictResolution(path);
+            });
         }
 
         private void Accept(GitCheckoutSide side)
         {
-            if (session == null || string.IsNullOrEmpty(currentPath)) return;
-            try
-            {
-                // rebase 模式标签已对调（BuildUI），这里按实际语义传递：rebase 时按钮文字侧=Merge3Yours 对应的
-                // 实际操作仍是 checkout --ours/--theirs（git 语义），标签对调只影响展示文案。
-                session.AcceptConflictSide(currentPath, side);
-                // 重新加载：该文件已解决 → 从列表移除
-                conflictPaths.Remove(currentPath);
-                cache.Remove(currentPath);
-                currentPath = null;
-                if (conflictPaths.Count == 0)
-                {
-                    // 全部解决 → 提示继续 merge/rebase 或完成；通知主窗口刷新（勾选树+状态）
-                    headerLabel.text = rebaseMode
-                        ? I18n.L(I18n.Keys.Merge3AllResolvedRebase)
-                        : I18n.L(I18n.Keys.Merge3AllResolvedMerge);
-                    oursLabel.text = "";
-                    theirsLabel.text = "";
-                    if (baseLabel != null) baseLabel.text = "";
-                    onResolved?.Invoke();
-                    return;
-                }
-                SelectFile(0);
-            }
-            catch (Exception ex)
-            {
-                headerLabel.text = ex.Message;
-            }
+            if (busy || !fileReady || string.IsNullOrEmpty(currentPath)) return;
+            var path = currentPath;
+            RunResolution(repository => repository.AcceptConflictSide(path, side));
         }
     }
 }
