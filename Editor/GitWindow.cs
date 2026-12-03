@@ -774,12 +774,12 @@ namespace KF.GitUI
 
         private void OpenCommitFileDiff(ChangeItem item) => PreviewHistoryFile(item, openInWindow: true);
 
-        private void PreviewHistoryFile(ChangeItem item, bool openInWindow = false)
+        private void PreviewHistoryFile(ChangeItem item, bool openInWindow = false, bool? useWorkingCopy = null)
         {
             if (populatingHistoryTree) return;
             historyFilePath = item != null && !item.IsDirectory ? item.OpsPath ?? item.Path : null;
             historyFileParent = historyFilePath == null ? null : item.ComparisonParent;
-            historyDiff.SetHistoricalFile(session, displayedHistoryCommit, item, openInWindow);
+            historyDiff.SetHistoricalFile(session, displayedHistoryCommit, item, openInWindow, useWorkingCopy);
         }
 
         private void SetDisplayedHistoryCommit(GitLogEntry commit)
@@ -788,9 +788,9 @@ namespace KF.GitUI
             {
                 historyFilePath = null;
                 historyFileParent = null;
+                historyDiff.SetHistoricalFile(session, commit, null);
             }
             displayedHistoryCommit = commit;
-            historyDiff.SetHistoricalFile(session, commit, null);
             historyDetailsRequest++;
         }
 
@@ -814,11 +814,13 @@ namespace KF.GitUI
             else PreviewHistoryFile(null);
         }
 
-        private string GetHistoricalFileVersion(ChangeItem item)
+        private string GetHistoricalFileVersion(ChangeItem item) => FileDiffPreview.HistoricalFileVersion(displayedHistoryCommit, item);
+
+        private void CompareHistoryFileWithWorkingCopy(ChangeItem item)
         {
-            if (item == null || item.IsDirectory || string.IsNullOrEmpty(displayedHistoryCommit.CommitID)) return null;
-            if (!item.DeletedInHistory) return displayedHistoryCommit.CommitID;
-            return item.ComparisonParent ?? displayedHistoryCommit.Parents?.FirstOrDefault();
+            var path = item.OpsPath ?? item.Path;
+            if (changesTree.RestoreFileSelection(path, item.ComparisonParent))
+                PreviewHistoryFile(changesTree.SelectedItem, useWorkingCopy: true);
         }
 
         private async void SaveHistoricalFile(ChangeItem item)
@@ -856,6 +858,11 @@ namespace KF.GitUI
             if (!item.IsDirectory)
             {
                 yield return new DelegateAction("history.compare", I18n.L(I18n.Keys.ChangesPreviewOpen), () => OpenCommitFileDiff(item));
+                yield return new DelegateAction("history.compareWorking", I18n.L(I18n.Keys.HistoryPreviewCompareWorking),
+                    () => CompareHistoryFileWithWorkingCopy(item))
+                {
+                    Enabled = session != null && GetHistoricalFileVersion(item) != null,
+                };
                 var saveLabel = item.DeletedInHistory ? I18n.Keys.HistorySaveDeletedFileCopy : I18n.Keys.HistorySaveFileCopy;
                 yield return new DelegateAction("history.saveFileCopy", I18n.L(saveLabel), () => SaveHistoricalFile(item))
                 {

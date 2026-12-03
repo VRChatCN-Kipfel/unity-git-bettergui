@@ -25,6 +25,7 @@ namespace KF.GitUI
         private FileComparisonScope scope;
         private readonly bool historical;
         private GitLogEntry historyCommit;
+        private bool compareWorkingCopy;
         private CancellationTokenSource pending;
         private bool openWhenReady;
 
@@ -97,13 +98,25 @@ namespace KF.GitUI
             UpdateContent();
         }
 
-        internal void SetHistoricalFile(GitSession repository, GitLogEntry commit, ChangeItem item, bool openInWindow = false)
+        internal void SetHistoricalFile(GitSession repository, GitLogEntry commit, ChangeItem item,
+            bool openInWindow = false, bool? useWorkingCopy = null)
         {
+            var path = item?.OpsPath ?? item?.Path;
+            var sameFile = repository == session && commit.CommitID == historyCommit.CommitID
+                && path == (selected?.OpsPath ?? selected?.Path) && item?.ComparisonParent == selected?.ComparisonParent;
+            compareWorkingCopy = useWorkingCopy ?? (sameFile && compareWorkingCopy);
             session = repository;
             historyCommit = commit;
-            selected = item != null && !item.IsDirectory && !string.IsNullOrEmpty(item.OpsPath ?? item.Path) ? item : null;
+            selected = item != null && !item.IsDirectory && !string.IsNullOrEmpty(path) ? item : null;
             openWhenReady = openInWindow;
             UpdateContent();
+        }
+
+        internal static string HistoricalFileVersion(GitLogEntry commit, ChangeItem item)
+        {
+            if (item == null || item.IsDirectory || string.IsNullOrEmpty(commit.CommitID)) return null;
+            if (!item.DeletedInHistory) return commit.CommitID;
+            return item.ComparisonParent ?? (commit.Parents?.Count > 0 ? commit.Parents[0] : null);
         }
 
         internal void UpdateSaveFileAvailability(bool busy) => saveFile?.SetEnabled(!busy);
@@ -115,7 +128,8 @@ namespace KF.GitUI
 
         private void ToggleScope()
         {
-            scope = scope == FileComparisonScope.Staged ? FileComparisonScope.Unstaged : FileComparisonScope.Staged;
+            if (historical) compareWorkingCopy = !compareWorkingCopy;
+            else scope = scope == FileComparisonScope.Staged ? FileComparisonScope.Unstaged : FileComparisonScope.Staged;
             UpdateContent();
         }
 
@@ -139,23 +153,25 @@ namespace KF.GitUI
             var path = item?.OpsPath ?? item?.Path;
             var current = scope;
             var commit = historyCommit;
+            var source = historical ? HistoricalFileVersion(commit, item) : null;
+            var againstWorkingCopy = historical && compareWorkingCopy && source != null;
             var parent = item?.ComparisonParent ?? ((commit.Parents?.Count ?? 0) > 0 ? commit.Parents[0] : null);
             var canCompare = repository != null && item != null && (historical
                 ? !string.IsNullOrEmpty(commit.CommitID)
                 : entry?.Ignored != true && entry?.Unmerged != true);
             fileName.text = path ?? "";
             fileName.style.display = path == null ? DisplayStyle.None : DisplayStyle.Flex;
-            scopeLabel.text = !canCompare ? "" : !historical ? ScopeTitle(current)
-                : parent == null ? I18n.L(I18n.Keys.HistoryPreviewFirstVersion, commit.ShortID)
-                : I18n.L(I18n.Keys.HistoryPreviewToParent, parent.Substring(0, Math.Min(7, parent.Length)), commit.ShortID);
-            var bothScopes = canCompare && entry.HasValue && HasBothScopes(entry.Value);
+            scopeLabel.text = canCompare ? ComparisonTitle(current, commit, parent, againstWorkingCopy ? source : null, item.DeletedInHistory) : "";
+            var bothScopes = historical ? canCompare && source != null : canCompare && entry.HasValue && HasBothScopes(entry.Value);
             switchScope.style.display = bothScopes ? DisplayStyle.Flex : DisplayStyle.None;
-            switchScope.text = ScopeTitle(current == FileComparisonScope.Staged ? FileComparisonScope.Unstaged : FileComparisonScope.Staged);
+            switchScope.text = historical
+                ? I18n.L(againstWorkingCopy ? I18n.Keys.HistoryPreviewCommitChanges : I18n.Keys.HistoryPreviewCompareWorking)
+                : ScopeTitle(current == FileComparisonScope.Staged ? FileComparisonScope.Unstaged : FileComparisonScope.Staged);
             resolve.style.display = entry?.Unmerged == true ? DisplayStyle.Flex : DisplayStyle.None;
             if (saveFile != null)
             {
                 var deleted = item?.DeletedInHistory == true;
-                saveFile.style.display = canCompare && (!deleted || parent != null) ? DisplayStyle.Flex : DisplayStyle.None;
+                saveFile.style.display = canCompare && source != null ? DisplayStyle.Flex : DisplayStyle.None;
                 saveFile.text = I18n.L(deleted ? I18n.Keys.HistorySaveDeletedFileCopy : I18n.Keys.HistorySaveFileCopy);
             }
             open.style.display = DisplayStyle.None;
@@ -174,19 +190,26 @@ namespace KF.GitUI
             try
             {
                 var original = item.Entry?.OriginalPath?.Replace('\\', '/');
-                var rows = await Task.Run(() =>
+                var result = await Task.Run(() =>
                 {
                     request.Token.ThrowIfCancellationRequested();
+                    if (againstWorkingCopy)
+                    {
+                        var comparison = repository.CompareHistoricalFileWithWorkingCopy(source, path, request.Token);
+                        return (Rows: ParseRows(comparison.Diff, path), Missing: comparison.MissingWorkingFile);
+                    }
                     var diff = historical
                         ? repository.ReadHistoryFileComparison(commit.CommitID, parent, path, original, request.Token)
                         : repository.ReadWorkingFileComparison(path, original, current, request.Token);
-                    return DiffRows.Build(UnifiedDiffParser.Parse(diff), 0);
+                    return (Rows: ParseRows(diff), Missing: false);
                 }, request.Token);
                 if (pending != request || request.IsCancellationRequested) return;
-                SetRows(rows);
-                SetStatus(rows.Count == 0 ? I18n.Keys.DiffNoChanges : null);
-                open.style.display = rows.Count > 0 ? DisplayStyle.Flex : DisplayStyle.None;
-                if (openWhenReady && rows.Count > 0) OpenComparison();
+                SetRows(result.Rows);
+                SetStatus(result.Missing ? I18n.Keys.HistoryPreviewWorkingMissing
+                    : result.Rows.Count == 0 ? I18n.Keys.DiffNoChanges : null);
+                var hasRows = result.Rows.Count > 0;
+                open.style.display = hasRows ? DisplayStyle.Flex : DisplayStyle.None;
+                if (openWhenReady && hasRows) OpenComparison();
             }
             catch (OperationCanceledException) when (request.IsCancellationRequested) { }
             catch (Exception ex)
@@ -200,6 +223,31 @@ namespace KF.GitUI
                 if (pending == request) pending = null;
                 request.Dispose();
             }
+        }
+
+        private string ComparisonTitle(FileComparisonScope current, GitLogEntry commit, string parent, string workingSource, bool deleted)
+        {
+            if (!historical) return ScopeTitle(current);
+            if (workingSource != null)
+                return I18n.L(deleted ? I18n.Keys.HistoryPreviewDeletedToWorking : I18n.Keys.HistoryPreviewToWorking, ShortId(workingSource));
+            return parent == null ? I18n.L(I18n.Keys.HistoryPreviewFirstVersion, commit.ShortID)
+                : I18n.L(I18n.Keys.HistoryPreviewToParent, ShortId(parent), commit.ShortID);
+        }
+
+        private static string ShortId(string revision) => revision.Substring(0, Math.Min(7, revision.Length));
+
+        private static List<DiffRow> ParseRows(string diff, string repositoryPath = null)
+        {
+            var files = UnifiedDiffParser.Parse(diff);
+            if (repositoryPath != null)
+            {
+                foreach (var file in files)
+                {
+                    file.OldPath = repositoryPath;
+                    file.NewPath = repositoryPath;
+                }
+            }
+            return DiffRows.Build(files, 0);
         }
 
         private void BindRow(VisualElement host, int index)

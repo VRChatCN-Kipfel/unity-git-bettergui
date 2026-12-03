@@ -727,8 +727,10 @@ namespace KF.GitUI
             });
         }
 
-        private void WriteHistoricalBlob(string commitId, string repositoryPath, Stream destination)
+        private void WriteHistoricalBlob(string commitId, string repositoryPath, Stream destination,
+            CancellationToken cancellationToken = default)
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var objectName = commitId + ":" + repositoryPath;
             var info = new System.Diagnostics.ProcessStartInfo(environment.GitExecutablePath.ToString(),
                 "cat-file blob " + GitCommandLine.QuoteArgument(objectName, environment.IsWindows))
@@ -742,6 +744,7 @@ namespace KF.GitUI
             };
             platform.ProcessManager.GitProcessEnvironment.Configure(info);
             using var process = System.Diagnostics.Process.Start(info);
+            using var cancellation = cancellationToken.Register(() => StopBlobProcess(process));
             var errors = process.StandardError.ReadToEndAsync();
             try
             {
@@ -749,13 +752,22 @@ namespace KF.GitUI
             }
             catch
             {
-                if (!process.HasExited) process.Kill();
+                StopBlobProcess(process);
                 process.WaitForExit();
+                cancellationToken.ThrowIfCancellationRequested();
                 throw;
             }
             process.WaitForExit();
+            cancellationToken.ThrowIfCancellationRequested();
             var error = errors.GetAwaiter().GetResult();
             if (process.ExitCode != 0) throw new InvalidOperationException("git cat-file failed: " + error.Trim());
+        }
+
+        private static void StopBlobProcess(System.Diagnostics.Process process)
+        {
+            try { if (!process.HasExited) process.Kill(); }
+            catch (InvalidOperationException) { }
+            catch (System.ComponentModel.Win32Exception) when (process.HasExited) { }
         }
 
         private static void RequireFullCommitId(string commitId)
@@ -2124,6 +2136,45 @@ namespace KF.GitUI
                     + " " + quotedCommit + " " + paths, cancellationToken).Configure(platform.ProcessManager);
             }
             return RunFileComparison(task, false, cancellationToken);
+        }
+
+        public (string Diff, bool MissingWorkingFile) CompareHistoricalFileWithWorkingCopy(string commitId,
+            string repositoryPath, CancellationToken cancellationToken = default)
+        {
+            RequireFullCommitId(commitId);
+            if (string.IsNullOrEmpty(repositoryPath) || Path.IsPathRooted(repositoryPath))
+                throw new ArgumentException("A repository-relative file path is required.", nameof(repositoryPath));
+            var root = Path.GetFullPath(environment.RepositoryPath.ToString()).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
+                + Path.DirectorySeparatorChar;
+            var workingFile = Path.GetFullPath(Path.Combine(root, repositoryPath));
+            if (!workingFile.StartsWith(root, environment.IsWindows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal)
+                || workingFile.Length == root.Length)
+                throw new ArgumentException("The path must identify a file inside the repository.", nameof(repositoryPath));
+            var missing = false;
+            try
+            {
+                if ((File.GetAttributes(workingFile) & FileAttributes.Directory) != 0)
+                    throw new InvalidOperationException(I18n.L(I18n.Keys.HistoryPreviewWorkingDirectory));
+            }
+            catch (FileNotFoundException) { missing = true; }
+            catch (DirectoryNotFoundException) { missing = true; }
+            var temporary = Path.Combine(Path.GetTempPath(), "gitui-compare-" + Guid.NewGuid().ToString("N"));
+            cancellationToken.ThrowIfCancellationRequested();
+            var file = File.Open(temporary, FileMode.CreateNew, FileAccess.Write);
+            try
+            {
+                using (file) WriteHistoricalBlob(commitId, repositoryPath, file, cancellationToken);
+                var windows = environment.IsWindows;
+                var arguments = "--no-color --no-textconv --no-index -- "
+                    + GitCommandLine.QuoteArgument(temporary, windows) + " "
+                    + (missing ? "/dev/null" : GitCommandLine.QuoteArgument(workingFile, windows));
+                var task = GitDiffTask.Raw(platform, arguments, cancellationToken).Configure(platform.ProcessManager);
+                return (RunFileComparison(task, true, cancellationToken), missing);
+            }
+            finally
+            {
+                if (File.Exists(temporary)) File.Delete(temporary);
+            }
         }
 
         private string ComparisonPaths(string path, string originalPath)

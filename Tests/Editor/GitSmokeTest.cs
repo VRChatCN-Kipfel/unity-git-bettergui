@@ -4811,6 +4811,26 @@ namespace KF.GitUI.Tests
                 if (indexBefore?.Trim() != "Staged later change") throw new Exception("The index fixture is missing its staged edit.");
                 using var project = GitSession.Open(System.IO.Path.Combine(fixture.Dir, "Project"));
 
+                var textDiff = project.CompareHistoricalFileWithWorkingCopy(oldVersion, text);
+                if (textDiff.MissingWorkingFile || !textDiff.Diff.Contains("-First edition")
+                    || !textDiff.Diff.Contains("+Unsaved working change") || textDiff.Diff.Contains("Staged later change"))
+                    throw new Exception("History comparison must use the file on disk in a nested project.");
+                var deletedDiff = project.CompareHistoricalFileWithWorkingCopy(oldVersion, binary);
+                if (!deletedDiff.MissingWorkingFile || !deletedDiff.Diff.Contains("Binary files"))
+                    throw new Exception("A deleted binary needs both a missing-file result and a binary difference.");
+                System.IO.File.WriteAllBytes(binaryFile, originalBinary);
+                try
+                {
+                    var identical = project.CompareHistoricalFileWithWorkingCopy(oldVersion, binary);
+                    if (identical.MissingWorkingFile || !string.IsNullOrWhiteSpace(identical.Diff))
+                        throw new Exception("Comparing an identical untracked binary should report no differences.");
+                    System.IO.File.WriteAllBytes(binaryFile, new byte[] { 0, 31, 255 });
+                    var untracked = project.CompareHistoricalFileWithWorkingCopy(oldVersion, binary);
+                    if (untracked.MissingWorkingFile || !untracked.Diff.Contains("Binary files"))
+                        throw new Exception("A re-created untracked file should compare against the historical blob.");
+                }
+                finally { System.IO.File.Delete(binaryFile); }
+
                 var textCopy = System.IO.Path.Combine(sandbox, "文本 copy.txt");
                 var binaryCopy = System.IO.Path.Combine(sandbox, "Deleted copy.bin");
                 project.SaveHistoricalFileCopy(oldVersion, text, textCopy);

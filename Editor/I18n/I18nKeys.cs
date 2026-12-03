@@ -148,6 +148,12 @@ namespace KF.GitUI
         public const string HistoryPreviewSelectFile = "ui.history.preview.selectFile";
         public const string HistoryPreviewFirstVersion = "ui.history.preview.firstVersion";
         public const string HistoryPreviewToParent = "ui.history.preview.toParent";
+        public const string HistoryPreviewCompareWorking = "ui.history.preview.compareWorking";
+        public const string HistoryPreviewCommitChanges = "ui.history.preview.commitChanges";
+        public const string HistoryPreviewToWorking = "ui.history.preview.toWorking";
+        public const string HistoryPreviewDeletedToWorking = "ui.history.preview.deletedToWorking";
+        public const string HistoryPreviewWorkingMissing = "ui.history.preview.workingMissing";
+        public const string HistoryPreviewWorkingDirectory = "ui.history.preview.workingDirectory";
         public const string HistoryOpenWorkingFile = "ui.history.openWorkingFile";
         public const string HistorySaveFileCopy = "ui.history.saveFileCopy";
         public const string HistorySaveDeletedFileCopy = "ui.history.saveDeletedFileCopy";
