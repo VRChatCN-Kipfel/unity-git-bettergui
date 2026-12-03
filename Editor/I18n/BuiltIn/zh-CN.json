@@ -27,6 +27,8 @@
   "ui.historyImport.later": "下移",
   "ui.historyImport.remove": "移除",
   "ui.historyImport.empty": "将 ZIP 备份或 Unity 工程目录拖到这里。",
+  "ui.historyImport.dropReady": "松开鼠标以检查文件和目录",
+  "ui.historyImport.inspectPartial": "已添加 {0} 份快照。有 {1} 个来源无法添加。",
   "ui.historyImport.rowDetails": "{0} 个文件 · 来源修改于 {1}",
   "ui.historyImport.zipRoot": "ZIP 内的工程目录 · {0}",
   "ui.historyImport.destination": "新工程路径",

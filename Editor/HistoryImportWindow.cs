@@ -39,6 +39,7 @@ namespace KF.GitUI
         private VisualElement form;
         private ListView sources;
         private Label emptyHint;
+        private VisualElement dropFeedback;
         private TextField destination;
         private TextField identityName;
         private TextField identityEmail;
@@ -68,10 +69,15 @@ namespace KF.GitUI
             I18n.InitFromPreferences();
             I18n.LanguageChanged += BuildUI;
             BuildUI();
+            rootVisualElement.RegisterCallback<DragExitedEvent>(OnDragExited, TrickleDown.TrickleDown);
             PrefillIdentity();
         }
 
-        private void OnDisable() => I18n.LanguageChanged -= BuildUI;
+        private void OnDisable()
+        {
+            I18n.LanguageChanged -= BuildUI;
+            rootVisualElement.UnregisterCallback<DragExitedEvent>(OnDragExited, TrickleDown.TrickleDown);
+        }
 
         private void BuildUI()
         {
@@ -132,7 +138,7 @@ namespace KF.GitUI
             tools.Add(remove);
             snapshotPanel.Add(tools);
 
-            var listArea = new VisualElement();
+            var listArea = new VisualElement { name = "import-drop-zone" };
             listArea.style.flexGrow = 1f;
             listArea.style.minHeight = 120;
             listArea.style.marginTop = 6;
@@ -151,8 +157,14 @@ namespace KF.GitUI
             emptyHint.style.top = 20;
             emptyHint.style.left = 10;
             listArea.Add(emptyHint);
+            dropFeedback = BuildDropFeedback();
+            listArea.Add(dropFeedback);
             listArea.RegisterCallback<DragUpdatedEvent>(OnDragUpdated, TrickleDown.TrickleDown);
             listArea.RegisterCallback<DragPerformEvent>(OnDragPerformed, TrickleDown.TrickleDown);
+            listArea.RegisterCallback<DragLeaveEvent>(evt =>
+            {
+                if (evt.target == listArea) SetDropFeedback(false);
+            });
             snapshotPanel.Add(listArea);
             form.Add(snapshotPanel);
             svnPanel = BuildSvnPanel();
@@ -368,17 +380,51 @@ namespace KF.GitUI
             if (!string.IsNullOrEmpty(folder)) destination.value = SuggestedDestination(folder);
         }
 
+        private static VisualElement BuildDropFeedback()
+        {
+            var highlight = new VisualElement { name = "import-drop-feedback", pickingMode = PickingMode.Ignore };
+            highlight.StretchToParentSize();
+            highlight.style.display = DisplayStyle.None;
+            highlight.style.borderTopWidth = 2;
+            highlight.style.borderRightWidth = 2;
+            highlight.style.borderBottomWidth = 2;
+            highlight.style.borderLeftWidth = 2;
+            var accent = new Color(0.32f, 0.63f, 1f);
+            highlight.style.borderTopColor = accent;
+            highlight.style.borderRightColor = accent;
+            highlight.style.borderBottomColor = accent;
+            highlight.style.borderLeftColor = accent;
+            highlight.style.justifyContent = Justify.FlexEnd;
+            highlight.style.alignItems = Align.Center;
+            var hint = new Label(I18n.L(I18n.Keys.HistoryImportDropReady)) { pickingMode = PickingMode.Ignore };
+            hint.style.backgroundColor = accent;
+            hint.style.color = new Color(0.05f, 0.12f, 0.20f);
+            hint.style.paddingLeft = 10;
+            hint.style.paddingRight = 10;
+            hint.style.paddingTop = 4;
+            hint.style.paddingBottom = 4;
+            highlight.Add(hint);
+            return highlight;
+        }
+
+        private void SetDropFeedback(bool active) => dropFeedback.style.display = active ? DisplayStyle.Flex : DisplayStyle.None;
+
+        private void OnDragExited(DragExitedEvent evt) => SetDropFeedback(false);
+
         private void OnDragUpdated(DragUpdatedEvent evt)
         {
-            if (Busy || DragAndDrop.paths.Length == 0) return;
+            var canInspect = !Busy && DragAndDrop.paths.Length > 0;
+            SetDropFeedback(canInspect);
+            if (!canInspect) return;
             DragAndDrop.visualMode = DragAndDropVisualMode.Copy;
             evt.StopPropagation();
         }
 
         private void OnDragPerformed(DragPerformEvent evt)
         {
+            SetDropFeedback(false);
             if (Busy || DragAndDrop.paths.Length == 0) return;
-            var paths = DragAndDrop.paths;
+            var paths = DragAndDrop.paths.ToArray();
             DragAndDrop.AcceptDrag();
             evt.StopPropagation();
             AddSources(paths);
@@ -403,7 +449,12 @@ namespace KF.GitUI
                     sources.ScrollToItem(firstAdded);
                 }
                 if (batch.Errors.Count == 0) ShowStatus(null);
-                else ShowStatus(I18n.L(I18n.Keys.HistoryImportInspectFailed) + "\n" + string.Join("\n", batch.Errors), true);
+                else
+                {
+                    var summary = batch.Valid.Count == 0 ? I18n.L(I18n.Keys.HistoryImportInspectFailed)
+                        : I18n.L(I18n.Keys.HistoryImportInspectPartial, batch.Valid.Count, batch.Errors.Count);
+                    ShowStatus(summary + "\n" + string.Join("\n", batch.Errors), true);
+                }
             }
             finally
             {
@@ -457,6 +508,7 @@ namespace KF.GitUI
         {
             if (Busy || currentSource == source) return;
             currentSource = source;
+            SetDropFeedback(false);
             ShowStatus(null);
             UpdateControls();
         }

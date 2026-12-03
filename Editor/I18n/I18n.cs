@@ -54,6 +54,8 @@ namespace KF.GitUI
                 [Keys.HistoryImportLater] = "Move later",
                 [Keys.HistoryImportRemove] = "Remove",
                 [Keys.HistoryImportEmpty] = "Drop ZIP backups or Unity project folders here.",
+                [Keys.HistoryImportDropReady] = "Release to check the files and folders",
+                [Keys.HistoryImportInspectPartial] = "Added {0} snapshots. Could not add {1} sources.",
                 [Keys.HistoryImportRowDetails] = "{0} files · source modified {1}",
                 [Keys.HistoryImportZipRoot] = "Project folder in ZIP · {0}",
                 [Keys.HistoryImportDestination] = "New project folder",

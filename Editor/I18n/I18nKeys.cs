@@ -39,6 +39,8 @@ namespace KF.GitUI
         public const string HistoryImportLater = "ui.historyImport.later";
         public const string HistoryImportRemove = "ui.historyImport.remove";
         public const string HistoryImportEmpty = "ui.historyImport.empty";
+        public const string HistoryImportDropReady = "ui.historyImport.dropReady";
+        public const string HistoryImportInspectPartial = "ui.historyImport.inspectPartial";
         public const string HistoryImportRowDetails = "ui.historyImport.rowDetails";
         public const string HistoryImportZipRoot = "ui.historyImport.zipRoot";
         public const string HistoryImportDestination = "ui.historyImport.destination";
