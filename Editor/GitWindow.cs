@@ -449,6 +449,59 @@ namespace KF.GitUI
             return panel;
         }
 
+        private string savedCommitSummary;
+        private string savedCommitId;
+        private VisualElement savedCommitPanel;
+        private Label savedCommitMessage;
+        private Button viewSavedCommit;
+
+        private VisualElement BuildSavedCommitFeedback()
+        {
+            savedCommitPanel = new VisualElement { name = "commit-saved-feedback" };
+            savedCommitPanel.style.marginTop = 8;
+            savedCommitPanel.style.transitionProperty = new List<StylePropertyName> { new StylePropertyName("opacity") };
+            savedCommitPanel.style.transitionDuration = new List<TimeValue> { new TimeValue(140, TimeUnit.Millisecond) };
+            savedCommitMessage = new Label { name = "commit-saved-message" };
+            savedCommitMessage.style.whiteSpace = WhiteSpace.Normal;
+            savedCommitMessage.style.unityFontStyleAndWeight = FontStyle.Bold;
+            savedCommitPanel.Add(savedCommitMessage);
+            viewSavedCommit = new Button(ShowSavedCommit) { name = "commit-view-saved" };
+            viewSavedCommit.style.alignSelf = Align.FlexStart;
+            savedCommitPanel.Add(viewSavedCommit);
+            UpdateSavedCommitFeedback();
+            return savedCommitPanel;
+        }
+
+        private void UpdateSavedCommitFeedback()
+        {
+            savedCommitPanel.style.display = savedCommitSummary == null ? DisplayStyle.None : DisplayStyle.Flex;
+            savedCommitMessage.text = savedCommitSummary == null ? "" : I18n.L(I18n.Keys.CommitSaved, savedCommitSummary);
+            viewSavedCommit.text = savedCommitId == null ? I18n.L(I18n.Keys.TabLog) : I18n.L(I18n.Keys.CommitViewSaved);
+        }
+
+        private void ShowSavedCommit()
+        {
+            if (session == null) return;
+            try
+            {
+                if (savedCommitId == null)
+                {
+                    RefreshData();
+                    ActivatePage(WorkspacePage.History);
+                    return;
+                }
+                if (SelectCommit(savedCommitId)) return;
+                if (graphFilterRevision != null) SetGraphFilter(null);
+                else RefreshData();
+                if (SelectCommit(savedCommitId)) return;
+            }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[gitui] Could not open the saved version: " + ex.Message);
+            }
+            SetCommitError(I18n.L(I18n.Keys.CommitSavedHistoryUnavailable));
+        }
+
         private void SetCommitError(string message)
         {
             if (commitError == null) return;
@@ -483,8 +536,11 @@ namespace KF.GitUI
             commitInFlight = true;
             UpdateCommitButton();
             SetCommitError("");
+            savedCommitSummary = null;
+            savedCommitId = null;
+            UpdateSavedCommitFeedback();
 
-            GitSession.CommitFailureKind? failure;
+            (GitSession.CommitFailureKind? Failure, string CommitId) result;
             try
             {
                 if (savingIdentity)
@@ -493,8 +549,12 @@ namespace KF.GitUI
                     if (this == null || session != committingSession) return;
                     commitIdentityEditor.style.display = DisplayStyle.None;
                 }
-                failure = await Task.Run(() => committingSession.CommitWorkingChanges(summary, body, amend, signoff,
-                    noVerify, author, includeTrackedChanges));
+                result = await Task.Run(() =>
+                {
+                    var failure = committingSession.CommitWorkingChanges(summary, body, amend, signoff,
+                        noVerify, author, includeTrackedChanges, out var commitId);
+                    return (failure, commitId);
+                });
             }
             catch (Exception ex)
             {
@@ -525,24 +585,36 @@ namespace KF.GitUI
             }
 
             if (this == null || session != committingSession) return;
-            if (failure.HasValue)
+            if (result.Failure.HasValue)
             {
-                SetCommitError(I18n.L(failure == GitSession.CommitFailureKind.ConflictInProgress
+                SetCommitError(I18n.L(result.Failure == GitSession.CommitFailureKind.ConflictInProgress
                     ? I18n.Keys.CommitConflictInProgress : I18n.Keys.CommitNothingStaged));
                 RefreshWorkingStatus();
                 return;
             }
 
             if (!sessionMessages.Contains(summary)) sessionMessages.Insert(0, summary);
+            savedCommitSummary = summary;
+            savedCommitId = result.CommitId;
+            UpdateSavedCommitFeedback();
+            savedCommitPanel.style.opacity = 0.4f;
+            savedCommitPanel.schedule.Execute(() => savedCommitPanel.style.opacity = 1f);
+
             // 保留提交期间用户新编辑的消息。
             if (msgSummary.value == enteredSummary && msgBody.value == body)
             {
                 msgSummary.SetValueWithoutNotify("");
                 msgBody.SetValueWithoutNotify("");
+                if (activePage == WorkspacePage.Changes) viewSavedCommit.Focus();
             }
             UpdateCommitButton();
-            RefreshData();
             RefreshWorkingStatus();
+            try { RefreshData(); }
+            catch (Exception ex)
+            {
+                Debug.LogWarning("[gitui] Could not refresh history after saving: " + ex.Message);
+                SetCommitError(I18n.L(I18n.Keys.CommitSavedHistoryUnavailable));
+            }
         }
 
         // ---- 文件/目录语境右键 ---- //
@@ -3115,11 +3187,12 @@ namespace KF.GitUI
             btns.Add(refreshBtn);
             editor.Add(btns);
 
-            commitError = new Label();
+            commitError = new Label { name = "commit-error" };
             commitError.style.color = new Color(0.88f, 0.32f, 0.32f);
             commitError.style.whiteSpace = WhiteSpace.Normal;
             commitError.style.paddingTop = 4;
             editor.Add(commitError);
+            editor.Add(BuildSavedCommitFeedback());
 
             split.Add(editor);
             page.Add(split);

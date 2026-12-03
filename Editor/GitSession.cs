@@ -607,12 +607,13 @@ namespace KF.GitUI
         /// 注意：必须用 IProcessTask&lt;T&gt;（接口 ITask&lt;T&gt; 重声明的 RunSynchronously 才会内联执行
         /// 进程）；ITask/IProcessTask 接口上的 void RunSynchronously 是旧调度版本，会静默空转。
         /// </summary>
-        private void RunOp<T>(string name, IProcessTask<T> task)
+        private T RunOp<T>(string name, IProcessTask<T> task)
         {
             Prepare(task);
+            T result;
             try
             {
-                task.RunSynchronously();
+                result = task.RunSynchronously();
             }
             catch (ProcessException ex)
             {
@@ -620,7 +621,7 @@ namespace KF.GitUI
                 // 统一包装为 InvalidOperationException，调用方（菜单/弹窗/冒烟）只依赖这一种失败形态。
                 throw new InvalidOperationException(name + " failed:\n" + ex.Message, ex);
             }
-            if (task.Successful) return;
+            if (task.Successful) return result;
             var err = task.Errors;
             throw new InvalidOperationException(name + " failed"
                 + (string.IsNullOrEmpty(err) ? " (exit code non-zero)" : ":\n" + err));
@@ -713,18 +714,31 @@ namespace KF.GitUI
         public void Commit(string message, string body, bool amend, bool signoff, bool noVerify,
             string author = null, string authorDate = null, bool includeTrackedChanges = false)
         {
+            RunCommit(message, body, amend, signoff, noVerify, author, authorDate, includeTrackedChanges);
+        }
+
+        private string RunCommit(string message, string body, bool amend, bool signoff, bool noVerify,
+            string author, string authorDate, bool includeTrackedChanges)
+        {
             var task = new GitCommitTaskEx(platform, message, body, amend, signoff, noVerify, author, authorDate,
                     includeTrackedChanges: includeTrackedChanges)
                 .Configure(platform.ProcessManager);
             // 提交错误会映射为本地化的操作提示。固定 Git stderr 的语言以便识别。
             task.Wrapper.StartInfo.EnvironmentVariables["LC_ALL"] = "C";
-            RunOp("git commit", task);
+            return RunOp("git commit", task);
         }
 
         /// <summary>用最新状态提交暂存内容或全部已跟踪改动。返回空值表示提交成功。</summary>
         public CommitFailureKind? CommitWorkingChanges(string message, string body, bool amend, bool signoff,
             bool noVerify, string author, bool includeTrackedChanges)
         {
+            return CommitWorkingChanges(message, body, amend, signoff, noVerify, author, includeTrackedChanges, out _);
+        }
+
+        public CommitFailureKind? CommitWorkingChanges(string message, string body, bool amend, bool signoff,
+            bool noVerify, string author, bool includeTrackedChanges, out string commitId)
+        {
+            commitId = null;
             var status = LoadStatus();
             var hasStaged = false;
             var hasTrackedChanges = false;
@@ -743,8 +757,19 @@ namespace KF.GitUI
                 return IsRebaseInProgressQuiet(status) ? CommitFailureKind.ConflictInProgress : CommitFailureKind.NothingStaged;
 
             // 由 Git 在一次提交中更新索引。签名或钩子失败时，它会回滚此次索引改动。
-            Commit(message, body, amend, signoff, noVerify, author, includeTrackedChanges: includeTrackedChanges);
+            var output = RunCommit(message, body, amend, signoff, noVerify, author, null, includeTrackedChanges);
+            commitId = FindCreatedCommitId(output);
             return null;
+        }
+
+        private static string FindCreatedCommitId(string output)
+        {
+            if (string.IsNullOrEmpty(output)) return null;
+            // Git prints the object it just created. Reading HEAD afterward can return a concurrent commit.
+            var matches = System.Text.RegularExpressions.Regex.Matches(output,
+                @"^\[[^\r\n]* ([0-9a-f]{40}|[0-9a-f]{64})\](?: |\r?$)",
+                System.Text.RegularExpressions.RegexOptions.Multiline);
+            return matches.Count == 0 ? null : matches[matches.Count - 1].Groups[1].Value;
         }
 
         /// <summary>提交失败 stderr 探测：gpg 不可用/未解锁（gpgsign=true 环境常见）。</summary>

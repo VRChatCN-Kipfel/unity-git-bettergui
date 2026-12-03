@@ -38,7 +38,7 @@ namespace KF.GitUI
 
             tempFile = SPath.GetTempFilename("GitCommitTaskEx");
             var windows = platform.Environment.IsWindows;
-            var args = "-c i18n.commitencoding=utf8";
+            var args = "-c i18n.commitencoding=utf8 -c core.abbrev=no -c color.ui=false";
             if (importingSnapshot) args += " -c core.hooksPath=" + (windows ? "NUL" : "/dev/null");
             args += " commit --file " + GitCommandLine.QuoteArgument(tempFile.ToString(), windows);
             if (importingSnapshot) args += " --allow-empty --no-gpg-sign --cleanup=verbatim";

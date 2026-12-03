@@ -4526,9 +4526,12 @@ namespace KF.GitUI.Tests
             repository.Require("config commit.gpgsign false");
 
             // There is no staged file, but the normal Commit All command should work.
-            if (session.CommitWorkingChanges("Commit all tracked changes", null, false, false, false, null, true) != null
-                || session.LoadHistory(1)[0].Summary != "Commit all tracked changes")
+            if (session.CommitWorkingChanges("Commit all tracked changes", null, false, false, false, null, true,
+                    out var savedId) != null)
                 throw new Exception("Commit All rejected a tracked edit with an empty index.");
+            var savedCommit = session.LoadHistory(1).Single();
+            if (savedCommit.Summary != "Commit all tracked changes" || savedId != savedCommit.CommitID)
+                throw new Exception("The save result must identify the commit just created.");
             if (!session.LoadStatus().Entries.Any(entry => entry.Path == "private.txt" && entry.Untracked))
                 throw new Exception("Commit All must leave untracked files out of history.");
             if (session.CommitWorkingChanges("Untracked only", null, false, false, false, null, true)
