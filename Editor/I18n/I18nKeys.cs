@@ -127,7 +127,14 @@ namespace KF.GitUI
         public const string MenuCherryPick = "menu.cherryPick"; // {0}=短号
         public const string MenuCherryPickConfirm = "menu.cherryPick.confirm"; // {0}=短号
         public const string MenuCheckout = "menu.checkout";
-        public const string MenuCheckoutConfirm = "menu.checkout.confirm"; // {0}=短号
+        public const string MenuCheckoutConfirm = "menu.checkout.confirm";
+        public const string DetachedStatus = "repository.detached.status";
+        public const string DetachedSaveBranch = "repository.detached.saveBranch";
+        public const string DetachedSwitchBranch = "repository.detached.switchBranch";
+        public const string DetachedBranchName = "repository.detached.branchName";
+        public const string DetachedHeadChanged = "repository.detached.headChanged";
+        public const string DetachedNoBranches = "repository.detached.noBranches";
+        public const string DetachedSaveBeforeSwitch = "repository.detached.saveBeforeSwitch";
         public const string DialogOk = "dialog.ok";
         public const string DialogCancel = "dialog.cancel";
         public const string MenuOpFailedTitle = "dialog.opFailedTitle";

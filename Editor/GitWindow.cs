@@ -39,6 +39,7 @@ namespace KF.GitUI
             public string Fingerprint;
             public GitStatus Status;
             public GitSession.ConflictSnapshot Conflicts;
+            public string DetachedHead;
             public string SelectedPath;
             public (long Length, long WriteTicks) FileStamp;
             public long IndexStamp;
@@ -146,7 +147,7 @@ namespace KF.GitUI
 
         private IEnumerable<IGitContextAction> ContextProvider(int row)
         {
-            return BuildCommitContextActions(session, logEntries, row, RefreshData, msg =>
+            return BuildCommitContextActions(session, logEntries, row, OnBranchesChanged, msg =>
             {
                 ApplyTemplate(msg);
             }, ExportVersionZip);
@@ -505,7 +506,7 @@ namespace KF.GitUI
             // 用户拍板（2026-10）：commit 按钮不在前端拦截——点击后实际校验是否需要变更。
             // 只要求有摘要（无摘要 git 会报 empty commit message；无暂存则点按钮时给出明确提示）。
             var pendingCommit = CommitIsPending;
-            commitButton.SetEnabled(hasSummary && session != null && !pendingCommit && pendingIndexOperations == 0);
+            commitButton.SetEnabled(hasSummary && session != null && !pendingCommit && !detachedOperation && pendingIndexOperations == 0);
             commitButton.text = I18n.L(pendingCommit ? I18n.Keys.CommitInProgress
                 : pendingIndexOperations > 0 ? I18n.Keys.CommitUpdatingSelection
                 : NeedsCommitIdentity ? I18n.Keys.CommitIdentitySave : I18n.Keys.CommitButton);
@@ -637,7 +638,7 @@ namespace KF.GitUI
         private async void CommitNow()
         {
             var committingSession = session;
-            if (committingSession == null || commitDraftKey == null || CommitIsPending || pendingIndexOperations > 0) return;
+            if (committingSession == null || commitDraftKey == null || CommitIsPending || detachedOperation || pendingIndexOperations > 0) return;
             var enteredSummary = msgSummary.value;
             var summary = enteredSummary.Trim();
             if (summary.Length == 0) return;
@@ -1669,10 +1670,10 @@ namespace KF.GitUI
             {
                 var completed = workspaceRead;
                 workspaceRead = null;
-                if (!workspaceReadRequested && pendingIndexOperations == 0 && !CommitIsPending)
+                if (!workspaceReadRequested && pendingIndexOperations == 0 && !CommitIsPending && !detachedOperation)
                     ApplyWorkspaceRead(completed);
             }
-            if (workspaceRead != null || pendingIndexOperations > 0 || CommitIsPending) return;
+            if (workspaceRead != null || pendingIndexOperations > 0 || CommitIsPending || detachedOperation) return;
             if (!workspaceReadRequested && (!rendered || now < nextWorkspaceRead)) return;
 
             var repository = session;
@@ -1690,6 +1691,7 @@ namespace KF.GitUI
                     Fingerprint = fingerprint,
                     Status = status,
                     Conflicts = repository.ReadConflictSnapshot(status),
+                    DetachedHead = repository.ReadDetachedHead(),
                     SelectedPath = selectedPath,
                     FileStamp = selectedPath != null ? repository.ReadWorkingFileStamp(selectedPath) : default,
                     IndexStamp = selectedPath != null ? repository.ReadIndexStamp() : 0,
@@ -1725,7 +1727,109 @@ namespace KF.GitUI
             }
             ApplyWorkingStatus(result.Status, result.Requested || previewChanged);
             ApplyConflictBadge(result.Conflicts.ConflictPaths, result.Conflicts.InMerge, result.Conflicts.InRebase);
+            UpdateDetachedControls(result.Conflicts.InRebase || result.Conflicts.InMerge ? null : result.DetachedHead);
             if (refsChanged) RefreshData();
+        }
+
+        private VisualElement detachedControls;
+        private Label detachedStatus;
+        private Label detachedError;
+        private Button detachedSwitch;
+        private string detachedHead;
+        private bool detachedOperation;
+
+        private VisualElement BuildDetachedControls()
+        {
+            var controls = new VisualElement { name = "detached-head" };
+            detachedControls = controls;
+            controls.style.display = DisplayStyle.None;
+            controls.style.paddingLeft = 6;
+            controls.style.paddingRight = 6;
+            var row = new VisualElement();
+            row.style.flexDirection = FlexDirection.Row;
+            row.style.flexWrap = Wrap.Wrap;
+            row.style.alignItems = Align.Center;
+            detachedStatus = new Label { name = "detached-head-status" };
+            detachedStatus.style.whiteSpace = WhiteSpace.Normal;
+            detachedStatus.style.flexGrow = 1;
+            row.Add(detachedStatus);
+            row.Add(new Button(SaveDetachedBranch) { name = "detached-create-branch", text = I18n.L(I18n.Keys.DetachedSaveBranch) });
+            detachedSwitch = new Button(ShowDetachedBranchMenu) { name = "detached-switch-branch", text = I18n.L(I18n.Keys.DetachedSwitchBranch) };
+            row.Add(detachedSwitch);
+            controls.Add(row);
+            detachedError = new Label { name = "detached-head-error" };
+            detachedError.style.whiteSpace = WhiteSpace.Normal;
+            detachedError.style.color = new Color(0.9f, 0.45f, 0.4f);
+            detachedError.style.display = DisplayStyle.None;
+            controls.Add(detachedError);
+            return controls;
+        }
+
+        private void UpdateDetachedControls(string head)
+        {
+            if (detachedHead != head) SetDetachedError(null);
+            detachedHead = head;
+            detachedControls.style.display = head == null ? DisplayStyle.None : DisplayStyle.Flex;
+            detachedStatus.text = head == null ? "" : I18n.L(I18n.Keys.DetachedStatus, head.Substring(0, 7));
+        }
+
+        private void SetDetachedError(string message)
+        {
+            detachedError.text = message ?? "";
+            detachedError.style.display = message == null ? DisplayStyle.None : DisplayStyle.Flex;
+        }
+
+        private void SaveDetachedBranch()
+        {
+            var head = detachedHead;
+            if (head == null || detachedOperation) return;
+            var branch = PromptDialog.Show(I18n.L(I18n.Keys.DetachedSaveBranch), I18n.L(I18n.Keys.DetachedBranchName), "");
+            if (!string.IsNullOrWhiteSpace(branch))
+                RunDetachedOperation(head, repository => repository.SaveDetachedHeadAsBranch(head, branch.Trim()));
+        }
+
+        private void ShowDetachedBranchMenu()
+        {
+            var head = detachedHead;
+            if (head == null || detachedOperation) return;
+            var menu = new GenericMenu();
+            var branches = historyRefs.Where(reference => reference.Type == GitSession.RefType.Local).ToList();
+            if (branches.Count == 0) menu.AddDisabledItem(new GUIContent(I18n.L(I18n.Keys.DetachedNoBranches)));
+            foreach (var branch in branches)
+                menu.AddItem(new GUIContent(branch.DisplayName.Replace("/", "∕")), false,
+                    () => RunDetachedOperation(head, repository => repository.LeaveDetachedHead(head, branch.DisplayName)));
+            var anchor = detachedSwitch.worldBound;
+            menu.DropDown(new Rect(anchor.x, anchor.yMax, 0, 0));
+        }
+
+        private async void RunDetachedOperation(string head, Action<GitSession> action)
+        {
+            var repository = session;
+            if (repository == null || detachedHead != head || detachedOperation || CommitIsPending || pendingIndexOperations > 0) return;
+            detachedOperation = true;
+            detachedControls.SetEnabled(false);
+            SetDetachedError(null);
+            UpdateCommitButton();
+            try
+            {
+                await Task.Run(() => action(repository));
+                if (this == null || session != repository) return;
+                UpdateDetachedControls(null);
+                OnBranchesChanged();
+            }
+            catch (Exception ex)
+            {
+                if (this != null && session == repository) SetDetachedError(ex.Message);
+            }
+            finally
+            {
+                detachedOperation = false;
+                if (this != null)
+                {
+                    detachedControls.SetEnabled(true);
+                    UpdateCommitButton();
+                }
+            }
         }
 
         /// <summary>冲突徽标按 merge/rebase 状态刷新（UI 部分，必须在主线程调用）。</summary>
@@ -2510,6 +2614,7 @@ namespace KF.GitUI
             toolbar.Add(conflictBadge);
             toolbar.Add(BuildImportHistoryButton());
             repositoryContent.Add(toolbar);
+            repositoryContent.Add(BuildDetachedControls());
 
             // 主体：左 = 常驻分支面板（用户拍板保留在主窗口左侧，不弹窗）；右 = Log|Commit 页面
             var bodySplit = new TwoPaneSplitView(0, 210, TwoPaneSplitViewOrientation.Horizontal);

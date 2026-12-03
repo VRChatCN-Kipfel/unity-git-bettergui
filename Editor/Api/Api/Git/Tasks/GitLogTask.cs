@@ -30,13 +30,15 @@ namespace Unity.VersionControl.Git.Tasks
         public GitLogTask(IPlatform platform,
             IGitObjectFactory gitObjectFactory,
             string file = null, int numberOfCommits = 0,
-            CancellationToken token = default)
+            CancellationToken token = default, string additionalCommit = null)
             : base(platform, null, outputProcessor: new LogEntryOutputProcessor(gitObjectFactory), token: token)
         {
             Name = TaskName;
             arguments = baseArguments;
             if (numberOfCommits > 0)
                 arguments += " -n " + numberOfCommits;
+            if (!string.IsNullOrEmpty(additionalCommit))
+                arguments += " " + GitCommandLine.QuoteArgument(additionalCommit, platform.Environment.IsWindows);
 
             if (file != null)
             {

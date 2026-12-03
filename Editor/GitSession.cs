@@ -358,7 +358,7 @@ namespace KF.GitUI
             // 误绑到 file/CancellationToken 位（曾因此卡死冒烟进程）。
             var task = new GitLogTask(platform, new GitObjectFactory(environment),
                     file: null, numberOfCommits: Math.Max(numberOfCommits, 1),
-                    token: cancellationToken)
+                    token: cancellationToken, additionalCommit: ReadDetachedHead())
                 .Configure(platform.ProcessManager);
             Prepare(task);
             var result = task.RunSynchronously();
@@ -1012,6 +1012,35 @@ namespace KF.GitUI
         public void Checkout(string gitRef)
         {
             RunOp("git checkout", new GitSwitchBranchesTask(platform, gitRef).Configure(platform.ProcessManager));
+        }
+
+        internal string ReadDetachedHead()
+        {
+            var head = ReadFileOrEmpty(Path.Combine(GetGitDirectory(), "HEAD"));
+            return (head.Length == 40 || head.Length == 64) && head.All(Uri.IsHexDigit) ? head : null;
+        }
+
+        internal void SaveDetachedHeadAsBranch(string expectedHead, string branch)
+        {
+            CheckDetachedHead(expectedHead);
+            RunRepositoryCommand("switch " + GitCommandLine.QuoteArgument("--create=" + branch, environment.IsWindows)
+                + " " + expectedHead);
+        }
+
+        internal void LeaveDetachedHead(string expectedHead, string branch)
+        {
+            CheckDetachedHead(expectedHead);
+            var unpublished = RunRepositoryCommand("rev-list -1 " + expectedHead + " --not --branches --tags --remotes");
+            if (!string.IsNullOrWhiteSpace(unpublished))
+                throw new InvalidOperationException(I18n.L(I18n.Keys.DetachedSaveBeforeSwitch));
+            RunRepositoryCommand("switch --no-guess -- " + GitCommandLine.QuoteArgument(branch, environment.IsWindows));
+        }
+
+        private void CheckDetachedHead(string expectedHead)
+        {
+            RequireFullCommitId(expectedHead);
+            if (ReadDetachedHead() != expectedHead || IsRebaseInProgressQuiet() || IsMergeInProgressQuiet())
+                throw new InvalidOperationException(I18n.L(I18n.Keys.DetachedHeadChanged));
         }
 
         /// <summary>删除本地分支（-d；未合并失败由 UI 层确认改用 force）。</summary>
@@ -1888,7 +1917,7 @@ namespace KF.GitUI
         private string ShowStage(string path, int stage)
         {
             var objectName = ":" + stage + ":" + path.Replace('\\', '/');
-            return RunConflictCommand("show " + GitCommandLine.QuoteArgument(objectName, environment.IsWindows));
+            return RunRepositoryCommand("show " + GitCommandLine.QuoteArgument(objectName, environment.IsWindows));
         }
 
         private static string SanitizePath(string path)
@@ -1901,25 +1930,25 @@ namespace KF.GitUI
         {
             if (side != GitCheckoutSide.Ours && side != GitCheckoutSide.Theirs) return;
             var paths = ComparisonPaths(path.Replace('\\', '/'), null);
-            var stages = RunConflictCommand("ls-files --unmerged " + paths);
+            var stages = RunRepositoryCommand("ls-files --unmerged " + paths);
             if (string.IsNullOrWhiteSpace(stages)) throw new InvalidOperationException("The file no longer has a Git conflict.");
             var stageMarker = side == GitCheckoutSide.Ours ? " 2\t" : " 3\t";
             if (!stages.Split('\n').Any(line => line.Contains(stageMarker)))
             {
-                RunConflictCommand("rm -f " + paths);
+                RunRepositoryCommand("rm -f " + paths);
                 return;
             }
             var option = side == GitCheckoutSide.Ours ? "--ours" : "--theirs";
-            RunConflictCommand("checkout " + option + " " + paths);
+            RunRepositoryCommand("checkout " + option + " " + paths);
             StageConflictResolution(path);
         }
 
         internal void StageConflictResolution(string path)
         {
-            RunConflictCommand("add " + ComparisonPaths(path.Replace('\\', '/'), null));
+            RunRepositoryCommand("add " + ComparisonPaths(path.Replace('\\', '/'), null));
         }
 
-        private string RunConflictCommand(string arguments)
+        private string RunRepositoryCommand(string arguments)
         {
             var task = new GitProcessTask<string>(platform, arguments, new StringOutputProcessor())
                 .Configure(platform.ProcessManager);
