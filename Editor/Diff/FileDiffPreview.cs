@@ -19,6 +19,7 @@ namespace KF.GitUI
         private readonly Button switchScope;
         private readonly Button resolve;
         private readonly Button saveFile;
+        private readonly Button restoreAsset;
         private readonly ListView lines;
         private GitSession session;
         private ChangeItem selected;
@@ -29,7 +30,8 @@ namespace KF.GitUI
         private CancellationTokenSource pending;
         private bool openWhenReady;
 
-        internal FileDiffPreview(bool historical, Action<ChangeItem> resolveConflicts = null, Action<ChangeItem> saveHistoricalFile = null)
+        internal FileDiffPreview(bool historical, Action<ChangeItem> resolveConflicts = null,
+            Action<ChangeItem> saveHistoricalFile = null, Action<ChangeItem> restoreHistoricalAsset = null)
         {
             this.historical = historical;
             var role = historical ? "history" : "working";
@@ -63,6 +65,15 @@ namespace KF.GitUI
                     tooltip = I18n.L(I18n.Keys.HistorySaveFileHint),
                 };
                 toolbar.Add(saveFile);
+            }
+            if (restoreHistoricalAsset != null)
+            {
+                restoreAsset = new Button(() => restoreHistoricalAsset(selected))
+                {
+                    name = "history-preview-restore-asset",
+                    text = I18n.L(I18n.Keys.HistoryRestoreAsset),
+                };
+                toolbar.Add(restoreAsset);
             }
             resolve = new Button(() => resolveConflicts?.Invoke(selected)) { name = role + "-preview-resolve", text = I18n.L(I18n.Keys.ChangesPreviewResolve) };
             toolbar.Add(resolve);
@@ -119,7 +130,11 @@ namespace KF.GitUI
             return item.ComparisonParent ?? (commit.Parents?.Count > 0 ? commit.Parents[0] : null);
         }
 
-        internal void UpdateSaveFileAvailability(bool busy) => saveFile?.SetEnabled(!busy);
+        internal void UpdateSaveFileAvailability(bool busy)
+        {
+            saveFile?.SetEnabled(!busy);
+            restoreAsset?.SetEnabled(!busy);
+        }
 
         private static bool HasBothScopes(GitStatusEntry entry)
         {
@@ -173,6 +188,12 @@ namespace KF.GitUI
                 var deleted = item?.DeletedInHistory == true;
                 saveFile.style.display = canCompare && source != null ? DisplayStyle.Flex : DisplayStyle.None;
                 saveFile.text = I18n.L(deleted ? I18n.Keys.HistorySaveDeletedFileCopy : I18n.Keys.HistorySaveFileCopy);
+            }
+            if (restoreAsset != null)
+            {
+                var canRestore = source != null && HistoricalAssetRestore.CanOffer(repository, path);
+                restoreAsset.style.display = canRestore ? DisplayStyle.Flex : DisplayStyle.None;
+                restoreAsset.tooltip = canRestore ? I18n.L(I18n.Keys.HistoryRestoreAssetHint, ShortId(source)) : "";
             }
             open.style.display = DisplayStyle.None;
             SetRows(null);

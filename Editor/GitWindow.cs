@@ -852,6 +852,49 @@ namespace KF.GitUI
                 I18n.L(I18n.Keys.HistorySavingFile, Path.GetFileName(path)), singleFile: true);
         }
 
+        private async void RestoreHistoricalAsset(ChangeItem item)
+        {
+            var source = session;
+            var revision = GetHistoricalFileVersion(item);
+            var path = item?.OpsPath ?? item?.Path;
+            if (source == null || exportingVersion || revision == null || path == null) return;
+
+            exportingVersion = true;
+            exportedVersionPath = null;
+            restoredAssetPath = null;
+            versionExportMessage = I18n.L(I18n.Keys.HistoryRestoringAsset, Path.GetFileName(path), revision.Substring(0, 7));
+            UpdateVersionExportControls();
+            try
+            {
+                using var restore = await Task.Run(() => HistoricalAssetRestore.Prepare(source, revision, path));
+                if (this == null || session != source) return;
+                var existing = AssetDatabase.GUIDToAssetPath(restore.AssetGuid);
+                var pathComparison = source.Environment.IsWindows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+                if (!string.IsNullOrEmpty(existing) && !string.Equals(existing, restore.AssetPath, pathComparison))
+                    throw new IOException(I18n.L(I18n.Keys.HistoryRestoreGuidConflict, existing));
+
+                // Publish both files on the editor thread before Unity can refresh its asset database.
+                restore.Publish();
+                restoredAssetPath = restore.AssetPath;
+                exportedVersionPath = restore.FullPath;
+                versionExportMessage = I18n.L(I18n.Keys.HistoryRestoredAsset, restore.AssetPath);
+            }
+            catch (Exception ex)
+            {
+                versionExportMessage = I18n.L(I18n.Keys.HistoryRestoreFailed) + "\n" + ex.Message;
+            }
+            finally
+            {
+                exportingVersion = false;
+                if (this != null) UpdateVersionExportControls();
+            }
+            if (this == null || session != source || restoredAssetPath == null) return;
+            AssetDatabase.ImportAsset(restoredAssetPath);
+            RefreshWorkingStatus();
+            if (historyFilePath == path && GetHistoricalFileVersion(changesTree.SelectedItem) == revision)
+                PreviewHistoryFile(changesTree.SelectedItem);
+        }
+
         private IEnumerable<IGitContextAction> HistoryFileActions(ChangeItem item)
         {
             if (item == null) yield break;
@@ -869,6 +912,9 @@ namespace KF.GitUI
                     Enabled = !exportingVersion && GetHistoricalFileVersion(item) != null,
                 };
                 var path = item.OpsPath ?? item.Path;
+                if (GetHistoricalFileVersion(item) != null && HistoricalAssetRestore.CanOffer(session, path))
+                    yield return new DelegateAction("history.restoreAsset", I18n.L(I18n.Keys.HistoryRestoreAsset),
+                        () => RestoreHistoricalAsset(item)) { Enabled = !exportingVersion };
                 yield return new DelegateAction("history.openWorking", I18n.L(I18n.Keys.HistoryOpenWorkingFile), () => OpenFile(session, item))
                 {
                     Enabled = session != null && File.Exists(Path.Combine(session.Environment.RepositoryPath.ToString(), path)),
@@ -1041,6 +1087,7 @@ namespace KF.GitUI
         private bool exportingVersion;
         private string versionExportMessage;
         private string exportedVersionPath;
+        private string restoredAssetPath;
         private bool exportedSingleFile;
         private Button exportVersionButton;
         private Label versionExportStatus;
@@ -1058,7 +1105,8 @@ namespace KF.GitUI
                 ? DisplayStyle.None : DisplayStyle.Flex;
             exportVersionButton.SetEnabled(!exportingVersion);
             historyDiff?.UpdateSaveFileAvailability(exportingVersion);
-            revealVersionButton.text = I18n.L(exportedSingleFile ? I18n.Keys.HistoryRevealSavedFile : I18n.Keys.ExportVersionZipReveal);
+            revealVersionButton.text = I18n.L(restoredAssetPath != null ? I18n.Keys.HistoryRevealRestoredAsset
+                : exportedSingleFile ? I18n.Keys.HistoryRevealSavedFile : I18n.Keys.ExportVersionZipReveal);
             versionExportStatus.text = versionExportMessage ?? string.Empty;
             versionExportStatus.style.display = string.IsNullOrEmpty(versionExportMessage)
                 ? DisplayStyle.None : DisplayStyle.Flex;
@@ -1085,6 +1133,7 @@ namespace KF.GitUI
             if (exportingVersion) return;
             exportingVersion = true;
             exportedVersionPath = null;
+            restoredAssetPath = null;
             versionExportMessage = progressText;
             UpdateVersionExportControls();
             try
@@ -1126,7 +1175,12 @@ namespace KF.GitUI
             versionExportStatus = new Label { name = "version-export-status" };
             versionExportStatus.style.whiteSpace = WhiteSpace.Normal;
             controls.Add(versionExportStatus);
-            revealVersionButton = new Button(() => EditorUtility.RevealInFinder(exportedVersionPath))
+            revealVersionButton = new Button(() =>
+            {
+                var asset = restoredAssetPath != null ? AssetDatabase.LoadMainAssetAtPath(restoredAssetPath) : null;
+                if (asset != null) EditorGUIUtility.PingObject(asset);
+                else if (!string.IsNullOrEmpty(exportedVersionPath)) EditorUtility.RevealInFinder(exportedVersionPath);
+            })
             {
                 name = "history-export-reveal",
                 text = I18n.L(I18n.Keys.ExportVersionZipReveal),
@@ -3123,7 +3177,8 @@ namespace KF.GitUI
             changesTree.SelectionChanged += item => PreviewHistoryFile(item);
             changesTree.ItemChosen += OpenCommitFileDiff;
             inner.Add(changesTree);
-            historyDiff = new FileDiffPreview(historical: true, saveHistoricalFile: SaveHistoricalFile);
+            historyDiff = new FileDiffPreview(historical: true, saveHistoricalFile: SaveHistoricalFile,
+                restoreHistoricalAsset: RestoreHistoricalAsset);
             var detailScroll = new ScrollView(ScrollViewMode.Vertical);
             detailScroll.Add(BuildVersionExportControls());
             detailText = new Label(I18n.L(I18n.Keys.SelectACommit));

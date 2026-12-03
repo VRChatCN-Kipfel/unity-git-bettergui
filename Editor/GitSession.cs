@@ -727,6 +727,19 @@ namespace KF.GitUI
             });
         }
 
+        internal void RequireHistoricalAssetPair(string commitId, string repositoryPath)
+        {
+            RequireFullCommitId(commitId);
+            var task = new GitProcessTask<string>(platform,
+                "ls-tree " + commitId + " " + ComparisonPaths(repositoryPath, repositoryPath + ".meta"), new StringOutputProcessor())
+                .Configure(platform.ProcessManager);
+            var entries = RunOp("git ls-tree", task, repositoryRoot: true)
+                .Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            if (entries.Length != 2 || entries.Any(entry => !entry.StartsWith("100644 blob ", StringComparison.Ordinal)
+                && !entry.StartsWith("100755 blob ", StringComparison.Ordinal)))
+                throw new InvalidOperationException(I18n.L(I18n.Keys.HistoryRestoreMissingMeta));
+        }
+
         private void WriteHistoricalBlob(string commitId, string repositoryPath, Stream destination,
             CancellationToken cancellationToken = default)
         {
