@@ -16,6 +16,9 @@ namespace KF.GitUI
         private Label svnRange;
         private Button svnInspect;
         private ListView svnRevisions;
+        private Foldout svnAuth;
+        private TextField svnUsername;
+        private TextField svnPassword;
 
         private VisualElement BuildSvnPanel()
         {
@@ -55,6 +58,7 @@ namespace KF.GitUI
             svnInspect = new Button(ReadSvnRevisions) { name = "svn-inspect", text = I18n.L(I18n.Keys.SvnImportInspect) };
             clientRow.Add(svnInspect);
             panel.Add(clientRow);
+            panel.Add(BuildSvnAuthentication());
 
             svnRange = new Label { name = "svn-revision-range" };
             svnRange.style.whiteSpace = WhiteSpace.Normal;
@@ -79,11 +83,82 @@ namespace KF.GitUI
             svnMessage.style.marginTop = 4;
             panel.Add(svnMessage);
 
-            svnSource.RegisterValueChangedCallback(_ => ClearSvnPreview());
-            svnClient.RegisterValueChangedCallback(_ => ClearSvnPreview());
+            svnSource.RegisterValueChangedCallback(_ => ClearSvnSource());
+            svnClient.RegisterValueChangedCallback(_ => ClearSvnSource());
             svnRevisions.selectionChanged += _ => RefreshSvnMessage();
             ShowSvnPreview(selected);
             return panel;
+        }
+
+        private Foldout BuildSvnAuthentication()
+        {
+            svnAuth = new Foldout
+            {
+                name = "svn-authentication",
+                text = I18n.L(I18n.Keys.SvnImportAuthentication),
+                value = svnAuth?.value ?? false,
+            };
+            var hint = new Label(I18n.L(I18n.Keys.SvnImportAuthHint));
+            hint.style.whiteSpace = WhiteSpace.Normal;
+            svnAuth.Add(hint);
+            svnUsername = new TextField(I18n.L(I18n.Keys.SvnImportUsername))
+            {
+                name = "svn-username",
+                value = svnUsername?.value ?? string.Empty,
+            };
+            svnPassword = new TextField(I18n.L(I18n.Keys.SvnImportPassword))
+            {
+                name = "svn-password",
+                isPasswordField = true,
+                value = svnPassword?.value ?? string.Empty,
+            };
+            svnUsername.RegisterValueChangedCallback(_ => ClearSvnPreview());
+            svnPassword.RegisterValueChangedCallback(_ => ClearSvnPreview());
+            svnAuth.Add(svnUsername);
+            svnAuth.Add(svnPassword);
+            return svnAuth;
+        }
+
+        private bool TryReadSvnCredentials(out SvnHistoryImporter.Credentials credentials)
+        {
+            credentials = null;
+            var username = svnUsername.value;
+            var password = svnPassword.value;
+            var hasUser = !string.IsNullOrWhiteSpace(username);
+            var hasPassword = !string.IsNullOrEmpty(password);
+            if (!hasUser && !hasPassword) return true;
+            if (hasUser && hasPassword)
+            {
+                try
+                {
+                    credentials = new SvnHistoryImporter.Credentials(username, password);
+                    return true;
+                }
+                catch (ArgumentException ex)
+                {
+                    ShowStatus(ex.Message, true);
+                    return false;
+                }
+            }
+            svnAuth.value = true;
+            ShowStatus(I18n.L(I18n.Keys.SvnImportAuthRequired), true);
+            (hasUser ? svnPassword : svnUsername).Focus();
+            return false;
+        }
+
+        private void ClearSvnSource()
+        {
+            svnUsername.SetValueWithoutNotify(string.Empty);
+            svnPassword.SetValueWithoutNotify(string.Empty);
+            ClearSvnPreview();
+        }
+
+        private void ShowSvnAuthenticationFailure()
+        {
+            svnPreview = null;
+            ShowSvnPreview(-1);
+            svnAuth.value = true;
+            ShowStatus(I18n.L(I18n.Keys.SvnImportAuthFailed), true);
         }
 
         private void ChooseSvnWorkingCopy()
@@ -110,7 +185,7 @@ namespace KF.GitUI
         private async void ReadSvnRevisions()
         {
             var source = svnSource.value.Trim();
-            if (Busy || source.Length == 0) return;
+            if (Busy || source.Length == 0 || !TryReadSvnCredentials(out var credentials)) return;
             var client = svnClient.value.Trim();
             if (client.Length == 0) client = "svn";
 
@@ -121,11 +196,15 @@ namespace KF.GitUI
             UpdateControls();
             try
             {
-                var preview = await Task.Run(() => SvnHistoryImporter.Inspect(source, client));
+                var preview = await Task.Run(() => SvnHistoryImporter.Inspect(source, client, credentials));
                 if (this == null) return;
                 svnPreview = preview;
                 ShowSvnPreview(preview.Revisions.Count - 1);
                 ShowStatus(null);
+            }
+            catch (SvnHistoryImporter.AuthenticationException)
+            {
+                if (this != null) ShowSvnAuthenticationFailure();
             }
             catch (Exception ex)
             {

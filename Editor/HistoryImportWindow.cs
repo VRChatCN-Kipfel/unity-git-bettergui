@@ -450,6 +450,8 @@ namespace KF.GitUI
             }
 
             var svn = currentSource == HistorySource.Subversion ? svnPreview : null;
+            SvnHistoryImporter.Credentials svnCredentials = null;
+            if (svn != null && !TryReadSvnCredentials(out svnCredentials)) return;
             var orderedPaths = svn == null && !fromUvcs ? snapshots.Select(snapshot => snapshot.SourcePath).ToArray() : null;
             var uiContext = SynchronizationContext.Current;
             importing = true;
@@ -476,7 +478,7 @@ namespace KF.GitUI
                     await Task.Run(() =>
                     {
                         if (svn == null) SnapshotHistoryImporter.Import(orderedPaths, target, identity, uiContext, completed);
-                        else SvnHistoryImporter.Import(svn, target, identity, uiContext, completed);
+                        else SvnHistoryImporter.Import(svn, target, identity, uiContext, completed, svnCredentials);
                     });
                     message = I18n.L(I18n.Keys.HistoryImportDone, versionCount);
                 }
@@ -487,6 +489,10 @@ namespace KF.GitUI
             catch (GitSession.GitUnavailableException)
             {
                 if (this != null) ShowStatus(I18n.L(I18n.Keys.HistoryImportMissingGit), true);
+            }
+            catch (SvnHistoryImporter.AuthenticationException)
+            {
+                if (this != null) ShowSvnAuthenticationFailure();
             }
             catch (Exception ex)
             {

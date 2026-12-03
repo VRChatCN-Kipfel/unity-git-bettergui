@@ -81,6 +81,15 @@ namespace KF.GitUI
         public const string SvnImportNoMessage = "ui.historyImport.svn.noMessage";
         public const string SvnImportMessage = "ui.historyImport.svn.message";
         public const string SvnImportIdentityHint = "ui.historyImport.svn.identityHint";
+        public const string SvnImportAuthentication = "ui.historyImport.svn.authentication";
+        public const string SvnImportUsername = "ui.historyImport.svn.username";
+        public const string SvnImportPassword = "ui.historyImport.svn.password";
+        public const string SvnImportAuthHint = "ui.historyImport.svn.authHint";
+        public const string SvnImportAuthRequired = "ui.historyImport.svn.authRequired";
+        public const string SvnImportAuthFailed = "ui.historyImport.svn.authFailed";
+        public const string SvnImportAuthScheme = "ui.historyImport.svn.authScheme";
+        public const string SvnImportAuthRedirect = "ui.historyImport.svn.authRedirect";
+        public const string SvnImportAuthClient = "ui.historyImport.svn.authClient";
 
         // -- 图谱 --
         public const string GraphLoading = "ui.graph.loading";

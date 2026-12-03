@@ -1,6 +1,12 @@
 using System;
 using System.IO;
+using Process = System.Diagnostics.Process;
+using ProcessStartInfo = System.Diagnostics.ProcessStartInfo;
+using Stopwatch = System.Diagnostics.Stopwatch;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
+using System.Threading;
 using System.Text;
 using Unity.VersionControl.Git;
 using Unity.VersionControl.Git.IO;
@@ -30,6 +36,107 @@ namespace KF.GitUI.Tests
             {
                 FixtureUtil.DeleteDir(sandbox);
             }
+        }
+
+        public static void RunRemoteAuthentication()
+        {
+            var binaries = Environment.GetEnvironmentVariable("GITUI_SVN_TEST_BIN");
+            if (string.IsNullOrWhiteSpace(binaries))
+                throw new InvalidOperationException("Set GITUI_SVN_TEST_BIN to a directory containing svn, svnadmin and svnserve.");
+            var extension = Path.DirectorySeparatorChar == '\\' ? ".exe" : string.Empty;
+            var svn = Path.Combine(binaries, "svn" + extension);
+            var admin = Path.Combine(binaries, "svnadmin" + extension);
+            var server = Path.Combine(binaries, "svnserve" + extension);
+            var sandbox = Path.Combine(Path.GetDirectoryName(Environment.CurrentDirectory), "e2e-svn-auth-" + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(sandbox);
+            try
+            {
+                VerifyRemoteAuthentication(sandbox, svn, admin, server);
+                UnityEngine.Debug.Log("[gitui-svn-auth] ALL OK");
+            }
+            finally { FixtureUtil.DeleteDir(sandbox); }
+        }
+
+        private static void VerifyRemoteAuthentication(string sandbox, string svn, string admin, string server)
+        {
+            var repository = Path.Combine(sandbox, "Repository");
+            Require(sandbox, admin, "create", repository);
+            var localUrl = new Uri(repository).AbsoluteUri.TrimEnd('/') + "/Game";
+            var seed = Path.Combine(sandbox, "Seed");
+            Directory.CreateDirectory(Path.Combine(seed, "Assets"));
+            Directory.CreateDirectory(Path.Combine(seed, "ProjectSettings"));
+            File.WriteAllText(Path.Combine(seed, "ProjectSettings", "ProjectVersion.txt"), "m_EditorVersion: 2022.3.22f1\n");
+            File.WriteAllText(Path.Combine(seed, "Assets", "Scene.txt"), "Remote source\n");
+            RequireSvn(sandbox, svn, "import", "--username", "FixtureAuthor", "-m", "Publish project", seed, localUrl);
+            RequireSvn(sandbox, svn, "mkdir", "--username", "FixtureAuthor", "-m", "Add art folder", localUrl + "/Assets/Art");
+
+            const string user = "FixtureReader";
+            var password = "合成密码 " + Guid.NewGuid().ToString("N");
+            var conf = Path.Combine(repository, "conf");
+            File.WriteAllText(Path.Combine(conf, "svnserve.conf"), "[general]\nanon-access = none\nauth-access = read\npassword-db = passwd\nrealm = "
+                + Guid.NewGuid().ToString("N") + "\n");
+            File.WriteAllText(Path.Combine(conf, "passwd"), "[users]\n" + user + " = " + password + "\n");
+            var listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            listener.Stop();
+            var windows = Path.DirectorySeparatorChar == '\\';
+            var command = "--daemon --foreground --listen-host 127.0.0.1 --listen-port " + port + " --root "
+                + GitCommandLine.QuoteArgument(repository, windows);
+            using var process = Process.Start(new ProcessStartInfo(server, command) { UseShellExecute = false, CreateNoWindow = true });
+            try
+            {
+                WaitForServer(process, port);
+                var url = "svn://127.0.0.1:" + port + "/Game";
+                ExpectAuthenticationFailure(() => SvnHistoryImporter.Inspect(url, svn), password);
+                var wrong = new SvnHistoryImporter.Credentials(user, "incorrect fixture password");
+                ExpectAuthenticationFailure(() => SvnHistoryImporter.Inspect(url, svn, wrong), wrongPassword: "incorrect fixture password");
+                var credentials = new SvnHistoryImporter.Credentials(user, password);
+                var preview = SvnHistoryImporter.Inspect(url, svn, credentials);
+                if (preview.ProjectUrl != url || preview.PegRevision != 2 || preview.Revisions.Count != 2)
+                    throw new Exception("Authenticated SVN history did not match the remote project.");
+                ExpectAuthenticationFailure(() => SvnHistoryImporter.Inspect(url, svn), password);
+
+                var destination = Path.Combine(sandbox, "Remote project");
+                var identity = new GitUser("Migration Fixture", "reader@example.invalid");
+                ExpectAuthenticationFailure(() => SvnHistoryImporter.Import(preview, destination, identity, credentials: wrong),
+                    wrongPassword: "incorrect fixture password");
+                if (Directory.Exists(destination) || Directory.EnumerateDirectories(sandbox, ".gitui-history-import-*").Any())
+                    throw new Exception("A remote authentication failure left a partial project.");
+                SvnHistoryImporter.Import(preview, destination, identity, credentials: credentials);
+                using var git = GitSession.Open(destination);
+                if (git.LoadHistory(4).Count != 2 || File.ReadAllText(Path.Combine(destination, "Assets", "Scene.txt")) != "Remote source\n")
+                    throw new Exception("The authenticated export did not create the expected Git project.");
+            }
+            finally
+            {
+                if (!process.HasExited) process.Kill();
+                process.WaitForExit();
+            }
+        }
+
+        private static void WaitForServer(Process process, int port)
+        {
+            var timer = Stopwatch.StartNew();
+            while (!process.HasExited && timer.Elapsed < TimeSpan.FromSeconds(5))
+            {
+                using var client = new TcpClient(AddressFamily.InterNetwork);
+                try { client.Connect(IPAddress.Loopback, port); return; }
+                catch (SocketException) { Thread.Sleep(40); }
+            }
+            throw new InvalidOperationException("The isolated SVN server could not start.");
+        }
+
+        private static void ExpectAuthenticationFailure(Action action, string wrongPassword)
+        {
+            try { action(); }
+            catch (InvalidOperationException ex)
+            {
+                if (ex.Message != I18n.L(I18n.Keys.SvnImportAuthFailed) || ex.Message.Contains(wrongPassword))
+                    throw new Exception("The SVN authentication failure was not explained safely.");
+                return;
+            }
+            throw new Exception("An authenticated SVN operation unexpectedly succeeded without valid credentials.");
         }
 
         private static void VerifyHistory(string sandbox, string svn, string admin)
