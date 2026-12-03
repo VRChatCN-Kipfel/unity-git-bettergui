@@ -34,35 +34,26 @@ namespace KF.GitUI
         private Label graphStatus;
         private ChangesTree changesTree;
         private Label detailText;
-        private string lastFingerprint;
-        private double lastFingerprintCheck;
-
-        // ---- 后台轮询状态（见 OnEditorUpdate）----
-        // 工作线程写 pendingPoll、主线程取走并应用。刻意不用 SynchronizationContext：
-        // EditorApplication.update 回调里 SynchronizationContext.Current 不保证是主线程上下文，
-        // 而 update 本身每帧都在主线程跑，用它做消费者最稳。
-        private sealed class PollResult
+        private sealed class WorkspaceRead
         {
-            public int Generation;
             public string Fingerprint;
-            public bool ConflictValid;
-            public List<string> ConflictPaths;
-            public bool InMerge;
-            public bool InRebase;
-            // 非 null = 本轮失败。错误原文随结果回到主线程再打印，
-            // 日志与去重状态因此都只归主线程，后台线程不碰共享字段。
-            public string Error;
+            public GitStatus Status;
+            public GitSession.ConflictSnapshot Conflicts;
+            public string SelectedPath;
+            public (long Length, long WriteTicks) FileStamp;
+            public long IndexStamp;
+            public bool Requested;
         }
 
-        private volatile PollResult pendingPoll;
-        private volatile bool pollInFlight;
-        private int pollGeneration;
-        private double pollStartedAt;
-        private double lastConflictCheck;
-        // 上一次 update 时窗口是否可见（用于"从后台切回立即补一次刷新"）
+        private Task<WorkspaceRead> workspaceRead;
+        private bool workspaceReadRequested;
         private bool wasRendered;
-        // 最近一次轮询失败的原文（仅主线程读写）：同一错误只上报一次
-        private string lastPollError;
+        private double nextWorkspaceRead;
+        private string lastFingerprint;
+        private string lastWorkspaceError;
+        private string measuredWorkingPath;
+        private (long Length, long WriteTicks) measuredFileStamp;
+        private long measuredIndexStamp;
 
         [MenuItem("Window/Git/Git Better GUI")]
         public static void Open()
@@ -302,77 +293,70 @@ namespace KF.GitUI
             if (pendingIndexOperations == 0) RefreshWorkingStatus();
         }
 
-        private int workingStatusRequest;
-
-        /// <summary>在后台读取工作区状态，并以最近一次请求为准更新改动区。</summary>
         private void RefreshWorkingStatus()
         {
-            var requestedSession = session;
-            if (requestedSession == null) return;
-            var request = ++workingStatusRequest;
-            UntrackedOrStagedTreeClearHints();
-            var ctx = SynchronizationContext.Current;
-            Task.Run(() =>
+            if (session != null) workspaceReadRequested = true;
+        }
+
+        private void ApplyWorkingStatus(GitStatus status, bool refreshPreview)
+        {
+            var entries = status.Entries ?? new List<GitStatusEntry>();
+            var changed = workingStatus.Entries == null || !SameWorkingEntries(workingEntries, entries);
+            workingStatus = status;
+            branchesPanel.SetRepositoryState(historyRefs, workingStatus);
+            if (!changed)
             {
-                try
-                {
-                    var status = requestedSession.LoadStatus();
-                    var entries = status.Entries ?? new List<GitStatusEntry>();
-                    ctx?.Post(_ =>
-                    {
-                        if (this == null || requestedSession != session || request != workingStatusRequest) return;
-                        workingStatus = status;
-                        workingEntries = entries;
-                        branchesPanel.SetRepositoryState(historyRefs, workingStatus);
-                        UpdateChangesTab();
-                        var conflicted = new List<GitStatusEntry>();
-                        var staged = new List<GitStatusEntry>();
-                        var unstaged = new List<GitStatusEntry>();
-                        var untracked = new List<GitStatusEntry>();
-                        var ignored = new List<GitStatusEntry>();
-                        foreach (var en in entries)
-                        {
-                            // 优先级：冲突 > ignored > 已暂存 > 未暂存已跟踪 > 未跟踪。
-                            // Unmerged 条目同时可能带 Staged 标记，故必须最先判。
-                            // Ignored 实测为 "!!"（index/worktree 双 !），与 "??" 的 Untracked
-                            // 互斥，但仍前置判——语义清晰且防上游改口径。
-                            if (en.Unmerged) { conflicted.Add(en); continue; }
-                            if (en.Ignored) { ignored.Add(en); continue; }
-                            if (en.Untracked) { untracked.Add(en); continue; }
-                            if (en.Staged) staged.Add(en);
-                            else unstaged.Add(en);
-                        }
-                        // Rebuilding the trees can emit selection events for an old row index.
-                        var followKeyboardFocus = false;
-                        if (pendingIndexOperations == 0 && keyboardSelectionPath != null)
-                        {
-                            followKeyboardFocus = activePage == WorkspacePage.Changes && keyboardSelectionPath == selectedWorkingPath
-                                && (rootVisualElement.focusController?.focusedElement == null || selectedWorkingTree?.ContainsKeyboardFocus == true);
-                            keyboardSelectionPath = null;
-                        }
-                        applyingWorkingStatus = true;
-                        try
-                        {
-                            FillChangesTree(conflictedTree, conflicted, I18n.Keys.CommitNoConflicts);
-                            FillChangesTree(stagedTree, staged, I18n.Keys.CommitNothingSelectedHint);
-                            FillChangesTree(unstagedTree, unstaged, I18n.Keys.CommitNoChanges);
-                            FillChangesTree(untrackedTree, untracked, I18n.Keys.CommitNoUntracked);
-                            FillChangesTree(ignoredTree, ignored, I18n.Keys.CommitNoIgnored);
-                        }
-                        finally { applyingWorkingStatus = false; }
-                        RestoreWorkingFile(followKeyboardFocus);
-                        UpdateCommitButton();
-                    }, null);
-                }
-                catch (Exception ex)
-                {
-                    ctx?.Post(_ =>
-                    {
-                        if (this != null && requestedSession == session && request == workingStatusRequest)
-                            SetCommitError(ex.Message);
-                    }, null);
-                }
-            });
+                keyboardSelectionPath = null;
+                if (refreshPreview && selectedWorkingTree != null)
+                    workingDiff.SetFile(session, selectedWorkingTree.SelectedItem);
+                return;
+            }
+
+            workingEntries = entries;
+            UpdateChangesTab();
+            var conflicted = new List<GitStatusEntry>();
+            var staged = new List<GitStatusEntry>();
+            var unstaged = new List<GitStatusEntry>();
+            var untracked = new List<GitStatusEntry>();
+            var ignored = new List<GitStatusEntry>();
+            foreach (var entry in entries)
+            {
+                if (entry.Unmerged) conflicted.Add(entry);
+                else if (entry.Ignored) ignored.Add(entry);
+                else if (entry.Untracked) untracked.Add(entry);
+                else if (entry.Staged) staged.Add(entry);
+                else unstaged.Add(entry);
+            }
+
+            var followKeyboardFocus = activePage == WorkspacePage.Changes && keyboardSelectionPath != null
+                && keyboardSelectionPath == selectedWorkingPath
+                && (rootVisualElement.focusController?.focusedElement == null || selectedWorkingTree?.ContainsKeyboardFocus == true);
+            keyboardSelectionPath = null;
+            applyingWorkingStatus = true;
+            try
+            {
+                FillChangesTree(conflictedTree, conflicted, I18n.Keys.CommitNoConflicts);
+                FillChangesTree(stagedTree, staged, I18n.Keys.CommitNothingSelectedHint);
+                FillChangesTree(unstagedTree, unstaged, I18n.Keys.CommitNoChanges);
+                FillChangesTree(untrackedTree, untracked, I18n.Keys.CommitNoUntracked);
+                FillChangesTree(ignoredTree, ignored, I18n.Keys.CommitNoIgnored);
+            }
+            finally { applyingWorkingStatus = false; }
+            RestoreWorkingFile(followKeyboardFocus);
+            UpdateCommitButton();
+        }
+
+        private static bool SameWorkingEntries(List<GitStatusEntry> previous, List<GitStatusEntry> current)
+        {
+            if (previous.Count != current.Count) return false;
+            for (var i = 0; i < current.Count; i++)
+            {
+                var a = previous[i];
+                var b = current[i];
+                if (a.path != b.path || a.originalPath != b.originalPath || a.indexStatus != b.indexStatus
+                    || a.workTreeStatus != b.workTreeStatus) return false;
+            }
+            return true;
         }
 
         private FileDiffPreview workingDiff;
@@ -428,12 +412,6 @@ namespace KF.GitUI
         {
             var count = workingEntries.Count(entry => !entry.Ignored);
             tabCommit.text = count > 0 ? I18n.L(I18n.Keys.TabCommitCount, count) : I18n.L(I18n.Keys.TabCommit);
-        }
-
-        private void UntrackedOrStagedTreeClearHints()
-        {
-            if (stagedTree != null) stagedTree.SetHint(I18n.L(I18n.Keys.LoadingChanges));
-            if (unstagedTree != null) unstagedTree.SetHint(I18n.L(I18n.Keys.LoadingChanges));
         }
 
         [Serializable]
@@ -1428,8 +1406,8 @@ namespace KF.GitUI
             historyRequest?.Cancel();
             historyRequest = null;
             historyRefresh = null;
-            pollGeneration++;
-            pollInFlight = false;
+            workspaceRead = null;
+            workspaceReadRequested = false;
             session?.Dispose();
             session = null;
             try
@@ -1437,8 +1415,12 @@ namespace KF.GitUI
                 session = GitSession.Open(GitIgnoreTemplateLibrary.ProjectRoot());
                 BindCommitDraft(session);
                 lastFingerprint = null;
+                lastWorkspaceError = null;
+                measuredWorkingPath = null;
                 historyRefs = new List<GitSession.GitRefInfo>();
                 workingStatus = default;
+                stagedTree.SetHint(I18n.L(I18n.Keys.LoadingChanges));
+                unstagedTree.SetHint(I18n.L(I18n.Keys.LoadingChanges));
                 logEntries = new List<GitLogEntry>();
                 historyHasMore = false;
                 branchesPanel.Bind(session, OnBranchesChanged);
@@ -1674,134 +1656,76 @@ namespace KF.GitUI
             loadMoreBtn.SetEnabled(show && historyRequest == null);
         }
 
-        /// <summary>标签页在 Dock 里是否处于激活状态。被切到后台的标签页其 rootVisualElement.panel 为 null
-        /// （Unity 2022.3.22f1 实测：未激活标签 panel==null，激活标签 panel!=null），据此跳过非激活标签的轮询。
-        /// 判据只覆盖"Dock 标签页未激活"这一种情况：窗口被其他窗口遮挡或最小化时 panel 仍非 null，那时仍会轮询 ——
-        /// 不要把它当成完整的"用户看不到这个窗口"。</summary>
-        private bool IsRendered()
-        {
-            var ve = rootVisualElement;
-            return ve != null && ve.panel != null;
-        }
-
-        /// <summary>
-        /// 仓库状态轮询（指纹 1.5s / 冲突 3s）。两条约束缺一不可：
-        ///   ① 只在标签页激活时轮询 —— Dock 标签切到后台时不做任何 git 工作（原先后台标签也照跑，
-        ///      导致每 3 秒 fork 一次 `git status -u` 并同步等待，编辑器周期性掉帧）。
-        ///   ② git I/O 全部搬进后台线程 —— 主线程只做"比较指纹 + 应用 UI"，不再 RunSynchronously
-        ///      阻塞等待子进程。
-        /// </summary>
         private void OnEditorUpdate()
         {
             if (session == null) return;
-
-            if (!IsRendered())
-            {
-                // Window activation refreshes the repository without polling while the panel is detached.
-                // 不做轮询节流推进，这样切回前台时 wasRendered 翻转会立即补一次刷新。
-                wasRendered = false;
-                return;
-            }
-
-            // 主线程消费上一次后台结果（每帧都试，结果就绪即应用）
-            ApplyPendingPoll();
-            if (!wasRendered)
-            {
-                // 首次显示 / 从后台切回：立即补一次，避免用户干等 1.5s 才看到最新状态。
-                // 冲突检查有独立的 3s 节流，若只清指纹节流，切回时 wantConflicts 仍可能为 false，
-                // 徽标得再等一个轮询周期才刷新 —— 两条线一起清，才算真的"立即补一次"。
-                wasRendered = true;
-                lastFingerprintCheck = 0;
-                lastConflictCheck = 0;
-            }
-
+            var rendered = rootVisualElement.panel != null;
             var now = EditorApplication.timeSinceStartup;
-            if (now - lastFingerprintCheck < 1.5) return;
-            lastFingerprintCheck = now;
+            if (rendered && !wasRendered) nextWorkspaceRead = now;
+            wasRendered = rendered;
 
-            // 单飞：上一轮后台还没回来就不叠加新请求（仓库很大时 git status 可能超过 1.5s）。
-            // 超时兜底：避免后台异常退出导致轮询永久停摆。
-            if (pollInFlight && now - pollStartedAt < PollTimeoutSeconds) return;
-
-            StartPoll(now);
-        }
-
-        private const double PollTimeoutSeconds = 30.0;
-
-        /// <summary>把一次"取指纹 + 取冲突状态"提交到后台线程。绝不阻塞主线程。</summary>
-        private void StartPoll(double now)
-        {
-            var gen = ++pollGeneration;
-            pollInFlight = true;
-            pollStartedAt = now;
-
-            // 冲突状态是低频的（3s）；指纹是高频的（1.5s）。合并到同一次后台往返里，
-            // 需要时多跑几条只读 git 命令，避免一个 tick 内并发多次子进程。
-            var wantConflicts = conflictBadge != null && now - lastConflictCheck >= 3.0;
-            if (wantConflicts) lastConflictCheck = now;
-
-            var s = session;
-            System.Threading.Tasks.Task.Run(() =>
+            // Explicit actions can request a refresh even while the dock tab is detached.
+            if (workspaceRead?.IsCompleted == true && (rendered || workspaceReadRequested))
             {
-                var pr = new PollResult { Generation = gen };
-                try
+                var completed = workspaceRead;
+                workspaceRead = null;
+                if (!workspaceReadRequested && pendingIndexOperations == 0 && !CommitIsPending)
+                    ApplyWorkspaceRead(completed);
+            }
+            if (workspaceRead != null || pendingIndexOperations > 0 || CommitIsPending) return;
+            if (!workspaceReadRequested && (!rendered || now < nextWorkspaceRead)) return;
+
+            var repository = session;
+            var requested = workspaceReadRequested;
+            var selectedPath = activePage == WorkspacePage.Changes ? selectedWorkingPath : null;
+            workspaceReadRequested = false;
+            nextWorkspaceRead = now + 3;
+            workspaceRead = Task.Run(() =>
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+                var fingerprint = repository.GetFingerprint();
+                var status = repository.LoadStatus(timeout.Token);
+                return new WorkspaceRead
                 {
-                    pr.Fingerprint = s.GetFingerprint();
-                    if (wantConflicts)
-                    {
-                        // 一次 status 取全冲突路径 + merge/rebase 在途状态：
-                        // 原先三个方法各走一遍，其中 LoadConflictPaths 与 IsRebaseInProgressQuiet
-                        // 会先后 fork 两次 `git status -b -u`。
-                        var snap = s.LoadConflictSnapshot();
-                        pr.ConflictPaths = snap.ConflictPaths;
-                        pr.InMerge = snap.InMerge;
-                        pr.InRebase = snap.InRebase;
-                        pr.ConflictValid = true;
-                    }
-                }
-                catch (Exception ex)
-                {
-                    // 后台失败不清空 UI，只放弃本轮。错误原文随结果带回主线程再打印，
-                    // 日志与去重状态因此都只归主线程所有，后台线程不碰共享字段。
-                    pr.Error = ex.Message;
-                    pr.Fingerprint = null;
-                    pr.ConflictValid = false;
-                }
-                pendingPoll = pr;
+                    Fingerprint = fingerprint,
+                    Status = status,
+                    Conflicts = repository.ReadConflictSnapshot(status),
+                    SelectedPath = selectedPath,
+                    FileStamp = selectedPath != null ? repository.ReadWorkingFileStamp(selectedPath) : default,
+                    IndexStamp = selectedPath != null ? repository.ReadIndexStamp() : 0,
+                    Requested = requested,
+                };
             });
         }
 
-        /// <summary>主线程：应用后台轮询结果。过期结果（已被超时重试顶替）直接丢弃。</summary>
-        private void ApplyPendingPoll()
+        private void ApplyWorkspaceRead(Task<WorkspaceRead> completed)
         {
-            var pr = pendingPoll;
-            if (pr == null) return;
-            pendingPoll = null;
-            // 过期结果不得清 pollInFlight：新一代可能仍在飞
-            if (pr.Generation != pollGeneration) return;
-            pollInFlight = false;
-
-            // 失败日志去重：git 持续不可用（未安装 / PATH 变化 / 仓库被移走）时不再按轮询节奏刷屏；
-            // 错误内容变化会重新报告，成功一轮后再次失败也会重新报告。
-            if (pr.Error != null)
+            if (completed.IsFaulted || completed.IsCanceled)
             {
-                if (pr.Error != lastPollError) Debug.LogWarning("[gitui] poll failed: " + pr.Error);
-                lastPollError = pr.Error;
-            }
-            else
-            {
-                lastPollError = null;
+                var error = completed.Exception?.GetBaseException().Message ?? I18n.L(I18n.Keys.LoadingChanges);
+                if (error != lastWorkspaceError) Debug.LogWarning("[gitui] status refresh failed: " + error);
+                if (workingStatus.Entries == null || activePage == WorkspacePage.Changes) SetCommitError(error);
+                lastWorkspaceError = error;
+                return;
             }
 
-            if (pr.ConflictValid) ApplyConflictBadge(pr.ConflictPaths, pr.InMerge, pr.InRebase);
-
-            if (pr.Fingerprint == null) return;
-            if (pr.Fingerprint == lastFingerprint) return;
-            var alreadyWatching = lastFingerprint != null;
-            lastFingerprint = pr.Fingerprint;
-            if (!alreadyWatching && historyRequest != null) return;
-            RefreshWorkingStatus();
-            RefreshData();
+            var result = completed.Result;
+            if (lastWorkspaceError != null && commitError.text == lastWorkspaceError) SetCommitError(null);
+            lastWorkspaceError = null;
+            var refsChanged = !string.IsNullOrEmpty(result.Fingerprint) && lastFingerprint != null && result.Fingerprint != lastFingerprint;
+            if (!string.IsNullOrEmpty(result.Fingerprint)) lastFingerprint = result.Fingerprint;
+            var previewChanged = result.SelectedPath != null && result.SelectedPath == selectedWorkingPath
+                && (measuredWorkingPath != result.SelectedPath || measuredFileStamp != result.FileStamp
+                    || measuredIndexStamp != result.IndexStamp || refsChanged);
+            if (result.SelectedPath != null)
+            {
+                measuredWorkingPath = result.SelectedPath;
+                measuredFileStamp = result.FileStamp;
+                measuredIndexStamp = result.IndexStamp;
+            }
+            ApplyWorkingStatus(result.Status, result.Requested || previewChanged);
+            ApplyConflictBadge(result.Conflicts.ConflictPaths, result.Conflicts.InMerge, result.Conflicts.InRebase);
+            if (refsChanged) RefreshData();
         }
 
         /// <summary>冲突徽标按 merge/rebase 状态刷新（UI 部分，必须在主线程调用）。</summary>
@@ -1840,9 +1764,6 @@ namespace KF.GitUI
             Merge3Window.Open(repository, item?.OpsPath ?? item?.Path, snapshot =>
             {
                 if (this == null || session != repository) return;
-                // Discard a poll that started before the resolution finished.
-                pollGeneration++;
-                pollInFlight = false;
                 ApplyConflictBadge(snapshot.ConflictPaths, snapshot.InMerge, snapshot.InRebase);
                 RefreshWorkingStatus();
             }, () => ReviewMergeCommit(repository));
@@ -3079,7 +3000,6 @@ namespace KF.GitUI
         {
             activePage = page;
             RenderActivePage();
-            if (page == WorkspacePage.Changes) RefreshWorkingStatus();
             if (page == WorkspacePage.RepositoryTools) RefreshNested();
         }
 
@@ -3552,6 +3472,8 @@ namespace KF.GitUI
             commitDraftKey = null;
             historyRequest?.Cancel();
             historyRequest = null;
+            workspaceRead = null;
+            workspaceReadRequested = false;
             session?.Dispose();
             session = null;
         }

@@ -221,11 +221,12 @@ namespace KF.GitUI
             try
             {
                 var sb = new StringBuilder();
-                var gitDir = Path.Combine(projectPath, ".git");
+                var gitDir = GetGitDirectory();
+                var commonDir = GetCommonGitDirectory();
                 if (Directory.Exists(gitDir))
                 {
                     sb.Append("HEAD=").Append(ReadFileOrEmpty(Path.Combine(gitDir, "HEAD")));
-                    var refsDir = Path.Combine(gitDir, "refs");
+                    var refsDir = Path.Combine(commonDir, "refs");
                     if (Directory.Exists(refsDir))
                     {
                         var files = new List<string>(Directory.GetFiles(refsDir, "*", SearchOption.AllDirectories));
@@ -233,11 +234,11 @@ namespace KF.GitUI
                         foreach (var f in files)
                         {
                             var info = new FileInfo(f);
-                            sb.Append('|').Append(info.FullName.Substring(gitDir.Length)).Append(':')
+                            sb.Append('|').Append(info.FullName.Substring(commonDir.Length)).Append(':')
                                 .Append(info.LastWriteTimeUtc.Ticks).Append(':').Append(info.Length);
                         }
                     }
-                    var packed = Path.Combine(gitDir, "packed-refs");
+                    var packed = Path.Combine(commonDir, "packed-refs");
                     if (File.Exists(packed))
                     {
                         var info = new FileInfo(packed);
@@ -813,9 +814,11 @@ namespace KF.GitUI
         /// 工作区状态（status -b -u --porcelain）：localBranch/remoteBranch/ahead/behind + entries(X/Y)。
         /// 未使用缓存：窗口按 1.5s 指纹节流重建，Commit 页操作后主动重载。
         /// </summary>
-        public GitStatus LoadStatus()
+        public GitStatus LoadStatus() => LoadStatus(CancellationToken.None);
+
+        internal GitStatus LoadStatus(CancellationToken cancellationToken)
         {
-            var task = new GitStatusTask(platform, new GitObjectFactory(environment))
+            var task = new GitStatusTask(platform, new GitObjectFactory(environment), cancellationToken)
                 .Configure(platform.ProcessManager);
             Prepare(task);
             GitStatus result;
@@ -1147,9 +1150,12 @@ namespace KF.GitUI
         /// status（LoadConflictPaths 一次，IsRebaseInProgressQuiet 在无 rebase 目录时再一次），
         /// 在大仓库（含 Library/、未跟踪大目录）下等于每轮多扫一遍整个工作区。
         /// </summary>
-        public ConflictSnapshot LoadConflictSnapshot()
+        public ConflictSnapshot LoadConflictSnapshot() => ReadConflictSnapshot(LoadStatus());
+
+        internal ConflictSnapshot ReadConflictSnapshot(GitStatus status)
         {
-            var paths = LoadConflictPaths();
+            var paths = status.Entries?.Where(entry => entry.Unmerged).Select(entry => entry.path).ToList()
+                ?? new List<string>();
             var gitDirectory = GetGitDirectory();
             return new ConflictSnapshot
             {
@@ -1160,15 +1166,28 @@ namespace KF.GitUI
         }
 
         private string resolvedGitDirectory;
+        private string resolvedCommonGitDirectory;
 
-        private string GetGitDirectory()
+        private string GetGitDirectory() => resolvedGitDirectory ?? (resolvedGitDirectory = ResolveGitDirectory("--git-dir"));
+
+        private string GetCommonGitDirectory() => resolvedCommonGitDirectory
+            ?? (resolvedCommonGitDirectory = ResolveGitDirectory("--git-common-dir"));
+
+        private string ResolveGitDirectory(string option)
         {
-            if (resolvedGitDirectory != null) return resolvedGitDirectory;
-            var task = new GitProcessTask<string>(platform, "rev-parse --git-dir", new StringOutputProcessor())
+            var task = new GitProcessTask<string>(platform, "rev-parse " + option, new StringOutputProcessor())
                 .Configure(platform.ProcessManager);
-            var directory = RunOp("git rev-parse --git-dir", task).Trim();
-            return resolvedGitDirectory = Path.GetFullPath(Path.Combine(projectPath, directory));
+            var directory = RunOp("git rev-parse " + option, task).Trim();
+            return Path.GetFullPath(Path.Combine(projectPath, directory));
         }
+
+        internal (long Length, long WriteTicks) ReadWorkingFileStamp(string path)
+        {
+            var file = new FileInfo(Path.Combine(environment.RepositoryPath.ToString(), path));
+            return file.Exists ? (file.Length, file.LastWriteTimeUtc.Ticks) : (-1, 0);
+        }
+
+        internal long ReadIndexStamp() => File.GetLastWriteTimeUtc(Path.Combine(GetGitDirectory(), "index")).Ticks;
 
         private static bool IsRebaseDirectory(string gitDirectory)
         {
