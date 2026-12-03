@@ -116,6 +116,7 @@ namespace KF.GitUI
         public const string TabCommitCount = "tab.commitCount";
         public const string HistoryViewOptions = "ui.history.viewOptions";
         public const string ChangesSelectionHint = "ui.changes.selectionHint";
+        public const string CommitNothingSelectedHint = "commit.nothingSelectedHint";
         public const string ChangesPreviewSelectFile = "ui.changes.preview.selectFile";
         public const string ChangesPreviewStaged = "ui.changes.preview.staged";
         public const string ChangesPreviewUnstaged = "ui.changes.preview.unstaged";

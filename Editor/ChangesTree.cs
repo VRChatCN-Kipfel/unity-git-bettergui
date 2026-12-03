@@ -75,7 +75,33 @@ namespace KF.GitUI
             tree.itemsChosen += OnItemsChosen;
             tree.selectedIndicesChanged += OnSelectionChanged;
             tree.style.flexGrow = 1f;
+            if (mode == Mode.Checkable) RegisterCallback<KeyDownEvent>(ToggleSelectedWithKeyboard, TrickleDown.TrickleDown);
             Add(tree);
+        }
+
+        private void ToggleSelectedWithKeyboard(KeyDownEvent evt)
+        {
+            if (evt.keyCode != KeyCode.Space || evt.modifiers != EventModifiers.None || SelectedItem == null) return;
+            for (var target = evt.target as VisualElement; target != null && target != tree; target = target.parent)
+                if (target is Toggle) return;
+
+            ToggleChanged?.Invoke(SelectedItem, !SelectedItem.IsStaged);
+            evt.PreventDefault();
+            evt.StopImmediatePropagation();
+        }
+
+        internal void FitWorkingGroup()
+        {
+            const int maxVisibleRows = 10;
+            var count = tree.itemsSource.Count;
+            var height = Math.Min(count, maxVisibleRows) * RowHeightPx;
+            style.flexGrow = 0;
+            style.flexShrink = 0;
+            style.height = count == 0 ? new StyleLength(StyleKeyword.Auto) : new StyleLength(height);
+            tree.style.flexShrink = 0;
+            tree.style.height = height;
+            tree.style.display = count == 0 ? DisplayStyle.None : DisplayStyle.Flex;
+            tree.Q<ScrollView>().nestedInteractionKind = ScrollView.NestedInteractionKind.ForwardScrolling;
         }
 
         /// <summary>顶部提示（"loading…"/空态文案）；空串隐藏。</summary>

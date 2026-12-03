@@ -345,7 +345,7 @@ namespace KF.GitUI
                         try
                         {
                             FillChangesTree(conflictedTree, conflicted, I18n.Keys.CommitNoConflicts);
-                            FillChangesTree(stagedTree, staged, I18n.Keys.CommitClean);
+                            FillChangesTree(stagedTree, staged, I18n.Keys.CommitNothingSelectedHint);
                             FillChangesTree(unstagedTree, unstaged, I18n.Keys.CommitNoChanges);
                             FillChangesTree(untrackedTree, untracked, I18n.Keys.CommitNoUntracked);
                             FillChangesTree(ignoredTree, ignored, I18n.Keys.CommitNoIgnored);
@@ -375,6 +375,7 @@ namespace KF.GitUI
         {
             tree.ClearSelectionSilently();
             tree.SetFiles(ChangesTree.BuildFromEntries(entries));
+            tree.FitWorkingGroup();
             tree.SetHint(entries.Count == 0 ? I18n.L(emptyHint) : "");
         }
 
@@ -3151,15 +3152,9 @@ namespace KF.GitUI
             var split = new TwoPaneSplitView(0, 330, TwoPaneSplitViewOrientation.Horizontal);
             split.name = "commit-split";
 
-            // 左：两个折叠区（JetBrains Commit 直觉——用户拍板 2026-10）：
-            //   上 = 冲突（Conflicts）→ 已暂存（Staged）→ 未暂存（Changes）→ 未跟踪（Untracked）
-            //   S2-11：从两区扩为四区（JetBrains GitStageTree.kt:426-457 的
-            //   CONFLICTED/STAGED/UNSTAGED/UNTRACKED 语义）。Ignored 一档未做：
-            //   GitStatusTask.ProcessArguments 硬编码无 --ignored，数据层拿不到，
-            //   故本项只做不依赖数据层改动的三档拆分（不静默省略，如实记录）。
-            var left = new VisualElement();
-            left.style.flexDirection = FlexDirection.Column;
+            var left = new ScrollView(ScrollViewMode.Vertical) { name = "working-groups-scroll" };
             left.style.flexGrow = 1f;
+            left.style.minHeight = 0;
             var selectionHint = new Label(I18n.L(I18n.Keys.ChangesSelectionHint)) { name = "changes-selection-hint" };
             selectionHint.style.whiteSpace = WhiteSpace.Normal;
             selectionHint.style.marginLeft = 6;
