@@ -47,6 +47,8 @@ namespace KF.GitUI
         private Button remove;
         private Button import;
         private Button reveal;
+        private VisualElement resultRow;
+        private TextField resultLocation;
         private HelpBox status;
         private ScrollView statusScroll;
         private ProgressBar progress;
@@ -160,9 +162,15 @@ namespace KF.GitUI
 
             var output = ButtonRow();
             destination = new TextField(I18n.L(I18n.Keys.HistoryImportDestination)) { name = "import-destination", value = targetValue };
-            destination.style.flexGrow = 1f;
+            FitPathField(destination);
             output.Add(destination);
-            output.Add(new Button(ChooseParent) { text = I18n.L(I18n.Keys.HistoryImportChooseParent) });
+            var chooseParent = new Button(ChooseParent)
+            {
+                name = "import-choose-parent",
+                text = I18n.L(I18n.Keys.HistoryImportChooseParent),
+            };
+            chooseParent.style.flexShrink = 0;
+            output.Add(chooseParent);
             form.Add(output);
 
             identityName = new TextField(I18n.L(I18n.Keys.CommitIdentityName)) { name = "import-name", value = nameValue };
@@ -192,10 +200,19 @@ namespace KF.GitUI
                 name = "import-reveal",
                 text = I18n.L(I18n.Keys.HistoryImportReveal),
             };
-            reveal.style.alignSelf = Align.FlexEnd;
+            reveal.style.flexShrink = 0;
+            resultLocation = new TextField(I18n.L(I18n.Keys.HistoryImportResultLocation))
+            {
+                name = "import-result-path",
+                isReadOnly = true,
+            };
+            FitPathField(resultLocation);
+            resultRow = ButtonRow();
+            resultRow.Add(resultLocation);
+            resultRow.Add(reveal);
             root.Add(progress);
             root.Add(statusScroll);
-            root.Add(reveal);
+            root.Add(resultRow);
 
             if (selection >= 0 && selection < snapshots.Count)
                 sources.SetSelectionWithoutNotify(new[] { selection });
@@ -225,7 +242,7 @@ namespace KF.GitUI
                 name = "uvcs-export",
                 value = uvcsExport?.value ?? string.Empty,
             };
-            uvcsExport.style.flexGrow = 1;
+            FitPathField(uvcsExport);
             uvcsExport.RegisterValueChangedCallback(_ => { ShowStatus(null); UpdateControls(); });
             row.Add(uvcsExport);
             row.Add(new Button(() =>
@@ -241,6 +258,13 @@ namespace KF.GitUI
             };
             panel.Add(uvcsBranch);
             return panel;
+        }
+
+        private static void FitPathField(TextField field)
+        {
+            field.style.flexGrow = 1;
+            field.style.flexBasis = 0;
+            field.style.minWidth = 0;
         }
 
         private static VisualElement ButtonRow()
@@ -284,7 +308,17 @@ namespace KF.GitUI
         private static string SuggestedDestination(string parent)
         {
             var current = new DirectoryInfo(GitIgnoreTemplateLibrary.ProjectRoot());
-            var basePath = parent ?? current.Parent?.FullName ?? current.FullName;
+            if (parent == null)
+            {
+                var outside = current.Parent;
+                for (var directory = current; directory != null; directory = directory.Parent)
+                {
+                    var git = Path.Combine(directory.FullName, ".git");
+                    if (Directory.Exists(git) || File.Exists(git)) outside = directory.Parent;
+                }
+                parent = outside?.FullName ?? current.FullName;
+            }
+            var basePath = parent;
             var name = current.Name + "-imported";
             var candidate = Path.Combine(basePath, name);
             for (var number = 2; Directory.Exists(candidate) || File.Exists(candidate); number++)
@@ -441,6 +475,12 @@ namespace KF.GitUI
                 destination.Focus();
                 return;
             }
+            if (Directory.Exists(target) || File.Exists(target))
+            {
+                ShowStatus(I18n.L(I18n.Keys.HistoryImportDestinationOccupied), true);
+                destination.Focus();
+                return;
+            }
             var identity = new GitUser(identityName.value, identityEmail.value);
             if (!GitSession.IsValidCommitIdentity(identity))
             {
@@ -484,7 +524,7 @@ namespace KF.GitUI
                 }
                 if (this == null) return;
                 resultPath = Path.GetFullPath(target);
-                ShowStatus(message + "\n" + resultPath);
+                ShowStatus(message);
             }
             catch (GitSession.GitUnavailableException)
             {
@@ -539,12 +579,16 @@ namespace KF.GitUI
                 : showSvn ? I18n.Keys.SvnImportIdentityHint : I18n.Keys.HistoryImportIdentityHint);
             svnInspect.SetEnabled(!string.IsNullOrWhiteSpace(svnSource.value));
             emptyHint.style.display = snapshots.Count == 0 ? DisplayStyle.Flex : DisplayStyle.None;
+            sources.style.display = snapshots.Count > 0 ? DisplayStyle.Flex : DisplayStyle.None;
             moveEarlier.SetEnabled(index > 0);
             moveLater.SetEnabled(index >= 0 && index < snapshots.Count - 1);
             remove.SetEnabled(index >= 0);
             var hasSource = IsUvcsSource ? !string.IsNullOrWhiteSpace(uvcsExport.value) : VersionCount > 0;
             import.SetEnabled(hasSource && !string.IsNullOrWhiteSpace(destination.value));
-            reveal.style.display = resultPath == null ? DisplayStyle.None : DisplayStyle.Flex;
+            resultRow.style.display = resultPath == null ? DisplayStyle.None : DisplayStyle.Flex;
+            reveal.style.display = resultRow.style.display;
+            resultLocation.SetValueWithoutNotify(resultPath ?? string.Empty);
+            resultLocation.tooltip = resultPath;
             ShowStatus(statusText, statusIsError);
             UpdateProgress();
         }

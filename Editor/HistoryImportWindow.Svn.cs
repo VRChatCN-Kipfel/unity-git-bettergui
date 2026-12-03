@@ -36,7 +36,7 @@ namespace KF.GitUI
 
             var sourceRow = ButtonRow();
             svnSource = new TextField(I18n.L(I18n.Keys.SvnImportSource)) { name = "svn-source", value = sourceValue };
-            svnSource.style.flexGrow = 1f;
+            FitPathField(svnSource);
             sourceRow.Add(svnSource);
             sourceRow.Add(new Button(ChooseSvnWorkingCopy)
             {
@@ -52,7 +52,7 @@ namespace KF.GitUI
                 value = clientValue,
                 tooltip = I18n.L(I18n.Keys.SvnImportClientHint),
             };
-            svnClient.style.flexGrow = 1f;
+            FitPathField(svnClient);
             clientRow.Add(svnClient);
             clientRow.Add(new Button(ChooseSvnClient) { text = I18n.L(I18n.Keys.SvnImportChooseClient) });
             svnInspect = new Button(ReadSvnRevisions) { name = "svn-inspect", text = I18n.L(I18n.Keys.SvnImportInspect) };

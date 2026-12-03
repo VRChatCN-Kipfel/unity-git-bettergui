@@ -32,6 +32,8 @@
   "ui.historyImport.destination": "新工程路径",
   "ui.historyImport.chooseParent": "选择上级目录…",
   "ui.historyImport.destinationRequired": "请输入新工程的完整目录路径。",
+  "ui.historyImport.destinationOccupied": "该路径已有文件或文件夹。请选择其他位置，或换一个新工程名称。",
+  "ui.historyImport.resultLocation": "迁入后的工程位置",
   "ui.historyImport.confirm": "导入到新工程",
   "ui.historyImport.identityHint": "姓名和邮箱会写入新工程的提交记录。",
   "ui.historyImport.inspecting": "正在检查快照…",

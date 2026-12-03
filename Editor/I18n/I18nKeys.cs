@@ -44,6 +44,8 @@ namespace KF.GitUI
         public const string HistoryImportDestination = "ui.historyImport.destination";
         public const string HistoryImportChooseParent = "ui.historyImport.chooseParent";
         public const string HistoryImportDestinationRequired = "ui.historyImport.destinationRequired";
+        public const string HistoryImportDestinationOccupied = "ui.historyImport.destinationOccupied";
+        public const string HistoryImportResultLocation = "ui.historyImport.resultLocation";
         public const string HistoryImportConfirm = "ui.historyImport.confirm";
         public const string HistoryImportIdentityHint = "ui.historyImport.identityHint";
         public const string HistoryImportInspecting = "ui.historyImport.inspecting";

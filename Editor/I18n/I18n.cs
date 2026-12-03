@@ -59,6 +59,8 @@ namespace KF.GitUI
                 [Keys.HistoryImportDestination] = "New project folder",
                 [Keys.HistoryImportChooseParent] = "Choose parent folder…",
                 [Keys.HistoryImportDestinationRequired] = "Enter the full path for a new project folder.",
+                [Keys.HistoryImportDestinationOccupied] = "A file or folder already uses this path. Choose another project folder or enter a new name.",
+                [Keys.HistoryImportResultLocation] = "Imported project location",
                 [Keys.HistoryImportConfirm] = "Import into new project",
                 [Keys.HistoryImportIdentityHint] = "The new project records this name and email on imported commits.",
                 [Keys.HistoryImportInspecting] = "Checking snapshots…",
