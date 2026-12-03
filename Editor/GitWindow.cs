@@ -833,12 +833,53 @@ namespace KF.GitUI
             else PreviewHistoryFile(null);
         }
 
+        private string GetHistoricalFileVersion(ChangeItem item)
+        {
+            if (item == null || item.IsDirectory || string.IsNullOrEmpty(displayedHistoryCommit.CommitID)) return null;
+            if (!item.DeletedInHistory) return displayedHistoryCommit.CommitID;
+            return item.ComparisonParent ?? displayedHistoryCommit.Parents?.FirstOrDefault();
+        }
+
+        private async void SaveHistoricalFile(ChangeItem item)
+        {
+            var source = session;
+            var version = GetHistoricalFileVersion(item);
+            if (source == null || exportingVersion || version == null) return;
+
+            var path = item.OpsPath ?? item.Path;
+            var name = Path.GetFileName(path);
+            var extension = Path.GetExtension(name);
+            var stem = Path.GetFileNameWithoutExtension(name);
+            if (string.IsNullOrEmpty(stem))
+            {
+                stem = name;
+                extension = "";
+            }
+            var title = I18n.L(item.DeletedInHistory ? I18n.Keys.HistorySaveDeletedFileCopy : I18n.Keys.HistorySaveFileCopy);
+            var project = new DirectoryInfo(source.ProjectPath);
+            var destination = EditorUtility.SaveFilePanel(title, project.Parent?.FullName ?? project.FullName,
+                stem + "-" + version.Substring(0, Math.Min(7, version.Length)), extension.TrimStart('.'));
+            if (string.IsNullOrEmpty(destination)) return;
+            await SaveHistoricalFileTo(source, version, path, destination);
+        }
+
+        private Task SaveHistoricalFileTo(GitSession source, string version, string path, string destination)
+        {
+            return WriteHistoryExport(destination, () => source.SaveHistoricalFileCopy(version, path, destination),
+                I18n.L(I18n.Keys.HistorySavingFile, Path.GetFileName(path)), singleFile: true);
+        }
+
         private IEnumerable<IGitContextAction> HistoryFileActions(ChangeItem item)
         {
             if (item == null) yield break;
             if (!item.IsDirectory)
             {
                 yield return new DelegateAction("history.compare", I18n.L(I18n.Keys.ChangesPreviewOpen), () => OpenCommitFileDiff(item));
+                var saveLabel = item.DeletedInHistory ? I18n.Keys.HistorySaveDeletedFileCopy : I18n.Keys.HistorySaveFileCopy;
+                yield return new DelegateAction("history.saveFileCopy", I18n.L(saveLabel), () => SaveHistoricalFile(item))
+                {
+                    Enabled = !exportingVersion && GetHistoricalFileVersion(item) != null,
+                };
                 var path = item.OpsPath ?? item.Path;
                 yield return new DelegateAction("history.openWorking", I18n.L(I18n.Keys.HistoryOpenWorkingFile), () => OpenFile(session, item))
                 {
@@ -1012,6 +1053,7 @@ namespace KF.GitUI
         private bool exportingVersion;
         private string versionExportMessage;
         private string exportedVersionPath;
+        private bool exportedSingleFile;
         private Button exportVersionButton;
         private Label versionExportStatus;
         private Button revealVersionButton;
@@ -1027,6 +1069,8 @@ namespace KF.GitUI
             exportVersionButton.style.display = string.IsNullOrEmpty(versionToExport.CommitID)
                 ? DisplayStyle.None : DisplayStyle.Flex;
             exportVersionButton.SetEnabled(!exportingVersion);
+            historyDiff?.UpdateSaveFileAvailability(exportingVersion);
+            revealVersionButton.text = I18n.L(exportedSingleFile ? I18n.Keys.HistoryRevealSavedFile : I18n.Keys.ExportVersionZipReveal);
             versionExportStatus.text = versionExportMessage ?? string.Empty;
             versionExportStatus.style.display = string.IsNullOrEmpty(versionExportMessage)
                 ? DisplayStyle.None : DisplayStyle.Flex;
@@ -1043,21 +1087,32 @@ namespace KF.GitUI
             var destination = EditorUtility.SaveFilePanel(I18n.L(I18n.Keys.ExportVersionZip),
                 project.Parent?.FullName ?? project.FullName, project.Name + "-" + entry.ShortID, "zip");
             if (string.IsNullOrEmpty(destination)) return;
+            var replaceExisting = File.Exists(destination);
+            await WriteHistoryExport(destination, () => exportingSession.ExportVersionZip(entry.CommitID, destination, replaceExisting),
+                I18n.L(I18n.Keys.ExportVersionZipInProgress, entry.ShortID), singleFile: false);
+        }
 
+        private async Task WriteHistoryExport(string destination, Action write, string progressText, bool singleFile)
+        {
+            if (exportingVersion) return;
             exportingVersion = true;
             exportedVersionPath = null;
-            versionExportMessage = I18n.L(I18n.Keys.ExportVersionZipInProgress, entry.ShortID);
+            versionExportMessage = progressText;
             UpdateVersionExportControls();
             try
             {
-                var replaceExisting = File.Exists(destination);
-                await Task.Run(() => exportingSession.ExportVersionZip(entry.CommitID, destination, replaceExisting));
+                await Task.Run(write);
                 exportedVersionPath = destination;
-                versionExportMessage = I18n.L(I18n.Keys.ExportVersionZipDone, Path.GetFileName(destination));
+                exportedSingleFile = singleFile;
+                var success = singleFile ? I18n.Keys.HistorySavedFile : I18n.Keys.ExportVersionZipDone;
+                versionExportMessage = I18n.L(success, Path.GetFileName(destination));
             }
             catch (Exception ex)
             {
-                versionExportMessage = I18n.L(I18n.Keys.ExportVersionZipFailed) + "\n" + ex.Message;
+                var failure = singleFile ? I18n.Keys.HistorySaveFileFailed : I18n.Keys.ExportVersionZipFailed;
+                var detail = singleFile && ex is IOException && File.Exists(destination)
+                    ? I18n.L(I18n.Keys.HistorySaveChooseNewName) : ex.Message;
+                versionExportMessage = I18n.L(failure) + "\n" + detail;
             }
             finally
             {
@@ -1085,6 +1140,7 @@ namespace KF.GitUI
             controls.Add(versionExportStatus);
             revealVersionButton = new Button(() => EditorUtility.RevealInFinder(exportedVersionPath))
             {
+                name = "history-export-reveal",
                 text = I18n.L(I18n.Keys.ExportVersionZipReveal),
             };
             revealVersionButton.style.alignSelf = Align.FlexStart;
@@ -3035,7 +3091,7 @@ namespace KF.GitUI
             changesTree.SelectionChanged += item => PreviewHistoryFile(item);
             changesTree.ItemChosen += OpenCommitFileDiff;
             inner.Add(changesTree);
-            historyDiff = new FileDiffPreview(historical: true);
+            historyDiff = new FileDiffPreview(historical: true, saveHistoricalFile: SaveHistoricalFile);
             var detailScroll = new ScrollView(ScrollViewMode.Vertical);
             detailScroll.Add(BuildVersionExportControls());
             detailText = new Label(I18n.L(I18n.Keys.SelectACommit));

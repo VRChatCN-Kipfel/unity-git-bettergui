@@ -127,6 +127,14 @@ namespace KF.GitUI
         public const string HistoryPreviewFirstVersion = "ui.history.preview.firstVersion";
         public const string HistoryPreviewToParent = "ui.history.preview.toParent";
         public const string HistoryOpenWorkingFile = "ui.history.openWorkingFile";
+        public const string HistorySaveFileCopy = "ui.history.saveFileCopy";
+        public const string HistorySaveDeletedFileCopy = "ui.history.saveDeletedFileCopy";
+        public const string HistorySaveFileHint = "ui.history.saveFileHint";
+        public const string HistorySavingFile = "ui.history.savingFile";
+        public const string HistorySavedFile = "ui.history.savedFile";
+        public const string HistorySaveFileFailed = "ui.history.saveFileFailed";
+        public const string HistorySaveChooseNewName = "ui.history.saveChooseNewName";
+        public const string HistoryRevealSavedFile = "ui.history.revealSavedFile";
         public const string CommitSummaryLabel = "commit.summaryLabel";
         public const string CommitBodyLabel = "commit.bodyLabel";
         public const string CommitAmend = "commit.amend";

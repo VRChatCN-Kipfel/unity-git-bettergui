@@ -18,6 +18,7 @@ namespace KF.GitUI
         private readonly Button open;
         private readonly Button switchScope;
         private readonly Button resolve;
+        private readonly Button saveFile;
         private readonly ListView lines;
         private GitSession session;
         private ChangeItem selected;
@@ -27,7 +28,7 @@ namespace KF.GitUI
         private CancellationTokenSource pending;
         private bool openWhenReady;
 
-        internal FileDiffPreview(bool historical, Action resolveConflicts = null)
+        internal FileDiffPreview(bool historical, Action resolveConflicts = null, Action<ChangeItem> saveHistoricalFile = null)
         {
             this.historical = historical;
             var role = historical ? "history" : "working";
@@ -53,6 +54,15 @@ namespace KF.GitUI
             toolbar.Add(switchScope);
             open = new Button(OpenComparison) { name = role + "-preview-open", text = I18n.L(I18n.Keys.ChangesPreviewOpen) };
             toolbar.Add(open);
+            if (saveHistoricalFile != null)
+            {
+                saveFile = new Button(() => saveHistoricalFile(selected))
+                {
+                    name = role + "-preview-save-file",
+                    tooltip = I18n.L(I18n.Keys.HistorySaveFileHint),
+                };
+                toolbar.Add(saveFile);
+            }
             resolve = new Button(() => resolveConflicts?.Invoke()) { name = role + "-preview-resolve", text = I18n.L(I18n.Keys.ChangesPreviewResolve) };
             toolbar.Add(resolve);
             Add(toolbar);
@@ -95,6 +105,8 @@ namespace KF.GitUI
             openWhenReady = openInWindow;
             UpdateContent();
         }
+
+        internal void UpdateSaveFileAvailability(bool busy) => saveFile?.SetEnabled(!busy);
 
         private static bool HasBothScopes(GitStatusEntry entry)
         {
@@ -140,6 +152,12 @@ namespace KF.GitUI
             switchScope.style.display = bothScopes ? DisplayStyle.Flex : DisplayStyle.None;
             switchScope.text = ScopeTitle(current == FileComparisonScope.Staged ? FileComparisonScope.Unstaged : FileComparisonScope.Staged);
             resolve.style.display = entry?.Unmerged == true ? DisplayStyle.Flex : DisplayStyle.None;
+            if (saveFile != null)
+            {
+                var deleted = item?.DeletedInHistory == true;
+                saveFile.style.display = canCompare && (!deleted || parent != null) ? DisplayStyle.Flex : DisplayStyle.None;
+                saveFile.text = I18n.L(deleted ? I18n.Keys.HistorySaveDeletedFileCopy : I18n.Keys.HistorySaveFileCopy);
+            }
             open.style.display = DisplayStyle.None;
             SetRows(null);
             if (!canCompare)

@@ -630,23 +630,79 @@ namespace KF.GitUI
         /// <summary>将此工程在指定提交中的归档内容写入 ZIP。成功后才发布到目标路径。</summary>
         public void ExportVersionZip(string commitId, string destination, bool replaceExisting = false)
         {
-            if (commitId == null || (commitId.Length != 40 && commitId.Length != 64))
-                throw new ArgumentException("A full Git commit ID is required.", nameof(commitId));
-            foreach (var character in commitId)
-                if (!Uri.IsHexDigit(character))
-                    throw new ArgumentException("A full Git commit ID is required.", nameof(commitId));
-
-            var output = Path.GetFullPath(destination);
-            if (!replaceExisting && File.Exists(output)) throw new IOException("The ZIP destination already exists.");
-            var temporary = Path.Combine(Path.GetDirectoryName(output), ".gitui-export-" + Guid.NewGuid().ToString("N") + ".tmp");
-            try
+            RequireFullCommitId(commitId);
+            PublishFile(destination, replaceExisting, temporary =>
             {
                 var arguments = "archive --format=zip --output="
                     + GitCommandLine.QuoteArgument(temporary, environment.IsWindows) + " " + commitId;
                 var archive = new GitProcessTask<string>(platform, arguments, new StringOutputProcessor())
                     .Configure(platform.ProcessManager);
                 RunOp("git archive", archive);
+            });
+        }
 
+        /// <summary>从指定版本另存文件的 Git 原始字节。目标必须是新文件。</summary>
+        public void SaveHistoricalFileCopy(string commitId, string repositoryPath, string destination)
+        {
+            RequireFullCommitId(commitId);
+            if (string.IsNullOrEmpty(repositoryPath) || Path.IsPathRooted(repositoryPath))
+                throw new ArgumentException("A repository-relative file path is required.", nameof(repositoryPath));
+
+            PublishFile(destination, replaceExisting: false, temporary =>
+            {
+                using var file = File.Open(temporary, FileMode.CreateNew, FileAccess.Write);
+                WriteHistoricalBlob(commitId, repositoryPath, file);
+            });
+        }
+
+        private void WriteHistoricalBlob(string commitId, string repositoryPath, Stream destination)
+        {
+            var objectName = commitId + ":" + repositoryPath;
+            var info = new System.Diagnostics.ProcessStartInfo(environment.GitExecutablePath.ToString(),
+                "cat-file blob " + GitCommandLine.QuoteArgument(objectName, environment.IsWindows))
+            {
+                WorkingDirectory = environment.RepositoryPath.ToString(),
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                StandardErrorEncoding = Encoding.UTF8,
+            };
+            platform.ProcessManager.GitProcessEnvironment.Configure(info);
+            using var process = System.Diagnostics.Process.Start(info);
+            var errors = process.StandardError.ReadToEndAsync();
+            try
+            {
+                process.StandardOutput.BaseStream.CopyTo(destination);
+            }
+            catch
+            {
+                if (!process.HasExited) process.Kill();
+                process.WaitForExit();
+                throw;
+            }
+            process.WaitForExit();
+            var error = errors.GetAwaiter().GetResult();
+            if (process.ExitCode != 0) throw new InvalidOperationException("git cat-file failed: " + error.Trim());
+        }
+
+        private static void RequireFullCommitId(string commitId)
+        {
+            if (commitId == null || (commitId.Length != 40 && commitId.Length != 64))
+                throw new ArgumentException("A full Git commit ID is required.", nameof(commitId));
+            foreach (var character in commitId)
+                if (!Uri.IsHexDigit(character))
+                    throw new ArgumentException("A full Git commit ID is required.", nameof(commitId));
+        }
+
+        private static void PublishFile(string destination, bool replaceExisting, Action<string> writeTemporary)
+        {
+            var output = Path.GetFullPath(destination);
+            if (!replaceExisting && File.Exists(output)) throw new IOException("The destination already exists.");
+            var temporary = Path.Combine(Path.GetDirectoryName(output), ".gitui-export-" + Guid.NewGuid().ToString("N") + ".tmp");
+            try
+            {
+                writeTemporary(temporary);
                 if (replaceExisting && File.Exists(output)) File.Replace(temporary, output, null);
                 else File.Move(temporary, output);
             }

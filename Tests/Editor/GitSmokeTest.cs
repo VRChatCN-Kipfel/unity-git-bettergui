@@ -4475,6 +4475,7 @@ namespace KF.GitUI.Tests
             VerifyCommitWorkflow();
             VerifyProjectSetup();
             VerifyVersionExport();
+            VerifyHistoricalFileCopy();
             SnapshotHistorySmokeTest.Run();
 
             // 恢复进入冒烟前的语言（EditorApplication.Exit 会终止进程，但保持对称、
@@ -4720,6 +4721,77 @@ namespace KF.GitUI.Tests
             using var text = new System.IO.StreamReader(asset.Open());
             if (text.ReadToEnd() != expectedContent)
                 throw new Exception("Version ZIP did not use the selected historical contents.");
+        }
+
+        public static void RunHistoricalFileCopy()
+        {
+            VerifyHistoricalFileCopy();
+            Debug.Log("[gitui-historical-file-copy] ALL OK");
+        }
+
+        private static void VerifyHistoricalFileCopy()
+        {
+            using var host = GitSession.Open(Environment.CurrentDirectory);
+            var sandbox = System.IO.Path.Combine(System.IO.Path.GetDirectoryName(host.ProjectPath),
+                "e2e-historical-file-copy-" + Guid.NewGuid().ToString("N"));
+            var git = host.Platform.Environment.GitExecutablePath.ToString();
+            try
+            {
+                using var fixture = RepoFixture.Create(System.IO.Path.Combine(sandbox, "Repository"), git);
+                fixture.Require("config core.autocrlf false");
+                fixture.Require("config core.hooksPath .git/hooks");
+                const string text = "Project/Assets/场景 data.txt";
+                const string binary = "Project/Assets/Bytes.bin";
+                var textFile = System.IO.Path.Combine(fixture.Dir, text);
+                var binaryFile = System.IO.Path.Combine(fixture.Dir, binary);
+                var originalText = System.Text.Encoding.UTF8.GetBytes("First edition\r\nNo trailing newline");
+                var originalBinary = new byte[] { 0, 1, 13, 10, 0, 255, 128, 127, 62, 10 };
+                System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(textFile));
+                System.IO.File.WriteAllBytes(textFile, originalText);
+                System.IO.File.WriteAllBytes(binaryFile, originalBinary);
+                fixture.Require("add --all");
+                fixture.Require("commit -q -m Original");
+                using var repository = GitSession.Open(fixture.Dir);
+                var oldVersion = repository.LoadHistory(1).Single().CommitID;
+                System.IO.File.Delete(binaryFile);
+                System.IO.File.WriteAllText(textFile, "Already committed");
+                fixture.Require("add --all");
+                fixture.Require("commit -q -m Later");
+                System.IO.File.WriteAllText(textFile, "Staged later change");
+                repository.Stage(new[] { text });
+                System.IO.File.WriteAllText(textFile, "Unsaved working change");
+                var latestVersion = repository.LoadHistory(1).Single().CommitID;
+                var indexBefore = FixtureUtil.RunCliOut(git, "show :\"" + text + "\"", fixture.Dir);
+                if (indexBefore?.Trim() != "Staged later change") throw new Exception("The index fixture is missing its staged edit.");
+                using var project = GitSession.Open(System.IO.Path.Combine(fixture.Dir, "Project"));
+
+                var textCopy = System.IO.Path.Combine(sandbox, "文本 copy.txt");
+                var binaryCopy = System.IO.Path.Combine(sandbox, "Deleted copy.bin");
+                project.SaveHistoricalFileCopy(oldVersion, text, textCopy);
+                project.SaveHistoricalFileCopy(oldVersion, binary, binaryCopy);
+                if (!System.IO.File.ReadAllBytes(textCopy).SequenceEqual(originalText)
+                    || !System.IO.File.ReadAllBytes(binaryCopy).SequenceEqual(originalBinary))
+                    throw new Exception("Historical copies were not byte-identical to Git blobs.");
+                try
+                {
+                    project.SaveHistoricalFileCopy(oldVersion, text, textFile);
+                    throw new Exception("The save replaced an existing working file.");
+                }
+                catch (System.IO.IOException) { }
+                var missing = System.IO.Path.Combine(sandbox, "Missing copy.bin");
+                try
+                {
+                    project.SaveHistoricalFileCopy(latestVersion, binary, missing);
+                    throw new Exception("A missing Git blob was exported.");
+                }
+                catch (InvalidOperationException) { }
+                if (System.IO.File.Exists(missing) || System.IO.Directory.EnumerateFiles(sandbox, ".gitui-export-*.tmp").Any()
+                    || System.IO.File.ReadAllText(textFile) != "Unsaved working change"
+                    || indexBefore != FixtureUtil.RunCliOut(git, "show :\"" + text + "\"", fixture.Dir)
+                    || repository.LoadHistory(1).Single().CommitID != latestVersion)
+                    throw new Exception("Saving a copy changed the worktree, index, history, or left staging files.");
+            }
+            finally { DeleteDir(sandbox); }
         }
 
         /// <summary>冒烟辅助：前台运行 git 命令；error=stderr（失败含退出码），output=stdout。</summary>

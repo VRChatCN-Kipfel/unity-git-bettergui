@@ -17,6 +17,7 @@ namespace KF.GitUI
         public bool IsStaged;        // 勾选显示（目录=子树全暂存）
         public GitStatusEntry? Entry;
         internal string ComparisonParent; // Per-parent history group; null uses the commit's default comparison.
+        internal bool DeletedInHistory => StatusText == "D";
     }
 
     /// <summary>
