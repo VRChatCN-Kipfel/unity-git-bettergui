@@ -1,0 +1,39 @@
+name: Unity batchmode smoke
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    name: Unity ${{ matrix.unity }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        unity: ['2022.3.22f1', '6000.0.67f1']
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Prepare Unity project
+        env:
+          UNITY_VERSION: ${{ matrix.unity }}
+        run: bash .github/ci/prepare-unity-smoke.sh .unity-smoke "$UNITY_VERSION"
+
+      - name: Run Unity batchmode smoke checks
+        uses: game-ci/unity-builder@eb1b9fba120c6e62c9fb7a7a81d6c107ce004c45 # v6.0.0
+        env:
+          GIT_CONFIG_EXTENSIONS: safe.directory=/github/workspace/.unity-smoke
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          projectPath: .unity-smoke
+          targetPlatform: StandaloneLinux64
+          buildMethod: GitUiCiSmoke.Run
+          allowDirtyBuild: true
+          customParameters: -batchmode -nographics -gituiExpectedUnityVersion ${{ matrix.unity }}

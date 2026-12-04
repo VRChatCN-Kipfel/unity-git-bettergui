@@ -63,11 +63,13 @@ Append `#v0.1.0` for a tagged release. This way you can use the tool window but 
 4. Open a project that is a Git worktree (or `git init` one) — the graph appears
    immediately.
 
-## Smoke tests — you run them yourself
+## Smoke tests
 
-**This repository has no CI.** No workflow runs on your pull request, no status check will
-turn green, and there is nothing to wait for. Verification is manual, and you are the one
-who runs it.
+Maintainers can run **Unity batchmode smoke** manually in GitHub Actions. Every run tests
+`2022.3.22f1` and `6000.0.67f1` in parallel, without mode inputs or preflight-only branches.
+GameCI handles activation using the `UNITY_EMAIL` and `UNITY_PASSWORD` Actions secrets.
+Each version checks the Git API and both ZIP and Unity Version Control history imports.
+The Editor streams output into the job log. Pull requests still use local verification.
 
 With the package wired into a host Unity project, run the editor in batch mode from a shell
 (`<host project path>` is that Unity project):
@@ -352,9 +354,8 @@ Editor/I18n/BuiltIn/zh-CN.meta.json
   sections that do not apply: change type, related issue, what changed, how you verified
   it, and the checklist.
 - One change type per pull request.
-- There is no CI to wait for; a maintainer reviews by reading the diff and reproducing
-  your smoke command. Expect questions about scope, `.meta` files and license
-  compatibility — those are the review's main axes.
+- Maintainers review the diff and reproduce the smoke checks as needed. Expect questions
+  about scope, `.meta` files, and license compatibility.
 - Keep the description honest about what you did not test.
 
 ## Issues
@@ -390,5 +391,5 @@ Editor/I18n/BuiltIn/zh-CN.meta.json
 
 - English and Chinese are both fine in issues, pull requests and review comments.
 - Be specific about the user-visible effect of your change, not only the implementation.
-- Be patient: reviewers reproduce your change by hand because there is no CI.
+- Allow time for reviewers to reproduce changes that need the Unity desktop.
 - Settle disagreement about scope in the issue before doing large work.
