@@ -56,10 +56,12 @@ https://github.com/VRChatCN-Kipfel/unity-git-bettergui.git
    下次刷新 / 重新导入时生效。
 4. 打开一个 git 工作树工程（或先 `git init`）—— 图谱立即呈现。
 
-## 冒烟测试 —— 由你自己执行
+## 冒烟测试
 
-**本仓库没有 CI。** 你的 PR 不会触发任何工作流，没有状态检查会变绿，也没有任何东西需要等待。
-验证是手动的，执行者就是你自己。
+维护者可在 GitHub Actions 手动运行 **Unity batchmode smoke**，选择 `6000.0.67f1`、`2022.3.22f1` 或 `both`。
+预检会检查镜像并准备测试工程。要实际运行编辑器，请在 Actions 配置 `UNITY_LICENSE`、`UNITY_EMAIL` 和
+`UNITY_PASSWORD`，并取消勾选 `preflight_only`。每个版本会检查 Git API、ZIP 历史导入和 Unity Version Control
+历史导入。编辑器输出直接显示在任务日志里。PR 继续提供本地验证结果。
 
 把包接进宿主 Unity 工程后，在 shell 里以批处理模式运行编辑器
 （`<宿主工程路径>` 指那个 Unity 工程）：
@@ -311,8 +313,7 @@ Editor/I18n/BuiltIn/zh-CN.meta.json
 - 按 PR 模板（`.github/PULL_REQUEST_TEMPLATE.md`）填写，不适用的段落直接删掉：
   变更类型、关联 issue、变更说明、验证方式、检查清单。
 - 一个 PR 只含一种类型的变更。
-- 没有 CI 需要等待；维护者靠读 diff 和复跑你的冒烟命令来审阅。预期会有关于范围、
-  `.meta` 文件与许可兼容性的提问 —— 这三条是审阅主线。
+- 维护者会审查改动，并按需复跑冒烟测试。审阅重点包括改动范围、`.meta` 文件与许可兼容性。
 - 描述里请如实说明哪些地方你没测。
 
 ## Issue
@@ -342,5 +343,5 @@ Editor/I18n/BuiltIn/zh-CN.meta.json
 
 - issue、PR 与审阅评论中，中英文都可以。
 - 请说清改动的用户可见效果，而不只是实现细节。
-- 请多一点耐心：因为没有 CI，审阅者要手工复现你的改动。
+- 涉及 Unity 桌面操作的改动，请留出时间让审阅者手工复现。
 - 关于范围的争议，请在大改动动手之前先在 issue 里谈定。

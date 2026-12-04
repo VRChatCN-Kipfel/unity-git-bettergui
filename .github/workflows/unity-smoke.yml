@@ -1,0 +1,90 @@
+name: Unity batchmode smoke
+
+on:
+  workflow_dispatch:
+    inputs:
+      unity_version:
+        description: Unity editor version
+        type: choice
+        options:
+          - '6000.0.67f1'
+          - '2022.3.22f1'
+          - 'both'
+        default: '6000.0.67f1'
+      preflight_only:
+        description: Check the image and test project without starting Unity
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# One workflow at a time so concurrent manual runs do not compete for a license.
+concurrency:
+  group: unity-batchmode-smoke
+  cancel-in-progress: false
+
+jobs:
+  smoke:
+    name: Unity ${{ matrix.unity }} (${{ inputs.preflight_only && 'preflight' || 'batchmode' }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        unity: ${{ fromJSON(inputs.unity_version == 'both' && '["6000.0.67f1","2022.3.22f1"]' || format('["{0}"]', inputs.unity_version)) }}
+    env:
+      UNITY_VERSION: ${{ matrix.unity }}
+      EDITOR_IMAGE: unityci/editor:ubuntu-${{ matrix.unity }}-base-3
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Check image and prepare synthetic Unity project
+        id: prepare
+        shell: bash
+        run: |
+          docker manifest inspect "$EDITOR_IMAGE" > /dev/null
+          project_path=$(mktemp -d .unity-smoke.XXXXXX)
+          bash .github/ci/prepare-unity-smoke.sh "$project_path" "$UNITY_VERSION"
+          printf 'project_path=%s\n' "$project_path" >> "$GITHUB_OUTPUT"
+          if [[ "$PREFLIGHT_ONLY" == true ]]; then
+            echo 'Preflight passed. Unity and license activation were not run.'
+          fi
+        env:
+          PREFLIGHT_ONLY: ${{ inputs.preflight_only }}
+
+      - name: Check Unity license configuration
+        if: ${{ !inputs.preflight_only }}
+        env:
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        shell: bash
+        run: |
+          for secret in UNITY_LICENSE UNITY_EMAIL UNITY_PASSWORD; do
+            if [[ -z "${!secret}" ]]; then
+              echo "::error::Missing $secret in GitHub Actions secrets. Select preflight_only to check setup without Unity."
+              exit 1
+            fi
+          done
+
+      - name: Run Unity batchmode smoke checks
+        if: ${{ !inputs.preflight_only }}
+        uses: game-ci/unity-builder@eb1b9fba120c6e62c9fb7a7a81d6c107ce004c45 # v6.0.0
+        env:
+          # Docker runs as root, while the synthetic repository belongs to the runner user.
+          GIT_CONFIG_EXTENSIONS: safe.directory=/github/workspace/${{ steps.prepare.outputs.project_path }}
+          UNITY_LICENSE: ${{ secrets.UNITY_LICENSE }}
+          UNITY_EMAIL: ${{ secrets.UNITY_EMAIL }}
+          UNITY_PASSWORD: ${{ secrets.UNITY_PASSWORD }}
+        with:
+          cliVersion: v0.1.77
+          projectPath: ${{ steps.prepare.outputs.project_path }}
+          customImage: ${{ env.EDITOR_IMAGE }}
+          targetPlatform: StandaloneLinux64
+          buildMethod: GitUiCiSmoke.Run
+          allowDirtyBuild: true # prepare creates the synthetic project in the checkout.
+          customParameters: -batchmode -nographics -gituiExpectedUnityVersion ${{ matrix.unity }}
