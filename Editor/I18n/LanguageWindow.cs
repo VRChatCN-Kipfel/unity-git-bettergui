@@ -31,21 +31,24 @@ namespace KF.GitUI
         private ListView listView;
         private Label detailLabel;
         private Label statusLabel;
+        private Button applyButton;
 
         public static void Open()
         {
-            var w = GetWindow<LanguageWindow>(false, I18n.L(I18n.Keys.LanguageTitle));
+            var w = GetWindow<LanguageWindow>();
             w.minSize = new Vector2(660, 380);
-            w.Reload();
             w.Show();
         }
 
         private void OnEnable()
         {
+            I18n.InitFromPreferences();
             Reload();
         }
 
-        private void Reload()
+        private void Rescan() => Reload();
+
+        private void Reload(bool clearStatus = true)
         {
             try
             {
@@ -73,8 +76,11 @@ namespace KF.GitUI
                     }
                 }
 
-                status = string.Empty;
-                statusIsError = false;
+                if (clearStatus)
+                {
+                    status = string.Empty;
+                    statusIsError = false;
+                }
             }
             catch (Exception ex)
             {
@@ -97,23 +103,19 @@ namespace KF.GitUI
 
         private void BuildUI()
         {
+            var contributionExpanded = rootVisualElement.Q<Foldout>("language-contribution")?.value ?? false;
             rootVisualElement.Clear();
+            titleContent = new GUIContent(I18n.L(I18n.Keys.LanguageTitle));
 
-            var hint = new Label(I18n.L(I18n.Keys.LanguageHint));
-            hint.style.whiteSpace = WhiteSpace.Normal;
-            hint.style.paddingTop = 4;
-            hint.style.paddingLeft = 6;
-            hint.style.paddingRight = 6;
-            rootVisualElement.Add(hint);
-
-            var dirs = new Label(I18n.L(I18n.Keys.IgnoreTemplatesDirectories,
-                LanguagePackLibrary.BuiltInDirectory(),
-                LanguagePackLibrary.ProjectSharedDirName));
-            dirs.style.paddingLeft = 6;
-            dirs.style.paddingBottom = 4;
-            dirs.style.fontSize = 10;
-            dirs.style.whiteSpace = WhiteSpace.Normal;
-            rootVisualElement.Add(dirs);
+            var current = choices.Find(choice => choice.Lang == I18n.CurrentLanguage)?.Label
+                ?? I18n.L(I18n.Keys.LanguageEnglish);
+            var heading = new Label(I18n.L(I18n.Keys.LanguageCurrent, current)) { name = "language-current" };
+            heading.style.fontSize = 15;
+            heading.style.unityFontStyleAndWeight = FontStyle.Bold;
+            heading.style.marginLeft = 8;
+            heading.style.marginTop = 8;
+            heading.style.marginBottom = 8;
+            rootVisualElement.Add(heading);
 
             var split = new TwoPaneSplitView(0, 260, TwoPaneSplitViewOrientation.Horizontal);
             split.style.flexGrow = 1f;
@@ -168,7 +170,7 @@ namespace KF.GitUI
 
             rootVisualElement.Add(split);
 
-            rootVisualElement.Add(BuildBottomBar());
+            rootVisualElement.Add(BuildBottomBar(contributionExpanded));
 
             statusLabel = new Label(status);
             statusLabel.style.paddingLeft = 6;
@@ -180,33 +182,32 @@ namespace KF.GitUI
             RefreshDetail();
         }
 
-        private VisualElement BuildBottomBar()
+        private VisualElement BuildBottomBar(bool contributionExpanded)
         {
-            var bar = new VisualElement();
-            bar.name = "language-actions";
-            bar.style.flexDirection = FlexDirection.Row;
-            bar.style.alignItems = Align.Center;
-            bar.style.paddingTop = 2;
-            bar.style.paddingLeft = 4;
-            bar.style.paddingRight = 4;
+            var area = new VisualElement { name = "language-actions" };
+            area.style.paddingLeft = 6;
+            area.style.paddingRight = 6;
+            applyButton = new Button(DoApply) { name = "btn-language-apply", text = I18n.L(I18n.Keys.LanguageApply) };
+            applyButton.style.alignSelf = Align.FlexStart;
+            applyButton.style.marginBottom = 5;
+            area.Add(applyButton);
 
-            var applyBtn = new Button(DoApply) { text = I18n.L(I18n.Keys.LanguageApply) };
-            applyBtn.name = "btn-language-apply";
-            bar.Add(applyBtn);
-
-            var exportBtn = new Button(DoExportSkeleton) { text = I18n.L(I18n.Keys.LanguageExport) };
-            exportBtn.name = "btn-language-export";
-            bar.Add(exportBtn);
-
-            var folderBtn = new Button(OpenProjectFolder) { text = I18n.L(I18n.Keys.LanguageOpenFolder) };
-            folderBtn.name = "btn-language-folder";
-            bar.Add(folderBtn);
-
-            var rescanBtn = new Button(Reload) { text = I18n.L(I18n.Keys.LanguageRescan) };
-            rescanBtn.name = "btn-language-rescan";
-            bar.Add(rescanBtn);
-
-            return bar;
+            var contribution = new Foldout
+            {
+                name = "language-contribution",
+                text = I18n.L(I18n.Keys.LanguageContribution),
+                value = contributionExpanded,
+            };
+            var hint = new Label(I18n.L(I18n.Keys.LanguageHint));
+            hint.style.whiteSpace = WhiteSpace.Normal;
+            contribution.Add(hint);
+            var tools = new VisualElement { style = { flexDirection = FlexDirection.Row, flexWrap = Wrap.Wrap } };
+            tools.Add(new Button(DoExportSkeleton) { name = "btn-language-export", text = I18n.L(I18n.Keys.LanguageExport) });
+            tools.Add(new Button(OpenProjectFolder) { name = "btn-language-folder", text = I18n.L(I18n.Keys.LanguageOpenFolder) });
+            tools.Add(new Button(Rescan) { name = "btn-language-rescan", text = I18n.L(I18n.Keys.LanguageRescan) });
+            contribution.Add(tools);
+            area.Add(contribution);
+            return area;
         }
 
         private void RefreshDetail()
@@ -214,6 +215,7 @@ namespace KF.GitUI
             if (detailLabel == null) return;
 
             var choice = Selected;
+            applyButton.SetEnabled(choice != null && choice.Lang != I18n.CurrentLanguage);
             if (choice == null)
             {
                 detailLabel.text = I18n.L(I18n.Keys.LanguageNone);
@@ -266,7 +268,7 @@ namespace KF.GitUI
                 statusIsError = true;
             }
 
-            Reload(); // 换语言后本窗口自身的文案也要重建
+            Reload(clearStatus: false);
         }
 
         private void DoExportSkeleton()
@@ -297,7 +299,7 @@ namespace KF.GitUI
                 statusIsError = true;
             }
 
-            Reload();
+            Reload(clearStatus: false);
         }
 
         private void OpenProjectFolder()

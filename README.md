@@ -15,7 +15,7 @@ this package embeds the API's Editor sources so no extra dependency resolution i
 - Full **merge & rebase conflict workflows** — resolve, continue, abort; conflict badge turns green when resolved
 - Blame sidebar, remote management window, tag/branch management (list + context menu)
 - Graph shows branches, tags **and** remote-tracking refs without stash pollution
-- English and Simplified Chinese are available under **Window → Git → Language…**.
+- The top-level Git menu uses Simplified Chinese. Switch the package windows to English under **Git → 界面语言 (Language)…**.
 
 ## Requirements
 
@@ -35,11 +35,13 @@ https://github.com/VRChatCN-Kipfel/unity-git-bettergui.git#v0.1.0
 
 ## Save your first version
 
-1. Open **Window → Git → Git Better GUI**. If your project needs a Git repository, click **Enable version control**.
+Choose **Git → 新手引导** (Beginner guide) to follow the steps in Unity. You can skip or reopen the guide at any time.
+
+1. Open **Git → 改动** (Changes). If your project needs a Git repository, click **Start version history**.
 2. In **Changes**, check the files to save, enter a summary, and commit. The window prompts for a name and email if Git needs them.
 3. Choose **View saved version** when the commit completes. In **History** you can compare files, save a copy of a historical file, or export a whole version as a ZIP.
 
-Use **Window → Git → Import History…** to bring existing versions into a new project from ZIPs or folders, SVN, or a Unity Version Control export.
+Open **Git → 导入历史** (Import history) and choose ZIPs or folders, SVN, or Unity Version Control to import into a new project. Use **Git → 历史列设置** (History columns) or **History → View options** in the workspace to adjust author and date columns.
 
 ## Screenshots
 
@@ -50,8 +52,8 @@ _To be added — help wanted (M4)._
 See [ROADMAP.md](ROADMAP.md). Immediate community-help items (M4):
 
 - **Project icons** — asset status indicators in the Project window
-- ~~**One-click ignore template**~~ — **shipped** (M4). Window ▸ Git ▸ *Ignore Templates…*; contribute a template with one `*.gitignore` file plus an optional `*.meta.json` — see [CONTRIBUTING.md](CONTRIBUTING.md)
-- ~~**Localization**~~ — **framework shipped** (M4). Window ▸ Git ▸ *Language…*; contribute a language with one `<lang>.json` file — partial translations are welcome and the window shows coverage. The zh-CN pack lands next, through this very flow. See [CONTRIBUTING.md](CONTRIBUTING.md)
+- ~~**One-click ignore template**~~ — **shipped** (M4). **Git → 忽略规则模板…** (Ignore templates). Contribute a template with one `*.gitignore` file plus an optional `*.meta.json` — see [CONTRIBUTING.md](CONTRIBUTING.md)
+- ~~**Localization**~~ — **framework shipped** (M4). **Git → 界面语言 (Language)…**. Contribute a language with one `<lang>.json` file. The window shows translation coverage. See [CONTRIBUTING.md](CONTRIBUTING.md)
 - **Side-by-side diff** capstone
 
 Issues and PRs welcome. Keep one PR to one change type; small focused commits are appreciated. Contributor-facing templates live in [.github/](.github/) and the guide in [CONTRIBUTING.md](CONTRIBUTING.md) / [CONTRIBUTING.zh.md](CONTRIBUTING.zh.md).

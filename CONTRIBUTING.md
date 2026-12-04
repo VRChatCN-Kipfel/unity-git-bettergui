@@ -58,7 +58,7 @@ Append `#v0.1.0` for a tagged release. This way you can use the tool window but 
    }
    ```
 
-3. Switch back to Unity. The package is imported and `Window ▸ Git (Better GUI)` becomes
+3. Switch back to Unity. The package is imported and `Git ▸ 打开 Git 工作台` becomes
    available; edits you make inside the clone are picked up on the next refresh/reimport.
 4. Open a project that is a Git worktree (or `git init` one) — the graph appears
    immediately.
@@ -301,10 +301,9 @@ higher-priority file replaces the whole template: here only the keys you actuall
 win, and every other key keeps its English text. A local pack can therefore carry just the
 handful of keys you disagree with.
 
-The boundary of a "translated" window: menu paths declared with `[MenuItem("Window/Git/…")]`
-are static and Unity cannot localize them, so they stay English. Completing a language means
-translating every string **inside the window**; the `Window ▸ Git ▸ …` entries are out of
-scope. Terminology comes from the term table at the top of `Editor/I18n/I18n.cs`, which is
+Unity registers the top-level `Git` menu from static Simplified Chinese `[MenuItem]` paths.
+Language packs translate the controls and text inside the package windows. Terminology comes from the term
+table at the top of `Editor/I18n/I18n.cs`, which is
 the single authority — fetch → 提取, stage → 暂存, unstage → 取消暂存, checkout → 检出,
 branch → 分支, tag → 标签, merge → 合并, reset → 重置, stash → 贮藏, remote → 远程,
 2FA → 备选, index → 索引, worktree → 工作树, revert → 撤销变动, commit → 提交. Keep one

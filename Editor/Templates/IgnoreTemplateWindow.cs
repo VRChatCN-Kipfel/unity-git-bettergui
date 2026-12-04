@@ -26,20 +26,24 @@ namespace KF.GitUI
         private TextField previewField;
         private Label summaryLabel;
         private Label statusLabel;
-        private Label directoriesLabel;
+        private Button writeButton;
+        private bool contributionExpanded;
 
         public static void Open()
         {
-            var w = GetWindow<IgnoreTemplateWindow>(false, I18n.L(I18n.Keys.IgnoreTemplatesTitle));
+            var w = GetWindow<IgnoreTemplateWindow>();
             w.minSize = new Vector2(680, 420);
-            w.Reload();
             w.Show();
         }
 
         private void OnEnable()
         {
+            I18n.InitFromPreferences();
+            I18n.LanguageChanged += BuildUI;
             Reload();
         }
+
+        private void OnDisable() => I18n.LanguageChanged -= BuildUI;
 
         private void Reload()
         {
@@ -56,11 +60,8 @@ namespace KF.GitUI
                 statusIsError = true;
             }
 
-            if (selectedIndex >= templates.Count) selectedIndex = templates.Count - 1;
+            selectedIndex = templates.Count == 0 ? -1 : Mathf.Clamp(selectedIndex, 0, templates.Count - 1);
             BuildUI();
-            if (selectedIndex < 0 && templates.Count > 0) selectedIndex = 0;
-            if (listView != null && selectedIndex >= 0) listView.selectedIndex = selectedIndex;
-            RefreshPreview();
         }
 
         private GitIgnoreTemplate Selected
@@ -75,23 +76,10 @@ namespace KF.GitUI
         private void BuildUI()
         {
             rootVisualElement.Clear();
-
-            var hint = new Label(I18n.L(I18n.Keys.IgnoreTemplatesHint));
-            hint.style.whiteSpace = WhiteSpace.Normal;
-            hint.style.paddingTop = 4;
-            hint.style.paddingLeft = 6;
-            hint.style.paddingRight = 6;
-            rootVisualElement.Add(hint);
-
-            directoriesLabel = new Label();
-            directoriesLabel.style.paddingLeft = 6;
-            directoriesLabel.style.paddingBottom = 4;
-            directoriesLabel.style.fontSize = 10;
-            directoriesLabel.style.whiteSpace = WhiteSpace.Normal;
-            directoriesLabel.text = I18n.L(I18n.Keys.IgnoreTemplatesDirectories,
-                GitIgnoreTemplateLibrary.BuiltInDirectory(),
-                GitIgnoreTemplateLibrary.ProjectSharedDirName);
-            rootVisualElement.Add(directoriesLabel);
+            titleContent = new GUIContent(I18n.L(I18n.Keys.IgnoreTemplatesTitle));
+            rootVisualElement.style.paddingTop = 6;
+            rootVisualElement.style.paddingLeft = 6;
+            rootVisualElement.style.paddingRight = 6;
 
             var split = new TwoPaneSplitView(0, 240, TwoPaneSplitViewOrientation.Horizontal);
             split.style.flexGrow = 1f;
@@ -107,6 +95,8 @@ namespace KF.GitUI
                     ? t.Id + "  (" + t.RuleCount + ")"
                     : t.Description + "\n" + t.Id + "  (" + t.RuleCount + ")";
             });
+            listView.name = "ignore-template-list";
+            listView.SetSelectionWithoutNotify(selectedIndex < 0 ? Array.Empty<int>() : new[] { selectedIndex });
             listView.selectionChanged += items =>
             {
                 foreach (var item in items)
@@ -163,17 +153,16 @@ namespace KF.GitUI
             statusLabel.style.whiteSpace = WhiteSpace.Normal;
             if (statusIsError) statusLabel.style.color = new Color(0.85f, 0.30f, 0.30f, 1f);
             rootVisualElement.Add(statusLabel);
+            RefreshPreview();
         }
 
         private VisualElement BuildBottomBar()
         {
-            var bar = new VisualElement();
-            bar.name = "templates-actions";
-            bar.style.flexDirection = FlexDirection.Row;
-            bar.style.alignItems = Align.Center;
-            bar.style.paddingTop = 2;
-            bar.style.paddingLeft = 4;
-            bar.style.paddingRight = 4;
+            var area = new VisualElement { name = "templates-actions" };
+            var bar = new VisualElement { style = { flexDirection = FlexDirection.Row, alignItems = Align.Center } };
+            bar.style.marginTop = 4;
+            bar.style.marginBottom = 4;
+            area.Add(bar);
 
             var modes = new List<string>
             {
@@ -183,7 +172,8 @@ namespace KF.GitUI
             var modePopup = new PopupField<string>(I18n.L(I18n.Keys.IgnoreTemplatesMode), modes,
                 overwriteMode ? 1 : 0);
             modePopup.name = "templates-mode";
-            modePopup.style.minWidth = 260;
+            modePopup.style.minWidth = 280;
+            modePopup.labelElement.style.minWidth = 72;
             modePopup.RegisterValueChangedCallback(evt =>
             {
                 overwriteMode = evt.newValue == modes[1];
@@ -191,23 +181,30 @@ namespace KF.GitUI
             });
             bar.Add(modePopup);
 
-            var writeBtn = new Button(DoWrite) { text = I18n.L(I18n.Keys.IgnoreTemplatesWrite) };
-            writeBtn.name = "btn-templates-write";
-            bar.Add(writeBtn);
+            writeButton = new Button(DoWrite) { name = "btn-templates-write", text = I18n.L(I18n.Keys.IgnoreTemplatesWrite) };
+            bar.Add(writeButton);
 
-            var exportBtn = new Button(DoExport) { text = I18n.L(I18n.Keys.IgnoreTemplatesExport) };
-            exportBtn.name = "btn-templates-export";
-            bar.Add(exportBtn);
-
-            var folderBtn = new Button(OpenProjectSharedFolder) { text = I18n.L(I18n.Keys.IgnoreTemplatesOpenFolder) };
-            folderBtn.name = "btn-templates-folder";
-            bar.Add(folderBtn);
-
-            var rescanBtn = new Button(Reload) { text = I18n.L(I18n.Keys.IgnoreTemplatesRescan) };
-            rescanBtn.name = "btn-templates-rescan";
-            bar.Add(rescanBtn);
-
-            return bar;
+            var contribution = new Foldout
+            {
+                name = "template-contribution",
+                text = I18n.L(I18n.Keys.TemplateContribution),
+                value = contributionExpanded,
+            };
+            contribution.RegisterValueChangedCallback(evt => contributionExpanded = evt.newValue);
+            var hint = new Label(I18n.L(I18n.Keys.IgnoreTemplatesHint));
+            hint.style.whiteSpace = WhiteSpace.Normal;
+            contribution.Add(hint);
+            var directories = new Label(I18n.L(I18n.Keys.IgnoreTemplatesDirectories,
+                GitIgnoreTemplateLibrary.BuiltInDirectory(), GitIgnoreTemplateLibrary.ProjectSharedDirName));
+            directories.style.whiteSpace = WhiteSpace.Normal;
+            contribution.Add(directories);
+            var tools = new VisualElement { style = { flexDirection = FlexDirection.Row, flexWrap = Wrap.Wrap } };
+            tools.Add(new Button(DoExport) { name = "btn-templates-export", text = I18n.L(I18n.Keys.IgnoreTemplatesExport) });
+            tools.Add(new Button(OpenProjectSharedFolder) { name = "btn-templates-folder", text = I18n.L(I18n.Keys.IgnoreTemplatesOpenFolder) });
+            tools.Add(new Button(Reload) { name = "btn-templates-rescan", text = I18n.L(I18n.Keys.IgnoreTemplatesRescan) });
+            contribution.Add(tools);
+            area.Add(contribution);
+            return area;
         }
 
         /// <summary>对当前项目 .gitignore 真实计算写入结果（不落盘）。</summary>
@@ -215,6 +212,7 @@ namespace KF.GitUI
         {
             if (previewField == null || summaryLabel == null) return;
 
+            writeButton.SetEnabled(false);
             var t = Selected;
             if (t == null)
             {
@@ -232,6 +230,7 @@ namespace KF.GitUI
                     : GitIgnoreWriter.Merge(existing, t.Content);
 
                 previewField.value = plan.Result;
+                writeButton.SetEnabled(!plan.NothingToAdd);
 
                 if (plan.Created)
                     summaryLabel.text = I18n.L(I18n.Keys.IgnoreTemplatesWillCreate, t.RuleCount);

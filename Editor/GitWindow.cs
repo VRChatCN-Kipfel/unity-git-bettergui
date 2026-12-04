@@ -18,9 +18,9 @@ namespace KF.GitUI
     /// 图谱管线：GitLogTask -> PermanentLinearGraph(CSR+隐式链) -> GraphLayout(head 栈式 DFS 泳道)
     ///   -> EdgesInRow(逐行在途边) -> RowPrinter(行内元素排序+打印元素) -> GraphTable 自绘。
     /// </summary>
-    public class GitWindow : EditorWindow
+    public partial class GitWindow : EditorWindow
     {
-        private enum WorkspacePage { Changes, History, RepositoryTools }
+        internal enum WorkspacePage { Changes, History, RepositoryTools }
 
         [SerializeField] private WorkspacePage activePage;
         private GitSession session;
@@ -57,47 +57,33 @@ namespace KF.GitUI
         private (long Length, long WriteTicks) measuredFileStamp;
         private long measuredIndexStamp;
 
-        [MenuItem("Window/Git/Git Better GUI")]
-        public static void Open()
+        // Unity 公开停靠 API 用类型匹配现有标签组，两个内置窗口类型本身是内部类型。
+        private static readonly Type[] PreferredWorkspaceTabs = new[]
         {
-            var w = GetWindow<GitWindow>();
-            w.titleContent = new GUIContent(I18n.L(I18n.Keys.WindowTitle));
-            w.minSize = new Vector2(900, 500);
-            w.Show();
+            typeof(EditorWindow).Assembly.GetType("UnityEditor.ProjectBrowser"),
+            typeof(EditorWindow).Assembly.GetType("UnityEditor.ConsoleWindow"),
+        }.Where(type => type != null).ToArray();
+
+        public static void Open() => ShowWorkspace();
+
+        internal static void OpenPage(WorkspacePage page) => ShowWorkspace().ActivatePage(page);
+
+        /// <summary>BlameWindow 用现有工作区跳回提交，首次打开时由 OnEnable 建立会话。</summary>
+        public static GitWindow FindOrOpen(GitSession session) => ShowWorkspace();
+
+        private static GitWindow ShowWorkspace()
+        {
+            var window = GetWindow<GitWindow>(null, false, PreferredWorkspaceTabs);
+            window.titleContent = new GUIContent(I18n.L(I18n.Keys.WindowTitle));
+            window.minSize = new Vector2(900, 500);
+            window.Show();
+            window.Focus();
+            return window;
         }
 
-        /// <summary>
-        /// S2-12 / 矩阵 B5：BlameWindow 跳转用——聚焦已有的 GitWindow，
-        /// 没有则开一个（不新建 session：OnEnable 会自己初始化）。
-        /// </summary>
-        public static GitWindow FindOrOpen(KF.GitUI.GitSession session)
-        {
-            var w = GetWindow<GitWindow>();
-            w.titleContent = new GUIContent(I18n.L(I18n.Keys.WindowTitle));
-            w.minSize = new Vector2(900, 500);
-            w.Show();
-            return w;
-        }
+        public static void OpenIgnoreTemplates() => IgnoreTemplateWindow.Open();
 
-        /// <summary>
-        /// 一键 ignore 模板（M4 支柱四）。刻意独立于本窗口：它只碰项目根的 .gitignore，
-        /// 不依赖 GitSession/仓库状态，因此 git 缺失或项目未初始化时同样可用。
-        /// </summary>
-        [MenuItem("Window/Git/Ignore Templates…")]
-        public static void OpenIgnoreTemplates()
-        {
-            IgnoreTemplateWindow.Open();
-        }
-
-        /// <summary>
-        /// 界面语言（M4 多语言贡献框架）。同样不依赖 GitSession：语言包只影响界面文案。
-        /// 菜单路径本身受 Unity 限制无法本地化，窗口内文案可以。
-        /// </summary>
-        [MenuItem("Window/Git/Language…")]
-        public static void OpenLanguage()
-        {
-            LanguageWindow.Open();
-        }
+        public static void OpenLanguage() => LanguageWindow.Open();
 
 
         private void OnEnable()
@@ -123,6 +109,7 @@ namespace KF.GitUI
             var identityEmail = commitIdentityEmail?.value;
             overlay?.Stop();
             StopSavedNoticePulse();
+            guideUpdate?.Pause();
             rootVisualElement.Clear();
             rootVisualElement.Add(BuildLayout());
             graphTable.ContextActionProvider = ContextProvider;
@@ -611,9 +598,11 @@ namespace KF.GitUI
 
         private void UpdateSavedCommitFeedback()
         {
-            savedCommitPanel.style.display = savedCommitSummary == null ? DisplayStyle.None : DisplayStyle.Flex;
-            savedCommitMessage.text = savedCommitSummary == null ? "" : I18n.L(I18n.Keys.CommitSaved, savedCommitSummary);
-            viewSavedCommit.text = savedCommitId == null ? I18n.L(I18n.Keys.TabLog) : I18n.L(I18n.Keys.CommitViewSaved);
+            var hasSavedVersion = !string.IsNullOrEmpty(savedCommitSummary);
+            savedCommitPanel.style.display = hasSavedVersion ? DisplayStyle.Flex : DisplayStyle.None;
+            savedCommitMessage.text = hasSavedVersion ? I18n.L(I18n.Keys.CommitSaved, savedCommitSummary) : string.Empty;
+            viewSavedCommit.text = string.IsNullOrEmpty(savedCommitId)
+                ? I18n.L(I18n.Keys.TabLog) : I18n.L(I18n.Keys.CommitViewSaved);
         }
 
         private void StopSavedNoticePulse()
@@ -645,7 +634,7 @@ namespace KF.GitUI
             var repository = session;
             if (repository == null) return;
             var commit = savedCommitId;
-            if (commit == null)
+            if (string.IsNullOrEmpty(commit))
             {
                 ActivatePage(WorkspacePage.History);
                 if (historyRequest == null) RefreshData();
@@ -701,6 +690,7 @@ namespace KF.GitUI
             SetCommitError("");
             savedCommitSummary = null;
             savedCommitId = null;
+            guideSaved = false;
             StopSavedNoticePulse();
             UpdateSavedCommitFeedback();
 
@@ -765,6 +755,7 @@ namespace KF.GitUI
             if (!sessionMessages.Contains(summary)) sessionMessages.Insert(0, summary);
             savedCommitSummary = summary;
             savedCommitId = result.CommitId;
+            guideSaved = guideRunning && !amend && !includeTrackedChanges;
             UpdateSavedCommitFeedback();
             PulseSavedNotice();
 
@@ -1500,6 +1491,7 @@ namespace KF.GitUI
             repositoryContent.style.display = DisplayStyle.None;
             setupPanel.Clear();
             setupPanel.style.display = DisplayStyle.Flex;
+            setupActionKey = actionLabel;
 
             var heading = new Label(I18n.L(title));
             heading.style.fontSize = 20;
@@ -2692,6 +2684,7 @@ namespace KF.GitUI
             repositoryContent.Add(bodySplit);
 
             RenderActivePage();
+            BuildOnboarding(root);
             return root;
         }
 
@@ -2832,92 +2825,55 @@ namespace KF.GitUI
             return time.LocalDateTime.ToString("yyyy-MM-dd HH:mm");
         }
 
-        /// <summary>
-        /// S4-4 / L5：图谱列显隐与列宽，挂在 Window → Git → Columns 子树下
-        /// （作者 GUI 验收：要"可展开的项"，且菜单项里不能弹 GenericMenu）。
-        ///
-        /// 为何不用 GenericMenu.ShowAsContext()：它依赖右键菜单的事件上下文，
-        /// 从 MenuItem 点击进来时 Event.current 为空 → 静默无反应（实测）。
-        /// 故改用 Unity 原生 MenuItem。
-        ///
-        /// 校验方法**恒 true**（有 PrefKey 即可点）：曾把"是否勾选"当"是否可用"，
-        /// 结果默认隐藏的列校验返 false → 灰显 → 点不了 → 永远开不回来（死锁，
-        /// 作者 GUI 验收所见）。勾选状态由 MenuItem 的 validate 的第二返回值表达
-        /// —— Unity 的 MenuItem 校验方法只支持 bool（可用性），勾选需用
-        /// MenuCommand + Menu.SetChecked，成本高于收益；故此处只用可用性，
-        /// 列的当前显隐从列表本身即可看出（列在/不在）。
-        /// </summary>
-        [MenuItem("Window/Git/Columns/Author", true)]
-        private static bool ColumnsAuthorValidate() => ColumnToggleable(GraphColumnId.Author);
-
-        [MenuItem("Window/Git/Columns/Author")]
-        private static void ColumnsAuthor() => ToggleColumn(GraphColumnId.Author);
-
-        [MenuItem("Window/Git/Columns/Date", true)]
-        private static bool ColumnsDateValidate() => ColumnToggleable(GraphColumnId.Date);
-
-        [MenuItem("Window/Git/Columns/Date")]
-        private static void ColumnsDate() => ToggleColumn(GraphColumnId.Date);
-
-        /// <summary>列宽输入（每列一项；PromptDialog 在 MenuItem 上下文可正常工作）。</summary>
-        [MenuItem("Window/Git/Columns/Set Author Width…")]
-        private static void ColumnsSetAuthorWidth() =>
-            GetWindow<GitWindow>(false, "Git Better GUI", false)?.ShowColumnWidthDialog(GraphColumnId.Author);
-
-        [MenuItem("Window/Git/Columns/Set Date Width…")]
-        private static void ColumnsSetDateWidth() =>
-            GetWindow<GitWindow>(false, "Git Better GUI", false)?.ShowColumnWidthDialog(GraphColumnId.Date);
-
-        /// <summary>取某列的定义（反射私有字段；窗口未开时为 null）。</summary>
-        private static GraphColumnDef FindColumnDef(GraphColumnId id)
+        internal static void ToggleHistoryColumn(GraphColumnId id)
         {
-            var wnd = GetWindow<GitWindow>(false, "Git Better GUI", false);
-            var field = typeof(GitWindow).GetField("graphColumnDefs",
-                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-            var defs = field?.GetValue(wnd) as IList<GraphColumnDef>;
-            if (defs == null) return null;
-            foreach (var d in defs) if (d.Id == id) return d;
-            return null;
+            var column = GraphColumnsModel.LoadColumn(id);
+            if (column.PrefKey == null) return;
+            column.Visible = !column.Visible;
+            GraphColumnsModel.SaveVisible(column);
+            ReloadHistoryColumnPreferences();
         }
 
-        /// <summary>该列可否切换（有 PrefKey = 可持久化 = 可切；graph/message 不可关）。</summary>
-        private static bool ColumnToggleable(GraphColumnId id)
+        internal static void ResetHistoryColumns()
         {
-            var d = FindColumnDef(id);
-            return d != null && d.PrefKey != null;
+            GraphColumnsModel.Reset();
+            ReloadHistoryColumnPreferences();
         }
 
-        private static void ToggleColumn(GraphColumnId id)
+        internal static void SetHistoryColumnWidth(GraphColumnId id)
         {
-            var d = FindColumnDef(id);
-            if (d == null || d.PrefKey == null) return;
-            d.Visible = !d.Visible;
-            GraphColumnsModel.SaveVisible(d);
-            GetWindow<GitWindow>(false, "Git Better GUI", false)?.RebuildGraphColumns();
+            var column = GraphColumnsModel.LoadColumn(id);
+            if (column.PrefKey == null) return;
+            I18n.InitFromPreferences();
+            var title = I18n.L(I18n.Keys.GraphColumnWidthItem, I18n.L(column.I18nKey));
+            var hint = I18n.L(I18n.Keys.GraphColumnWidthHint, column.MinWidth, GraphColumnsModel.MaxWidth);
+            var text = PromptDialog.Show(title, hint, column.Width.ToString());
+            if (text == null) return;
+            if (!int.TryParse(text.Trim(), out var width) || width < column.MinWidth || width > GraphColumnsModel.MaxWidth)
+            {
+                EditorUtility.DisplayDialog(title,
+                    I18n.L(I18n.Keys.GraphColumnWidthInvalid, column.MinWidth, GraphColumnsModel.MaxWidth),
+                    I18n.L(I18n.Keys.DialogOk));
+                return;
+            }
+            column.Width = width;
+            GraphColumnsModel.SaveWidth(column);
+            ReloadHistoryColumnPreferences();
         }
 
-        /// <summary>列宽输入框（拖拽不可用时的替代入口）。</summary>
-        public void ShowColumnWidthDialog(GraphColumnId id)
+        public void ShowColumnWidthDialog(GraphColumnId id) => SetHistoryColumnWidth(id);
+
+        private static void ReloadHistoryColumnPreferences()
         {
-            var def = graphColumnDefs?.FirstOrDefault(d => d.Id == id);
-            if (def == null || def.PrefKey == null) return;
-            var text = PromptDialog.Show(I18n.L(I18n.Keys.GraphColumnWidthItem, I18n.L(def.I18nKey)),
-                I18n.L(I18n.Keys.GraphColumnWidthItem, I18n.L(def.I18nKey)),
-                def.Width.ToString());
-            if (string.IsNullOrEmpty(text)) return;
-            int px;
-            if (!int.TryParse(text.Trim(), out px)) return;
-            if (px < def.MinWidth) px = def.MinWidth;
-            if (px > 600) px = 600;
-            def.Width = px;
-            GraphColumnsModel.SaveWidth(def);
-            RebuildGraphColumns();
+            foreach (var window in Resources.FindObjectsOfTypeAll<GitWindow>())
+            {
+                if (window.graphColumnDefs == null) continue;
+                GraphColumnsModel.LoadState(window.graphColumnDefs);
+                window.RebuildGraphColumns();
+            }
         }
 
-        /// <summary>
-        /// S4-4 / L5：列显隐变化后重建列表列（数据源不变，只换 Columns）。
-        /// public：Window → Git → Columns 子树的静态 MenuItem 要调它。
-        /// </summary>
+        /// <summary>用当前列状态重建列表，保留数据源和选区。</summary>
         public void RebuildGraphColumns()
         {
             if (graphList == null || graphColumnDefs == null) return;
@@ -2950,7 +2906,7 @@ namespace KF.GitUI
                 {
                     col.width = def.Width;
                     col.minWidth = def.MinWidth;
-                    col.maxWidth = 600;
+                    col.maxWidth = GraphColumnsModel.MaxWidth;
                 }
                 // 显式关掉列边界拖拽（Column.resizable 默认为 true，UITK 默认可拖）——
                 // 作者 GUI 验收：自适应即可，拖动反而遮挡。
@@ -3215,18 +3171,31 @@ namespace KF.GitUI
             toolbar.Add(navBackBtn);
             toolbar.Add(navForwardBtn);
             UpdateNavButtons();
-            toolbar.Add(new Button(ShowHistoryViewOptions) { name = "history-view-options", text = I18n.L(I18n.Keys.HistoryViewOptions) });
+            var viewOptions = new Button { name = "history-view-options", text = I18n.L(I18n.Keys.HistoryViewOptions) };
+            viewOptions.clicked += () => ShowHistoryViewOptions(viewOptions.worldBound);
+            toolbar.Add(viewOptions);
             return toolbar;
         }
 
-        private void ShowHistoryViewOptions()
+        private void ShowHistoryViewOptions(Rect anchor)
         {
             var menu = new GenericMenu();
             menu.AddItem(new GUIContent(I18n.L(I18n.Keys.GraphShowGraph)), ShowGraph, () => ShowGraph = !ShowGraph);
             menu.AddItem(new GUIContent(I18n.L(I18n.Keys.GraphShowLongEdges)), ShowLongEdges, () => ShowLongEdges = !ShowLongEdges);
             menu.AddItem(new GUIContent(I18n.L(I18n.Keys.ChangesFromParentsShow)), ShowChangesFromParents,
                 () => ShowChangesFromParents = !ShowChangesFromParents);
-            menu.ShowAsContext();
+            menu.AddSeparator(string.Empty);
+            foreach (var column in graphColumnDefs.Where(def => def.PrefKey != null))
+            {
+                var id = column.Id;
+                var title = I18n.L(column.I18nKey);
+                menu.AddItem(new GUIContent(title), column.Visible, () => ToggleHistoryColumn(id));
+                menu.AddItem(new GUIContent(I18n.L(I18n.Keys.GraphColumnWidthItem, title)), false,
+                    () => SetHistoryColumnWidth(id));
+            }
+            menu.AddSeparator(string.Empty);
+            menu.AddItem(new GUIContent(I18n.L(I18n.Keys.GraphResetColumns)), false, ResetHistoryColumns);
+            menu.DropDown(anchor);
         }
 
         /// <summary>
@@ -3320,7 +3289,7 @@ namespace KF.GitUI
                 {
                     col.width = def.Width;
                     col.minWidth = def.MinWidth;
-                    col.maxWidth = 600;
+                    col.maxWidth = GraphColumnsModel.MaxWidth;
                 }
                 // 显式关掉列边界拖拽（Column.resizable 默认为 true，UITK 默认可拖）——
                 // 作者 GUI 验收：自适应即可，拖动反而遮挡。
@@ -3612,7 +3581,7 @@ namespace KF.GitUI
                 tooltip = I18n.L(I18n.Keys.CommitKeyboardHint, UseCommandForCommit ? "⌘+Enter" : "Ctrl+Enter"),
             };
             commitButton.SetEnabled(false);
-            var refreshBtn = new Button(RefreshWorkingStatus) { text = I18n.L(I18n.Keys.CommitRefresh) };
+            var refreshBtn = new Button(RefreshWorkingStatus) { name = "commit-refresh", text = I18n.L(I18n.Keys.CommitRefresh) };
             btns.Add(commitButton);
             btns.Add(refreshBtn);
 
@@ -3644,6 +3613,7 @@ namespace KF.GitUI
         {
             EditorApplication.update -= OnEditorUpdate;
             StopSavedNoticePulse();
+            guideUpdate?.Pause();
             I18n.LanguageChanged -= OnLanguageChanged;
             CommitDraftFinished -= OnCommitDraftFinished;
             commitDraftKey = null;

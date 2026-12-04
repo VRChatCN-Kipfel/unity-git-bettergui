@@ -13,7 +13,7 @@ namespace KF.GitUI
 {
     public sealed partial class HistoryImportWindow : EditorWindow
     {
-        private enum HistorySource { Snapshots, Subversion, UnityVersionControl }
+        internal enum HistorySource { Snapshots, Subversion, UnityVersionControl }
 
         private HistorySource currentSource;
         private VisualElement snapshotPanel;
@@ -56,12 +56,16 @@ namespace KF.GitUI
 
         private bool Busy => inspecting || importing;
 
-        [MenuItem("Window/Git/Import History…")]
-        public static void Open()
+        public static void Open() => ShowImporter();
+
+        internal static void Open(HistorySource source) => ShowImporter().SelectSource(source);
+
+        private static HistoryImportWindow ShowImporter()
         {
             var window = GetWindow<HistoryImportWindow>();
             window.minSize = new Vector2(660, 470);
             window.Show();
+            return window;
         }
 
         private void OnEnable()
@@ -99,6 +103,7 @@ namespace KF.GitUI
             root.Add(form);
             var modes = ButtonRow();
             modes.style.marginBottom = 8;
+            modes.style.flexWrap = Wrap.Wrap;
             snapshotTab = new Button(() => SelectSource(HistorySource.Snapshots))
             {
                 name = "history-source-snapshots",

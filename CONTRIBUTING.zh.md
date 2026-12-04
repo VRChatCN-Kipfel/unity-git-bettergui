@@ -52,7 +52,7 @@ https://github.com/VRChatCN-Kipfel/unity-git-bettergui.git
    }
    ```
 
-3. 切回 Unity，包会被导入，`Window ▸ Git (Better GUI)` 即可用；你在克隆里做的改动会在
+3. 切回 Unity，包会被导入，`Git ▸ 打开 Git 工作台` 即可用；你在克隆里做的改动会在
    下次刷新 / 重新导入时生效。
 4. 打开一个 git 工作树工程（或先 `git init`）—— 图谱立即呈现。
 
@@ -265,8 +265,7 @@ UserSettings/GitBetterGui/I18n/   ← 个人本地（不入版本控制），优
 这与一键 ignore 模板刻意不同：模板是“高优先级文件整份替换”，而语言包只在你真正提供的键上
 生效，其余键保持英文原文。所以本地语言包可以只放你不同意的那几个键。
 
-“中文界面完整”的边界：`[MenuItem("Window/Git/…")]` 的菜单路径是静态属性，Unity 无法本地化，
-因此保持英文；把一门语言补全指的是**窗口内文案**全部翻译，`Window ▸ Git ▸ …` 不在范围内。
+Unity 从简体中文的静态 `[MenuItem]` 路径注册顶栏 `Git` 菜单。语言包负责翻译插件窗口内的控件和文案。
 术语以 `Editor/I18n/I18n.cs` 顶部的术语定则为唯一依据 —— fetch → 提取、stage → 暂存、
 unstage → 取消暂存、checkout → 检出、branch → 分支、tag → 标签、merge → 合并、
 reset → 重置、stash → 贮藏、remote → 远程、2FA → 备选、index → 索引、worktree → 工作树、

@@ -17,7 +17,7 @@ namespace KF.GitUI
     ///   reset → 重置        stash → 贮藏           remote → 远程
     ///   2FA → 备选          index → 索引           worktree → 工作树
     /// 原则：动词一致、术语唯一；JetBrains 官方中文优先，冲突时以本表为准。
-    /// MenuItem 目录路径（Window/Git/…）静态属性无法本地化，M2 保持英文。
+    /// Unity 顶栏 Git 菜单使用静态简体中文路径，窗口内文案使用语言包。
     /// </remarks>
     public static partial class I18n
     {
@@ -26,6 +26,29 @@ namespace KF.GitUI
             {
                 // -- 窗口 --
                 [Keys.WindowTitle] = "Git Better GUI",
+                [Keys.GuideTitle] = "Save a version",
+                [Keys.GuideOffer] = "Select files, save a version, and find it in History.",
+                [Keys.GuideStart] = "Start guide",
+                [Keys.GuideSkip] = "Skip",
+                [Keys.GuideDone] = "Done",
+                [Keys.GuideSetup] = "Choose Start version history to enable Git for this project.",
+                [Keys.GuideSetupRetry] = "Check the setup message and try again when you’re ready.",
+                [Keys.GuideLoading] = "Git is setting up this project…",
+                [Keys.GuideReturn] = "Return to Changes to continue the guide.",
+                [Keys.GuideSelect] = "Expand a group and check the files to include in this version.",
+                [Keys.GuideClean] = "There are no changes to save. Edit or add a project file, then return to Changes.",
+                [Keys.GuideSummary] = "Write a short summary so you can identify this version in History.",
+                [Keys.GuideIdentity] = "Enter a name and email for the commit, then use the save button below.",
+                [Keys.GuideSave] = "Review the checked files and summary, then click the save button.",
+                [Keys.GuideSaving] = "Git is updating the selection or saving the version…",
+                [Keys.GuideReview] = "This version is saved on this computer. Use the highlighted button to open History.",
+                [Keys.GuideComplete] = "You found the saved version in History. Select a file to see what changed.",
+                [Keys.GuideHistoryWithoutSelection] = "The version is saved on this computer. Find it in History using its summary.",
+                [Keys.GuideStatusFailed] = "Check the error in Changes, then refresh the file list.",
+                [Keys.GuideConflict] = "Finish the Git operation in progress before saving a new version.",
+                [Keys.GuideDetached] = "Switch to a branch, or save this version as a new branch, to continue.",
+                [Keys.GuideAmend] = "Turn off Amend to save a new version.",
+                [Keys.GuideCommitAll] = "Turn off Commit All to save the files you check.",
                 [Keys.SetupTitle] = "Keep versions of this project",
                 [Keys.SetupDescription] = "Start a local Git history for this Unity project. If the project has no .gitignore, we’ll add rules for Unity’s generated folders.",
                 [Keys.SetupStart] = "Start version history",
@@ -161,7 +184,7 @@ namespace KF.GitUI
                 [Keys.TabLog] = "History",
                 [Keys.TabCommit] = "Changes",
                 [Keys.TabCommitCount] = "Changes ({0})",
-                [Keys.HistoryViewOptions] = "View options…",
+                [Keys.HistoryViewOptions] = "View options",
                 [Keys.ChangesSelectionHint] = "Check files to include them in the commit. Space toggles the selected row.",
                 [Keys.CommitNothingSelectedHint] = "No files selected for commit.",
                 [Keys.ChangesPreviewSelectFile] = "Select a changed file to compare it.",
@@ -325,7 +348,13 @@ namespace KF.GitUI
                 [Keys.MessageColumnTitle] = "Message",
                 [Keys.AuthorColumnTitle] = "Author",
                 [Keys.DateColumnTitle] = "Date",
-                [Keys.GraphColumnWidthItem] = "Set width: {0}",
+                [Keys.GraphColumnWidthItem] = "Set width for {0}…",
+                [Keys.GraphColumnWidthHint] = "Enter a width from {0} to {1} pixels.",
+                [Keys.GraphColumnWidthInvalid] = "Enter a whole number between {0} and {1}.",
+                [Keys.GraphResetColumns] = "Reset columns",
+                [Keys.TemplateContribution] = "Contribute a template",
+                [Keys.LanguageContribution] = "Contribute a translation",
+                [Keys.LanguageCurrent] = "Current language: {0}",
                 [Keys.GraphShowGraph] = "Show Graph",
                 [Keys.TabNested] = "Repository tools",
                 [Keys.NestedStashGroup] = "Stashes",
@@ -611,24 +640,23 @@ namespace KF.GitUI
         }
 
         /// <summary>显式选择语言：应用并写入 EditorPrefs（跨会话记住）。</summary>
+        private static bool initializedFromPreferences;
+
         public static void SetLanguage(string lang)
         {
+            initializedFromPreferences = true;
             ApplyLanguage(lang);
             EditorPrefs.SetString(PrefLanguage, CurrentLanguage ?? string.Empty);
         }
 
-        /// <summary>
-        /// 编辑器启动时恢复：优先用已保存的选择；没有则按系统语言猜一门（猜不到或没包 → 英文，且不写盘）。
-        /// </summary>
+        /// <summary>首次打开工具时恢复语言。已保存的空字符串表示用户明确选择英语。</summary>
         public static void InitFromPreferences()
         {
-            var saved = EditorPrefs.GetString(PrefLanguage, string.Empty);
-            if (!string.IsNullOrEmpty(saved))
-            {
-                ApplyLanguage(saved);
-                return;
-            }
-            ApplyLanguage(GuessLanguageFromSystem());
+            if (initializedFromPreferences) return;
+            initializedFromPreferences = true;
+            ApplyLanguage(EditorPrefs.HasKey(PrefLanguage)
+                ? EditorPrefs.GetString(PrefLanguage)
+                : GuessLanguageFromSystem());
         }
 
         /// <summary>系统语言 → 语言代码（没有对应语言包时 ApplyLanguage 会自动回退英文）。</summary>

@@ -11,6 +11,29 @@ namespace KF.GitUI
         {
         // -- 窗口 --
         public const string WindowTitle = "ui.window.title";
+        public const string GuideTitle = "ui.guide.title";
+        public const string GuideOffer = "ui.guide.offer";
+        public const string GuideStart = "ui.guide.start";
+        public const string GuideSkip = "ui.guide.skip";
+        public const string GuideDone = "ui.guide.done";
+        public const string GuideSetup = "ui.guide.setup";
+        public const string GuideSetupRetry = "ui.guide.setupRetry";
+        public const string GuideLoading = "ui.guide.loading";
+        public const string GuideReturn = "ui.guide.return";
+        public const string GuideSelect = "ui.guide.select";
+        public const string GuideClean = "ui.guide.clean";
+        public const string GuideSummary = "ui.guide.summary";
+        public const string GuideIdentity = "ui.guide.identity";
+        public const string GuideSave = "ui.guide.save";
+        public const string GuideSaving = "ui.guide.saving";
+        public const string GuideReview = "ui.guide.review";
+        public const string GuideComplete = "ui.guide.complete";
+        public const string GuideHistoryWithoutSelection = "ui.guide.historyWithoutSelection";
+        public const string GuideStatusFailed = "ui.guide.statusFailed";
+        public const string GuideConflict = "ui.guide.conflict";
+        public const string GuideDetached = "ui.guide.detached";
+        public const string GuideAmend = "ui.guide.amend";
+        public const string GuideCommitAll = "ui.guide.commitAll";
         public const string SetupTitle = "ui.setup.title";
         public const string SetupDescription = "ui.setup.description";
         public const string SetupStart = "ui.setup.start";
@@ -304,6 +327,12 @@ namespace KF.GitUI
         public const string AuthorColumnTitle = "graph.authorColumnTitle";
         public const string DateColumnTitle = "graph.dateColumnTitle";
         public const string GraphColumnWidthItem = "graph.columnWidthItem";
+        public const string GraphColumnWidthHint = "graph.columnWidthHint";
+        public const string GraphColumnWidthInvalid = "graph.columnWidthInvalid";
+        public const string GraphResetColumns = "graph.resetColumns";
+        public const string TemplateContribution = "ui.templates.contribution";
+        public const string LanguageContribution = "ui.language.contribution";
+        public const string LanguageCurrent = "ui.language.current";
         public const string GraphShowGraph = "graph.showGraph";
         public const string TabNested = "tab.nested";
         public const string NestedStashGroup = "nested.stashGroup";

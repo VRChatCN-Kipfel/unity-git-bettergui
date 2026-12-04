@@ -42,6 +42,7 @@ namespace KF.GitUI
     public static class GraphColumnsModel
     {
         private const string PrefPrefix = "kf.gitui.graph.col.";
+        internal const int MaxWidth = 600;
 
         public static IList<GraphColumnDef> BuildDefaults()
         {
@@ -95,7 +96,26 @@ namespace KF.GitUI
                 d.Width = d.PrefKey == null
                     ? d.DefaultWidth
                     : EditorPrefs.GetInt(PrefPrefix + d.PrefKey + ".width", d.DefaultWidth);
-                if (d.Width < d.MinWidth) d.Width = d.MinWidth;
+                d.Width = Math.Min(MaxWidth, Math.Max(d.MinWidth, d.Width));
+            }
+        }
+
+        internal static GraphColumnDef LoadColumn(GraphColumnId id)
+        {
+            var defs = BuildDefaults();
+            LoadState(defs);
+            foreach (var def in defs)
+                if (def.Id == id) return def;
+            throw new ArgumentOutOfRangeException(nameof(id));
+        }
+
+        internal static void Reset()
+        {
+            foreach (var def in BuildDefaults())
+            {
+                if (def.PrefKey == null) continue;
+                EditorPrefs.DeleteKey(PrefPrefix + def.PrefKey);
+                EditorPrefs.DeleteKey(PrefPrefix + def.PrefKey + ".width");
             }
         }
 
