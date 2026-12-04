@@ -51,6 +51,9 @@ namespace KF.GitUI
 
             filterField = new TextField(I18n.L(I18n.Keys.BranchFilter));
             filterField.name = "branches-filter";
+            filterField.labelElement.style.minWidth = 38;
+            filterField.labelElement.style.width = 38;
+            filterField.labelElement.style.flexBasis = 38;
             filterField.RegisterValueChangedCallback(_ => Rebuild());
             Add(filterField);
 

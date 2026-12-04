@@ -15,7 +15,7 @@ namespace KF.GitUI
     {
         public GitForEachRefTask(IPlatform platform, CancellationToken token = default)
             : base(platform,
-                "for-each-ref --format=%(refname)%09%(objectname)%09%(HEAD)%09%(upstream:short)%09%(upstream:track)",
+                "for-each-ref --format=%(refname)%09%(objectname)%09%(HEAD)%09%(upstream:short)%09%(upstream:track)%09%(*objectname)",
                 new StringOutputProcessor(), token)
         {
             Name = "git for-each-ref";

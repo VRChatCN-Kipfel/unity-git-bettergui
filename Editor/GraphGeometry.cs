@@ -158,26 +158,25 @@ namespace KF.GitUI
                         continue;
                     }
 
-                    var selected = (r == selectedRow
-                        || (e.IsDown ? e.DownNode == selectedRow : e.UpNode == selectedRow));
+                    var shortEdge = e.DownNode - e.UpNode < RowPrinter.LongEdgeSize;
+                    // Adjacent row descriptors both describe a short edge segment. Draw it once.
+                    if (shortEdge && !e.IsDown && r > firstRow) continue;
+                    var selected = r == selectedRow || e.UpNode == selectedRow || e.DownNode == selectedRow;
                     var x2 = laneX(e.NodeTargetRow >= 0
                         ? printer.GetNodePosition(e.NodeTargetRow)
                         : e.ToPosition);
 
-                    // 斜线过画半格（JetBrains "paint non-vertical lines twice the size"）：
-                    // 两端各探出半格，上下行在接缝处**重叠**而非首尾相接，视觉必然连续。
-                    // 竖线只画到边界（重叠会抖动）。
                     var isVertical = Math.Abs(x1 - x2) < 0.001f;
-                    float cy2;
-                    if (isVertical)
-                        cy2 = cy + (e.IsDown ? rowHeight * 0.5f : -rowHeight * 0.5f);
-                    else
-                        cy2 = cy + (e.IsDown ? rowHeight : -rowHeight);
+                    var distance = !shortEdge && isVertical ? rowHeight * 0.5f : rowHeight;
+                    var cy2 = cy + (e.IsDown ? distance : -distance);
+                    var colorKey = printer.LayoutIndex(e.UpNode >= 0 ? e.UpNode : r);
+                    if (shortEdge && e.DownNode >= 0)
+                        colorKey = Math.Max(colorKey, printer.LayoutIndex(e.DownNode));
 
                     result.Lines.Add(new Line
                     {
                         X1 = x1, Y1 = cy1, X2 = x2, Y2 = cy2,
-                        ColorKey = printer.LayoutIndex(e.UpNode >= 0 ? e.UpNode : r),
+                        ColorKey = colorKey,
                         Selected = selected,
                     });
                 }

@@ -253,7 +253,11 @@ namespace KF.GitUI
                 var list = new List<RowItem>();
                 list.Add(new RowItem { IsNode = true, Up = -1, Down = -1 });
                 foreach (var e in edgesInRow.GetEdgesInRow(r))
+                {
+                    // A short edge shares its endpoint's slot. Reserving both creates a phantom lane.
+                    if (e.Down - e.Up < LongEdgeSize && (r == e.Up || r == e.Down)) continue;
                     list.Add(new RowItem { IsNode = false, Up = e.Up, Down = e.Down });
+                }
                 list.Sort((a, b) => Compare(a, b, r));
                 sortedElements[r] = list;
 

@@ -23,6 +23,7 @@ namespace KF.GitUI
             BeginPath,
             MoveTo,
             LineTo,
+            CurveTo,
             Arc,
             Stroke,
             Fill,
@@ -37,6 +38,7 @@ namespace KF.GitUI
             public Op Op;
             /// <summary>坐标（MoveTo/LineTo/Arc 的圆心）。</summary>
             public Vector2 P;
+            public Vector2 Control1, Control2;
             /// <summary>Arc 半径。</summary>
             public float Radius;
             public Color Color;
@@ -115,14 +117,13 @@ namespace KF.GitUI
                 if (anyPlain)
                 {
                     plan.Add(new Cmd { Op = Op.SetStrokeColor, Color = laneColor(kv.Key) });
-                    plan.Add(new Cmd { Op = Op.SetLineWidth, Width = 0.4f });
+                    plan.Add(new Cmd { Op = Op.SetLineWidth, Width = 1.5f });
                     plan.Add(new Cmd { Op = Op.BeginPath });
                     for (var i = 0; i < kv.Value.Count; i++)
                     {
                         var ln = kv.Value[i];
                         if (ln.Selected) continue;
-                        plan.Add(new Cmd { Op = Op.MoveTo, P = new Vector2(ln.X1, ln.Y1) });
-                        plan.Add(new Cmd { Op = Op.LineTo, P = new Vector2(ln.X2, ln.Y2) });
+                        AddTrack(plan, ln);
                     }
                     plan.Add(new Cmd { Op = Op.Stroke });
                 }
@@ -135,14 +136,13 @@ namespace KF.GitUI
                 if (anySel)
                 {
                     plan.Add(new Cmd { Op = Op.SetStrokeColor, Color = laneColor(kv.Key) });
-                    plan.Add(new Cmd { Op = Op.SetLineWidth, Width = 1.0f });
+                    plan.Add(new Cmd { Op = Op.SetLineWidth, Width = 2.2f });
                     plan.Add(new Cmd { Op = Op.BeginPath });
                     for (var i = 0; i < kv.Value.Count; i++)
                     {
                         var ln = kv.Value[i];
                         if (!ln.Selected) continue;
-                        plan.Add(new Cmd { Op = Op.MoveTo, P = new Vector2(ln.X1, ln.Y1) });
-                        plan.Add(new Cmd { Op = Op.LineTo, P = new Vector2(ln.X2, ln.Y2) });
+                        AddTrack(plan, ln);
                     }
                     plan.Add(new Cmd { Op = Op.Stroke });
                 }
@@ -212,6 +212,24 @@ namespace KF.GitUI
                     plan.Add(new Cmd { Op = Op.Fill });
                 }
             }
+        }
+
+        private static void AddTrack(Plan plan, GraphGeometry.Line line)
+        {
+            var end = new Vector2(line.X2, line.Y2);
+            plan.Add(new Cmd { Op = Op.MoveTo, P = new Vector2(line.X1, line.Y1) });
+            if (Mathf.Approximately(line.X1, line.X2))
+            {
+                plan.Add(new Cmd { Op = Op.LineTo, P = end });
+                return;
+            }
+            var run = (line.Y2 - line.Y1) * 0.46f;
+            plan.Add(new Cmd
+            {
+                Op = Op.CurveTo, P = end,
+                Control1 = new Vector2(line.X1, line.Y1 + run),
+                Control2 = new Vector2(line.X2, line.Y2 - run),
+            });
         }
 
         /// <summary>箭头长度系数（JetBrains <c>ARROW_LENGTH = 0.3</c>，乘 rowHeight）。</summary>

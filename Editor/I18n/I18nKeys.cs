@@ -104,7 +104,7 @@ namespace KF.GitUI
         public const string GraphLoading = "ui.graph.loading";
         public const string GraphLoadFailed = "ui.graph.loadFailed";
         public const string GraphEmpty = "ui.graph.empty";
-        public const string GraphStatusFormat = "ui.graph.statusFormat"; // {0}=提交数 {1}=泳道数 {2}=refs数 {3}=head短号 {4}=head摘要
+        public const string GraphStatusFormat = "ui.graph.statusFormat"; // {0}=提交数 {1}=引用数
         public const string GraphTooltipParents = "ui.graph.tooltipParents"; // {0}=父提交列表
         public const string GraphTooltipFiles = "ui.graph.tooltipFiles"; // {0}=文件数
 

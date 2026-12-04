@@ -57,9 +57,10 @@ namespace KF.GitUI.Tests
             using var session = GitSession.Open(target);
             var checkedOut = FixtureUtil.RunCliOut(git, "symbolic-ref --short HEAD", target)?.Trim();
             var headAndParents = FixtureUtil.RunCliOut(git, "rev-list --parents -1 HEAD", target)?.Trim().Split(' ');
-            if (checkedOut != "main" || headAndParents?.Length != 3
+            var artTip = FixtureUtil.RunCliOut(git, "rev-parse refs/heads/work/art", source.Dir)?.Trim();
+            if (checkedOut != "main" || headAndParents?.Length != 3 || string.IsNullOrEmpty(artTip)
                 || session.LoadConfiguredIdentity().Name != identity.Name
-                || !session.LoadRefs().Any(reference => reference.DisplayName == "release")
+                || !session.LoadRefs().Any(reference => reference.DisplayName == "release" && reference.CommitId == artTip)
                 || !File.ReadAllBytes(Path.Combine(target, "Assets", "binary data.bytes")).SequenceEqual(bytes))
                 throw new Exception("The imported project lost the merge, identity, tag, or binary file.");
             var before = FixtureUtil.RunCliOut(git, "show-ref", source.Dir);

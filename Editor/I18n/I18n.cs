@@ -118,14 +118,14 @@ namespace KF.GitUI
                 [Keys.GraphLoading] = "Loading history…",
                 [Keys.GraphLoadFailed] = "Couldn’t load history",
                 [Keys.GraphEmpty] = "(no commits for this filter)",
-                [Keys.GraphStatusFormat] = "{0} commits · {1} line(s) · {2} refs · head {3} \"{4}\"",
+                [Keys.GraphStatusFormat] = "{0} commits · {1} refs",
                 [Keys.GraphTooltipParents] = "parents: {0}",
                 [Keys.GraphTooltipFiles] = "files: {0}",
                 // -- 提交详情 --
                 [Keys.LoadingChanges] = "loading changes…",
                 [Keys.NoChangesParsed] = "(no file changes parsed)",
                 [Keys.RootCommitNote] = "(root commit — full tree vs empty)",
-                [Keys.NoMergeConflicts] = "✓ no merge conflicts",
+                [Keys.NoMergeConflicts] = "No files differ from all parents.",
                 [Keys.ChangesToParent] = "Changes to parent {0}",
                 [Keys.SectionMerged] = "Merged (all parents)",
                 // -- 右键动作（图谱行提交语境） --

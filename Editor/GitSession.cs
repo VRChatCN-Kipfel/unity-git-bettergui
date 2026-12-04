@@ -620,7 +620,10 @@ namespace KF.GitUI
                     if (refName.StartsWith("refs/remotes/", StringComparison.Ordinal))
                         info = new GitRefInfo { Type = RefType.Remote, DisplayName = refName.Substring("refs/remotes/".Length), CommitId = commit };
                     else if (refName.StartsWith("refs/tags/", StringComparison.Ordinal))
-                        info = new GitRefInfo { Type = RefType.Tag, DisplayName = refName.Substring("refs/tags/".Length), CommitId = commit };
+                    {
+                        var target = parts.Length > 5 && !string.IsNullOrEmpty(parts[5]) ? parts[5] : commit;
+                        info = new GitRefInfo { Type = RefType.Tag, DisplayName = refName.Substring("refs/tags/".Length), CommitId = target };
+                    }
                     else if (refName.StartsWith("refs/heads/", StringComparison.Ordinal))
                         info = new GitRefInfo { Type = isHead ? RefType.Head : RefType.Local, DisplayName = refName.Substring("refs/heads/".Length), CommitId = commit, IsCurrentHead = isHead, Upstream = upstream, Ahead = ahead, Behind = behind };
                     else

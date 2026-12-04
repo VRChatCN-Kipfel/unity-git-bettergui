@@ -27,7 +27,7 @@ namespace KF.GitUI
 
         private IVisualElementScheduledItem ticker;
         private ScrollView scrollView;
-        private VisualElement header;
+        private VisualElement viewport;
         private bool running;
         private bool needsBuild;
         private Task<double> activeBuild;
@@ -104,21 +104,26 @@ namespace KF.GitUI
         private void ObserveScrollView()
         {
             var current = list.Q<ScrollView>();
-            var currentHeader = current?.Q("unity-multi-column-view__header-container");
-            if (current == scrollView && currentHeader == header) return;
+            if (current == scrollView) return;
             UnobserveScrollView();
             scrollView = current;
-            header = currentHeader;
-            if (scrollView != null) scrollView.verticalScroller.valueChanged += OnScrollChanged;
-            header?.RegisterCallback<GeometryChangedEvent>(OnLayoutChanged);
+            viewport = current?.contentViewport;
+            if (current == null) return;
+            current.verticalScroller.valueChanged += OnScrollChanged;
+            current.horizontalScroller.valueChanged += OnScrollChanged;
+            viewport.RegisterCallback<GeometryChangedEvent>(OnLayoutChanged);
         }
 
         private void UnobserveScrollView()
         {
-            if (scrollView != null) scrollView.verticalScroller.valueChanged -= OnScrollChanged;
-            header?.UnregisterCallback<GeometryChangedEvent>(OnLayoutChanged);
+            if (scrollView != null)
+            {
+                scrollView.verticalScroller.valueChanged -= OnScrollChanged;
+                scrollView.horizontalScroller.valueChanged -= OnScrollChanged;
+            }
+            viewport?.UnregisterCallback<GeometryChangedEvent>(OnLayoutChanged);
             scrollView = null;
-            header = null;
+            viewport = null;
         }
 
         private void OnScrollChanged(float value) => RequestBuild();
@@ -159,25 +164,36 @@ namespace KF.GitUI
 
         private void BuildVisibleGeometry()
         {
-            var rowHeight = GraphTable.RowHeight;
-            var offset = scrollView?.scrollOffset.y ?? 0f;
-            if (float.IsNaN(offset)) offset = scrollView?.verticalScroller.value ?? 0f;
-            if (float.IsNaN(offset)) offset = 0f;
-            var headerHeight = header != null && header.layout.height > 0f ? header.layout.height : 21f;
-            var listHeight = list.layout.height;
             var printer = table.PrinterForOverlay;
-            if (printer == null || printer.Rows == 0 || float.IsNaN(listHeight) || listHeight <= 0f)
+            var first = int.MaxValue;
+            var last = -1;
+            var anchor = Rect.zero;
+            if (printer != null && viewport != null)
+            {
+                var visible = viewport.worldBound;
+                list.Query<VisualElement>(GraphTable.MessageCellName).ForEach(cell =>
+                {
+                    if (!(cell.userData is int row) || row < 0 || row >= printer.Rows) return;
+                    var bounds = cell.worldBound;
+                    if (!visible.Overlaps(bounds) || bounds.height <= 0f) return;
+                    if (row < first) { first = row; anchor = bounds; }
+                    last = Math.Max(last, row);
+                });
+            }
+            if (last < 0)
             {
                 readyGeometry.Clear();
                 MarkDirtyRepaint();
                 return;
             }
 
-            var firstRow = Mathf.Clamp(Mathf.FloorToInt(offset / rowHeight) - 1, 0, printer.Rows);
-            var viewHeight = Mathf.Max(0f, listHeight - headerHeight);
-            var lastRow = Mathf.Min(printer.Rows, firstRow + Mathf.CeilToInt(viewHeight / rowHeight) + 3);
-            var originY = list.layout.y + headerHeight;
-            var laneX = table.LaneXForOverlay;
+            var rowHeight = GraphTable.RowHeight;
+            var position = this.WorldToLocal(new Vector2(anchor.xMin, anchor.center.y));
+            var originY = position.y - (first + 0.5f) * rowHeight;
+            var firstRow = Math.Max(0, first - 1);
+            var lastRow = Math.Min(printer.Rows, last + 2);
+            var gutterLaneX = table.LaneXForOverlay;
+            float LaneX(int lane) => position.x + gutterLaneX(lane);
             var laneColor = (Func<int, Color>)table.LaneColor;
             var selected = table.SelectedRow;
             var destination = writingGeometry;
@@ -185,7 +201,7 @@ namespace KF.GitUI
             double Build()
             {
                 var elapsed = Stopwatch.StartNew();
-                GraphGeometry.Build(printer, laneX, laneColor, rowHeight, originY, offset, firstRow, lastRow, selected, destination);
+                GraphGeometry.Build(printer, LaneX, laneColor, rowHeight, originY, 0f, firstRow, lastRow, selected, destination);
                 return elapsed.Elapsed.TotalMilliseconds;
             }
 
@@ -231,6 +247,7 @@ namespace KF.GitUI
                     case GraphDrawPlan.Op.BeginPath: painter.BeginPath(); break;
                     case GraphDrawPlan.Op.MoveTo: painter.MoveTo(c.P); break;
                     case GraphDrawPlan.Op.LineTo: painter.LineTo(c.P); break;
+                    case GraphDrawPlan.Op.CurveTo: painter.BezierCurveTo(c.Control1, c.Control2, c.P); break;
                     case GraphDrawPlan.Op.Arc:
                         painter.Arc(c.P, c.Radius, Angle.Degrees(0f), Angle.Degrees(360f),
                             ArcDirection.Clockwise);

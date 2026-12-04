@@ -275,7 +275,7 @@ namespace KF.GitUI
             Expect(I18n.L(I18n.Keys.WindowTitle) == "冒烟标题", "translated key is applied");
             Expect(I18n.L(I18n.Keys.GraphLoading) == I18n.EnglishText(I18n.Keys.GraphLoading),
                 "keys the pack omits fall back to English (partial translation is valid)");
-            Expect(I18n.L(I18n.Keys.GraphStatusFormat, 1, 2, 3, "abc", "def").Length > 0,
+            Expect(I18n.L(I18n.Keys.GraphStatusFormat, 1, 2).Length > 0,
                 "formatting a fallback key still works");
 
             // 找不到的语言包 → 回英文，不留在半吊子状态

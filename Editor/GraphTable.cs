@@ -86,10 +86,11 @@ namespace KF.GitUI
 
         public int SelectedRow => selectedRow;
 
-        /// <summary>
-        /// 某行的图谱子元素宽度（= 本行节点右缘 + 文本间距）。同格方案下没有"列宽"，
-        /// 每行自己算；宽行只影响自己，不把别的行推右。
-        /// </summary>
+        internal const string HistoryCellClass = "gitui-history-cell";
+        internal const string MessageCellName = "message-cell";
+        private const float GutterInset = 7f;
+        private float historyGutterWidth = GutterInset + LaneWidth;
+
         public float RowGraphWidthPx(int row) => RowOffsetPx(row);
 
         // ---- 以下访问器仅供 GraphOverlay / GraphGeometry（浮层方案）使用 ----
@@ -113,7 +114,7 @@ namespace KF.GitUI
             get
             {
                 var lanes = clampedLanes;
-                return position => LaneX(position, lanes);
+                return position => GutterInset + LaneX(position, lanes);
             }
         }
 
@@ -267,6 +268,7 @@ namespace KF.GitUI
             log = commits;
             printer = rowPrinter;
             selectedRow = -1;
+            hoverRow = -1;
             refsByCommit = refsByCommitMap; // S0-1：cell 构建（BuildMessageCell）也要读分组 refs
 
             // 每行图谱宽度 = "行内槽位"口径（JetBrains per-cell graphWidth：每行按需压缩，
@@ -279,6 +281,7 @@ namespace KF.GitUI
             clampedLanes = MaxGraphLanes < 1 ? 1 : MaxGraphLanes;
 
             rowOffsets = new float[log.Count];
+            var widest = 1;
             for (var r = 0; r < printer.Rows; r++)
             {
                 // 宽度 = 本行自身槽位跨度 * LaneWidth + GraphTextGap。
@@ -290,7 +293,9 @@ namespace KF.GitUI
                 if (w < 1) w = 1;
                 if (w > clampedLanes) w = clampedLanes;
                 rowOffsets[r] = w * LaneWidth + GraphTextGapPx;
+                widest = Math.Max(widest, w);
             }
+            historyGutterWidth = GutterInset + widest * LaneWidth + 6f;
 
             // 命中区的权威清空点在 PaintRow 入口（每次重绘重建）。
             // 此处再清一次是为消除「SetData 之后、首次重绘之前」的时间窗：
@@ -330,10 +335,10 @@ namespace KF.GitUI
             chip.style.unityFontStyleAndWeight = rf.Type == GitSession.RefType.Head ? FontStyle.Bold : FontStyle.Normal;
             switch (rf.Type)
             {
-                case GitSession.RefType.Head: chip.style.backgroundColor = new Color(0.25f, 0.5f, 0.85f); break;
-                case GitSession.RefType.Local: chip.style.backgroundColor = new Color(0.2f, 0.55f, 0.42f); break;
-                case GitSession.RefType.Remote: chip.style.backgroundColor = new Color(0.42f, 0.42f, 0.45f); break;
-                default: chip.style.backgroundColor = new Color(0.72f, 0.55f, 0.18f); break; // Tag
+                case GitSession.RefType.Head: chip.style.backgroundColor = (Color)new Color32(49, 94, 148, 255); break;
+                case GitSession.RefType.Local: chip.style.backgroundColor = (Color)new Color32(38, 103, 85, 255); break;
+                case GitSession.RefType.Remote: chip.style.backgroundColor = (Color)new Color32(77, 85, 100, 255); break;
+                default: chip.style.backgroundColor = (Color)new Color32(124, 86, 44, 255); break;
             }
             // tooltip：被截断时给全名 + 类型说明（否则用户看不到完整分支名）；
             // 未截断时 tooltip 留空——避免每个 chip 都挂一个冗余提示
@@ -373,7 +378,20 @@ namespace KF.GitUI
         /// 给 cell 上行级底色（L6 hover / L7 行型态；选中态优先）。
         /// S0-1 前行由 rowElements 统一涂色，现在行是虚拟化的，故每个 cell 自己判。
         /// </summary>
-        private void ApplyRowBackground(VisualElement cell, int row)
+        internal void BindHistoryCell(VisualElement cell, int row)
+        {
+            cell.AddToClassList(HistoryCellClass);
+            if (row < 0 || row >= (log?.Count ?? 0))
+            {
+                cell.userData = null;
+                cell.style.backgroundColor = Color.clear;
+                return;
+            }
+            cell.userData = row;
+            ApplyRowBackground(cell, row);
+        }
+
+        internal void ApplyRowBackground(VisualElement cell, int row)
         {
             if (row < 0 || row >= (log?.Count ?? 0)) return;
             var e = log[row];
@@ -410,6 +428,7 @@ namespace KF.GitUI
         public void BindMessageCell(VisualElement element, int index)
         {
             PopulateMessageCell(element, index);
+            OverlayGeometryChanged?.Invoke();
         }
 
         private void PopulateMessageCell(VisualElement row, int index)
@@ -418,29 +437,47 @@ namespace KF.GitUI
             row.style.flexDirection = FlexDirection.Row;
             row.style.height = RowHeight;
             row.style.alignItems = Align.Center;
-            ApplyRowBackground(row, index);
-            // 左侧留出图谱区：文字与 chips 从图谱右缘开始（图谱由浮层在同一列绘制）。
-            // 宽度按**本行**泳道跨度算（RowDrawWidth 口径），宽行只影响自己。
-            row.style.paddingLeft = RowOffsetPx(index);
+            BindHistoryCell(row, index);
+            row.style.paddingLeft = historyGutterWidth;
+            row.style.paddingRight = 6;
+            row.style.overflow = Overflow.Hidden;
             if (index < 0 || index >= (log?.Count ?? 0)) return;
             var e = log[index];
 
-            if (refsByCommit != null && refsByCommit.TryGetValue(e.CommitID, out var refs))
-            {
-                // S3-1 / L14：Head→Tracked→Local→Remote→Tag 分组顺序
-                foreach (var g in RefGrouping.GroupForTable(refs))
-                    foreach (var rf in g.Refs)
-                        row.Add(MakeRefChip(rf));
-            }
+            var brief = new VisualElement();
+            brief.style.flexDirection = FlexDirection.Row;
+            brief.style.alignItems = Align.Center;
+            brief.style.flexGrow = 1;
+            brief.style.minWidth = 0;
+            var hash = new Label(e.ShortID) { name = "commit-short-id" };
+            hash.style.width = 63;
+            hash.style.flexShrink = 0;
+            hash.style.fontSize = 11;
+            hash.style.opacity = 0.78f;
+            brief.Add(hash);
 
-            var label = new Label($"  {e.ShortID}  {e.Summary}");
-            label.style.height = RowHeight;
-            label.style.unityTextAlign = TextAnchor.MiddleLeft;
+            var label = new Label(e.Summary) { name = "commit-summary" };
             label.style.fontSize = 12;
             label.style.flexGrow = 1f;
-            label.tooltip = string.Format(I18n.L(I18n.Keys.GraphTooltipParents), string.Join(",", e.Parents))
-                + "\n" + string.Format(I18n.L(I18n.Keys.GraphTooltipFiles), e.Changes?.Count ?? 0);
-            row.Add(label);
+            label.style.minWidth = 0;
+            label.style.whiteSpace = WhiteSpace.NoWrap;
+            label.style.overflow = Overflow.Hidden;
+            label.style.textOverflow = TextOverflow.Ellipsis;
+            label.tooltip = e.Summary + "\n" + string.Format(I18n.L(I18n.Keys.GraphTooltipFiles), e.Changes?.Count ?? 0);
+            brief.Add(label);
+            row.Add(brief);
+
+            if (refsByCommit == null || !refsByCommit.TryGetValue(e.CommitID, out var refs)) return;
+            var chips = new VisualElement { name = "commit-refs" };
+            chips.style.flexDirection = FlexDirection.Row;
+            chips.style.flexShrink = 0;
+            chips.style.maxWidth = Length.Percent(34);
+            chips.style.overflow = Overflow.Hidden;
+            chips.style.marginLeft = 5;
+            foreach (var group in RefGrouping.GroupForTable(refs))
+                foreach (var reference in group.Refs)
+                    chips.Add(MakeRefChip(reference));
+            row.Add(chips);
         }
 
         /// <summary>
@@ -458,10 +495,9 @@ namespace KF.GitUI
                 // 左侧图谱区（cell 的 paddingLeft 范围内）先做箭头命中：
                 // 浮层是 PickingMode.Ignore（它铺满可见区，一旦拾取就会吞掉
                 // WheelEvent 导致滚轮失灵），所以图谱区的点击由本 cell 转发。
-                if (ev.localPosition.x <= RowGraphWidthPx(row))
-                {
-                    if (HandleRowGraphClick(ev.localPosition, row)) return;
-                }
+                var local = cell.WorldToLocal(ev.position);
+                if (local.x < historyGutterWidth && HandleRowGraphClick(new Vector2(local.x - GutterInset, local.y), row))
+                    return;
                 Select(row);
             });
             GitContextMenu.Attach(cell, () =>
@@ -543,28 +579,26 @@ namespace KF.GitUI
         {
             if (row < 0 || row >= (log?.Count ?? 0)) { ClearHover(); return; }
             if (hoverRow == row) return;
+            var previous = hoverRow;
             hoverRow = row;
-            RepaintAllCells();
+            RepaintRows(previous, row);
         }
 
         /// <summary>清除 hover 高亮。</summary>
         public void ClearHover()
         {
             if (hoverRow < 0) return;
+            var previous = hoverRow;
             hoverRow = -1;
-            RepaintAllCells();
+            RepaintRows(previous, -1);
         }
 
         /// <summary>hover 背景色（比选中态更淡，选中优先）。</summary>
         public static readonly Color HoverBackground = new Color(0.35f, 0.42f, 0.52f, 0.30f);
 
-        /// <summary>
-        /// 通知宿主列表重绘可见行（S0-1 批3：旧路径的 graphColumn/messageColumn
-        /// 已删，改由 GitWindow 注入的回调触发 MultiColumnListView.Rebuild()）。
-        /// </summary>
-        public Action RepaintRequested;
+        internal Action<int, int> RowColorsChanged;
 
-        private void RepaintAllCells() => RepaintRequested?.Invoke();
+        private void RepaintRows(int previous, int current) => RowColorsChanged?.Invoke(previous, current);
 
         public void Select(int row)
         {
@@ -573,22 +607,19 @@ namespace KF.GitUI
             if (previous == row) return;
             selectedRow = row;
 
-            // S0-1 后行由 MultiColumnListView 虚拟化创建（cell 在 bindCell 时读当前
-            // selectedRow/hoverRow 上底色），故只请求列表重建可见行即可。
-            // 旧实现遍历 rowElements 是 S0-1 前渲染路径，已随批3 删除。
-            RepaintAllCells();
+            RepaintRows(previous, row);
             OverlayGeometryChanged?.Invoke();
             if (row >= 0) RowSelected?.Invoke(row);
         }
 
-        /// <summary>泳道 → 色相（黄金角发散，任意 lane 数都区分）。
-        /// public：GraphGeometry 的 laneColor 回调要用。</summary>
-        public Color LaneColor(int lane)
+        private static readonly Color[] LaneColors =
         {
-            // 泳道 -> 色相（黄金角发散，任意 lane 数都区分）
-            var hue = (lane * 0.61803398875f) % 1f;
-            return UnityEngine.Color.HSVToRGB(hue, 0.72f, 0.88f);
-        }
+            new Color32(96, 164, 244, 255), new Color32(81, 194, 160, 255),
+            new Color32(230, 165, 86, 255), new Color32(185, 137, 229, 255),
+            new Color32(224, 121, 151, 255), new Color32(134, 186, 88, 255),
+        };
+
+        public Color LaneColor(int lane) => LaneColors[Math.Max(0, lane) % LaneColors.Length];
 
 
 

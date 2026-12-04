@@ -859,12 +859,10 @@ namespace KF.GitUI.Tests
 
                             // 复用同一 cell 换绑另一行：内容不残留、留白重算
                             gc.BindMessageCell(realCell, 3);
-                            var labelCount = 0;
-                            for (var ci = 0; ci < realCell.childCount; ci++)
-                                if (realCell[ci] is UnityEngine.UIElements.Label) labelCount++;
-                            if (labelCount != 1)
-                                throw new System.Exception(
-                                    $"SMOKE FAIL: rebind 不得残留多余 label，got {labelCount}");
+                            if (!object.Equals(realCell.userData, 3) || realCell.Query<Label>("commit-short-id").ToList().Count != 1
+                                || realCell.Query<Label>("commit-summary").ToList().Count != 1
+                                || realCell.Q<Label>("commit-short-id").text != cellLog[3].ShortID)
+                                throw new System.Exception("SMOKE FAIL: a recycled history cell must expose only the currently bound commit.");
 
                             // 越界行：内容清空（无 summary label），留白保留
                             gc.BindMessageCell(realCell, 9999);

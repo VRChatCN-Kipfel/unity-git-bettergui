@@ -33,6 +33,7 @@ namespace KF.GitUI
         private const string PrefGraphOverlay = "kf.gitui.graph.overlay";
         private Label graphStatus;
         private ChangesTree changesTree;
+        private Button showParentChangesButton;
         private Label detailText;
         private sealed class WorkspaceRead
         {
@@ -1964,8 +1965,7 @@ namespace KF.GitUI
             var hasNoVersions = logEntries.Count == 0 && graphFilterRevision == null && historyRefs.Count == 0;
             firstVersionButton.style.display = hasNoVersions ? DisplayStyle.Flex : DisplayStyle.None;
             graphStatus.text = logEntries.Count > 0
-                ? I18n.L(I18n.Keys.GraphStatusFormat, logEntries.Count, layout.LaneCount,
-                    historyRefs.Count, logEntries[0].ShortID, logEntries[0].Summary)
+                ? I18n.L(I18n.Keys.GraphStatusFormat, logEntries.Count, historyRefs.Count)
                 : I18n.L(hasNoVersions ? I18n.Keys.FirstVersionDescription : I18n.Keys.GraphEmpty);
         }
 
@@ -2108,8 +2108,6 @@ namespace KF.GitUI
         private bool navRestoring;
         private Button navBackBtn;
         private Button navForwardBtn;
-        /// <summary>当前 hover 行（L6 / S3-7；-1 = 无）。</summary>
-        private int hoverRow = -1;
 
         /// <summary>后退到上一个查看过的提交（S3-6 / L23）。</summary>
         private void NavigateBack()
@@ -2223,6 +2221,7 @@ namespace KF.GitUI
         {
             SelectVersionForExport(default);
             SetDisplayedHistoryCommit(default);
+            showParentChangesButton.style.display = DisplayStyle.None;
             PopulateHistoryTree(() => changesTree.SetFiles(null), restoreSelection: false);
             changesTree.SetHint(string.Empty);
             detailText.text = I18n.L(I18n.Keys.SelectACommit);
@@ -2233,6 +2232,7 @@ namespace KF.GitUI
             if (rows == null || rows.Count == 0) return;
             SelectVersionForExport(default);
             SetDisplayedHistoryCommit(default);
+            showParentChangesButton.style.display = DisplayStyle.None;
             PopulateHistoryTree(() => changesTree.SetFiles(null), restoreSelection: false);
             changesTree.SetHint(I18n.L(I18n.Keys.MultiSelectHint));
             var sb = new System.Text.StringBuilder();
@@ -2254,6 +2254,8 @@ namespace KF.GitUI
             // 故用标志区分——正在恢复中不记录）
             if (!navRestoring && navHistory != null) navHistory.NavigateTo(logEntries[row].CommitID);
             var e = logEntries[row];
+            var isMerge = (e.Parents?.Count ?? 0) > 1;
+            showParentChangesButton.style.display = isMerge && !ShowChangesFromParents ? DisplayStyle.Flex : DisplayStyle.None;
             SelectVersionForExport(e);
             SetDisplayedHistoryCommit(e);
             var request = historyDetailsRequest;
@@ -2419,10 +2421,7 @@ namespace KF.GitUI
                 }
 
                 changesTree.SetFilesSectioned(sections);
-                // 空态引导：说明"有内容但被开关藏了"，并给出开关名——不让功能静默消失
-                changesTree.SetHint(extra.Combined.Count == 0
-                    ? I18n.L(I18n.Keys.ChangesFromParentsHidden)
-                    : "");
+                changesTree.SetHint(extra.Combined.Count == 0 ? I18n.L(I18n.Keys.NoMergeConflicts) : "");
                 return;
             }
             changesTree.SetFiles(null);
@@ -2652,7 +2651,7 @@ namespace KF.GitUI
             repositoryContent.Add(BuildDetachedControls());
 
             // 主体：左 = 常驻分支面板（用户拍板保留在主窗口左侧，不弹窗）；右 = Log|Commit 页面
-            var bodySplit = new TwoPaneSplitView(0, 210, TwoPaneSplitViewOrientation.Horizontal);
+            var bodySplit = new TwoPaneSplitView(0, 176, TwoPaneSplitViewOrientation.Horizontal);
             bodySplit.name = "body-split";
 
             var branchesPaneEl = new VisualElement();
@@ -2782,7 +2781,7 @@ namespace KF.GitUI
                     // 左侧留出图谱宽度（BindMessageCell 里设 paddingLeft）。
                     col.makeCell = () =>
                     {
-                        var cell = new VisualElement { name = "message-cell" };
+                        var cell = new VisualElement { name = GraphTable.MessageCellName };
                         graphTable.AttachMessageCellHooks(cell);
                         return cell;
                     };
@@ -2804,6 +2803,7 @@ namespace KF.GitUI
                     {
                         var lbl = (Label)element;
                         lbl.style.height = GraphTable.RowHeight;
+                        graphTable.BindHistoryCell(lbl, row);
                         if (row < 0 || row >= logEntries.Count)
                         {
                             lbl.text = string.Empty;
@@ -2922,7 +2922,9 @@ namespace KF.GitUI
         {
             if (graphList == null || graphColumnDefs == null) return;
             var parent = graphList.parent;
-            var index = parent != null ? parent.IndexOf(graphList) : -1;
+            if (parent == null) return;
+            var index = parent.IndexOf(graphList);
+            var selected = graphList.selectedIndices.ToArray();
             var columns = new Columns();
             foreach (var def in GraphColumnsModel.VisibleOnly(graphColumnDefs))
             {
@@ -2965,16 +2967,17 @@ namespace KF.GitUI
             };
             fresh.name = "graph-list";
             fresh.style.flexGrow = 1f;
-            // 原位替换（保持布局顺序）；parent 为 null 时（异常路径）丢弃 fresh，
-            // 下次开窗会带新列配置
-            if (parent != null && index >= 0) parent.Insert(index, fresh);
+            overlay?.Stop();
+            graphTable.ClearHover();
             graphList.RemoveFromHierarchy();
             graphList = fresh;
-            // 数据源必须重接：新建的列表不带 itemsSource，漏了会整列空白
-            // （视觉验收实测：勾 Author/Date 后列表全空就是这个原因）
+            parent.Insert(index, fresh);
             fresh.itemsSource = logEntries;
-            fresh.Rebuild();
+            fresh.SetSelectionWithoutNotify(selected);
+            if (selected.Length > 0) fresh.ScrollToItem(selected[0]);
             WireGraphList();
+            AttachHistoryOverlay();
+            UpdateGraphOverlayVisibility();
         }
 
         /// <summary>
@@ -3045,28 +3048,46 @@ namespace KF.GitUI
                 speedTimerHooked = true;
                 EditorApplication.update += SpeedSearchTick;
             }
-            // L6 / S3-7：hover 行背景（JetBrains VcsLogGraphTable.java:814-821）。
-            // 无 USS（项目全内联 style），故用 PointerMoveEvent + 固定行高推算命中行。
-            // fixedItemHeight 已知 → 命中行 = floor(localY / rowHeight)，比逐 cell 挂事件省开销
-            // （cell 由虚拟化复用，挂/摘回调易漏）。
-            graphList.RegisterCallback<PointerMoveEvent>(evt =>
+            WireHistoryHover(graphList);
+        }
+
+        private void WireHistoryHover(MultiColumnListView list)
+        {
+            var scroll = list.Q<ScrollView>();
+            var viewport = scroll.contentViewport;
+            var pointerInViewport = false;
+            var pointer = Vector2.zero;
+            void UpdateHover(VisualElement picked)
             {
-                // evt.position 相对注册回调的元素（graphList）→ local 坐标
-                var localY = evt.position.y - graphList.worldBound.y;
-                var row = (int)(localY / GraphTable.RowHeight);
-                var target = row >= 0 && row < logEntries.Count ? row : -1;
-                if (target == hoverRow) return;
-                hoverRow = target;
-                if (hoverRow >= 0)
-                    graphTable.SetHoverRow(hoverRow);   // cell 级只改旧/新两行
-                else
-                    graphTable.ClearHover();
-            });
-            graphList.RegisterCallback<PointerLeaveEvent>(_ =>
-            {
-                hoverRow = -1;
+                if (list != graphList) return;
+                for (var cell = picked; cell != null && cell != viewport; cell = cell.parent)
+                {
+                    if (!cell.ClassListContains(GraphTable.HistoryCellClass) || !(cell.userData is int row)
+                        || !viewport.Contains(cell)) continue;
+                    graphTable.SetHoverRow(row);
+                    return;
+                }
                 graphTable.ClearHover();
+            }
+
+            viewport.RegisterCallback<PointerMoveEvent>(evt =>
+            {
+                pointer = evt.position;
+                pointerInViewport = viewport.worldBound.Contains(pointer);
+                UpdateHover(pointerInViewport ? evt.target as VisualElement : null);
             });
+            viewport.RegisterCallback<PointerLeaveEvent>(_ =>
+            {
+                pointerInViewport = false;
+                UpdateHover(null);
+            });
+            var refresh = viewport.schedule.Execute(() =>
+                UpdateHover(pointerInViewport ? viewport.panel?.Pick(pointer) : null));
+            refresh.Pause();
+            scroll.verticalScroller.valueChanged += _ =>
+            {
+                if (pointerInViewport) refresh.ExecuteLater(0);
+            };
         }
         private void SetGraphFilter(string revision)
         {
@@ -3164,6 +3185,12 @@ namespace KF.GitUI
             button.style.borderBottomColor = active ? accent : Color.clear;
         }
 
+        private void AttachHistoryOverlay()
+        {
+            overlay = new GraphOverlay(graphList, graphTable);
+            graphList.Q<ScrollView>().contentViewport.hierarchy.Add(overlay);
+        }
+
         private void UpdateGraphOverlayVisibility()
         {
             if (overlay == null) return;
@@ -3219,13 +3246,21 @@ namespace KF.GitUI
 
         private VisualElement BuildLogPage()
         {
-            var outer = new TwoPaneSplitView(0, 420, TwoPaneSplitViewOrientation.Horizontal);
+            var outer = new TwoPaneSplitView(1, 300, TwoPaneSplitViewOrientation.Horizontal);
             outer.name = "outer-split";
 
             // 左：图谱表格（S0-1：MultiColumnListView 两列 —— 契约 (a) 固定宽度图谱列 + 消息列）
             var graphPane = new VisualElement();
+            graphPane.style.minWidth = 220;
             graphStatus = new Label(I18n.L(I18n.Keys.GraphLoading)) { name = "history-status" };
-            graphStatus.style.whiteSpace = WhiteSpace.Normal;
+            graphStatus.style.whiteSpace = WhiteSpace.NoWrap;
+            graphStatus.style.overflow = Overflow.Hidden;
+            graphStatus.style.textOverflow = TextOverflow.Ellipsis;
+            graphStatus.style.marginLeft = 7;
+            graphStatus.style.marginTop = 5;
+            graphStatus.style.marginBottom = 4;
+            graphStatus.style.fontSize = 11;
+            graphStatus.style.opacity = 0.8f;
             graphPane.Add(graphStatus);
             retryHistoryBtn = new Button(RefreshData) { name = "history-retry", text = I18n.L(I18n.Keys.SetupRetry) };
             retryHistoryBtn.style.alignSelf = Align.FlexStart;
@@ -3253,9 +3288,12 @@ namespace KF.GitUI
                 graphList?.SetSelection(row);
                 ShowCommitDetail(row);
             };
-            // S0-1 批3：选中/hover 变化时由 GraphTable 请求列表重建可见行
-            // （它自己的旧 graphColumn/messageColumn 已删，无法自行重绘）
-            graphTable.RepaintRequested = () => graphList?.Rebuild();
+            graphTable.RowColorsChanged = (previous, current) =>
+                graphList.Query<VisualElement>(className: GraphTable.HistoryCellClass).ForEach(cell =>
+                {
+                    if (cell.userData is int row && (row == previous || row == current))
+                        graphTable.ApplyRowBackground(cell, row);
+                });
 
             // S0-1 / 契约 (a)：图谱列固定宽 + 消息列弹性。
             // 注意 API 事实（2026-10-14 探针实证）：MultiColumnListView 自身**不接受**
@@ -3306,22 +3344,7 @@ namespace KF.GitUI
             WireGraphList();
             graphPane.Add(graphList);
 
-            // ---- 图谱浮层（正式实现，作者 2026-10-16 定案）----
-            // 一个覆盖列表可见区的元素画全部节点与连续跨行边。
-            // 为何不能用"每 cell 画一行"：UITK 的 cell 会裁剪自己的绘制内容，
-            // 跨行边（落点在邻行）永远画不出来（实测接缝断线）。
-            // 几何计算走线程池（GraphGeometry 纯数据），主线程只发 Painter2D 指令。
-            // 开关 kf.gitui.graph.overlay：关掉则完全不画图谱（消息列仍在）。
-            var overlayHost = new VisualElement { name = "graph-overlay-host" };
-            overlayHost.style.position = Position.Absolute;
-            overlayHost.style.left = 0;
-            overlayHost.style.top = 0;
-            overlayHost.style.right = 0;
-            overlayHost.style.bottom = 0;
-            overlayHost.pickingMode = PickingMode.Ignore;
-            overlay = new GraphOverlay(graphList, graphTable);
-            overlayHost.Add(overlay);
-            graphPane.Add(overlayHost);
+            AttachHistoryOverlay();
 
             // S3-5：speed search 状态提示（输入中显示累积串）
             speedStatusLabel = new Label();
@@ -3341,7 +3364,21 @@ namespace KF.GitUI
             changesTree.ContextActionProvider = HistoryFileActions;
             changesTree.SelectionChanged += item => PreviewHistoryFile(item);
             changesTree.ItemChosen += OpenCommitFileDiff;
-            inner.Add(changesTree);
+            var changedFiles = new VisualElement();
+            changedFiles.style.flexDirection = FlexDirection.Column;
+            changedFiles.style.minHeight = 0;
+            showParentChangesButton = new Button(() => ShowChangesFromParents = true)
+            {
+                name = "show-parent-changes",
+                text = I18n.L(I18n.Keys.ChangesFromParentsShow),
+            };
+            showParentChangesButton.style.display = DisplayStyle.None;
+            showParentChangesButton.style.alignSelf = Align.FlexStart;
+            showParentChangesButton.style.marginLeft = 7;
+            showParentChangesButton.style.marginTop = 5;
+            changedFiles.Add(showParentChangesButton);
+            changedFiles.Add(changesTree);
+            inner.Add(changedFiles);
             historyDiff = new FileDiffPreview(historical: true, saveHistoricalFile: SaveHistoricalFile,
                 restoreHistoricalAsset: RestoreHistoricalAsset);
             var detailScroll = new ScrollView(ScrollViewMode.Vertical);
