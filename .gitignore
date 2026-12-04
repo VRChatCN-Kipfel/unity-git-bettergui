@@ -36,3 +36,6 @@ Thumbs.db
 # Stray root metas with no matching source file here
 /ROADMAP.md.meta
 /Tests.meta
+
+
+docs/
