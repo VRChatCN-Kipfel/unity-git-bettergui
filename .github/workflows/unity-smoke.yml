@@ -44,8 +44,7 @@ jobs:
         if: ${{ always() }}
         env:
           UNITY_VERSION: ${{ matrix.unity }}
-          GITHUB_STEP_SUMMARY: ''
-        run: python3 .github/ci/write-summary.py
+        run: python3 .github/ci/write-summary.py --collect-only
 
       - name: Upload reports
         if: ${{ always() }}

@@ -1,9 +1,13 @@
 """Write a CI summary and stage only test/coverage reports, never activation logs."""
-import base64
+import argparse
 import os
 from pathlib import Path
 import shutil
 import xml.etree.ElementTree as ET
+
+parser = argparse.ArgumentParser()
+parser.add_argument("--collect-only", action="store_true", help="Stage reports without writing the Actions summary.")
+args = parser.parse_args()
 
 version = os.environ["UNITY_VERSION"]
 stage = Path("ci-report")
@@ -13,16 +17,6 @@ if report.is_dir():
     shutil.copytree(report, stage / "coverage-report", dirs_exist_ok=True)
 
 lines = []
-badges = sorted(report.glob("**/*badge*.svg"))
-if not badges:
-    badges = sorted(report.glob("**/*.svg"))
-if badges:
-    badge = next((p for p in badges if "linecoverage" in p.name.lower()), badges[0])
-    if badge.stat().st_size <= 24_000:
-        data = base64.b64encode(badge.read_bytes()).decode("ascii")
-        lines += [f'![覆盖率预览](data:image/svg+xml;base64,{data})', "",
-                  "*SVG 预览可能被 GitHub 过滤；原始图形包含在下方报告附件中。*", ""]
-
 lines += [f"## Unity {version}", "", "| 检查 | 结果 |", "| --- | --- |"]
 results = sorted(Path("artifacts").glob("*-results.xml"))
 if not results:
@@ -61,6 +55,6 @@ if url:
     lines += [f"[下载完整覆盖率报告、SVG 和测试结果]({url})", ""]
 text = "\n".join(lines)
 (stage / "summary.md").write_text(text, encoding="utf-8")
-if os.environ.get("GITHUB_STEP_SUMMARY"):
+if not args.collect_only and os.environ.get("GITHUB_STEP_SUMMARY"):
     with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as output:
         output.write(text)
