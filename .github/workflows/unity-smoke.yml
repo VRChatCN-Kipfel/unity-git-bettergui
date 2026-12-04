@@ -39,3 +39,27 @@ jobs:
           testMode: editmode
           githubToken: '' # The job verdict comes from the test runner; no extra Checks write permission.
           customParameters: -nographics -gituiExpectedUnityVersion ${{ matrix.unity }}
+
+      - name: Collect test and coverage reports
+        if: ${{ always() }}
+        env:
+          UNITY_VERSION: ${{ matrix.unity }}
+          GITHUB_STEP_SUMMARY: ''
+        run: python3 .github/ci/write-summary.py
+
+      - name: Upload reports
+        if: ${{ always() }}
+        id: report
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unity-report-${{ matrix.unity }}
+          path: ci-report/
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Write test and coverage summary
+        if: ${{ always() }}
+        env:
+          UNITY_VERSION: ${{ matrix.unity }}
+          REPORT_URL: ${{ steps.report.outputs.artifact-url }}
+        run: python3 .github/ci/write-summary.py
