@@ -65,8 +65,9 @@ Append `#v0.1.0` for a tagged release. This way you can use the tool window but 
 
 ## Smoke tests
 
-Maintainers can run **Unity batchmode smoke** manually in GitHub Actions. Choose `6000.0.67f1`,
-`2022.3.22f1`, or `both`. Preflight checks the image and packages the test project without launching Unity.
+Maintainers can run **Unity batchmode smoke** manually in GitHub Actions. The default `both` runs
+`6000.0.67f1` and `2022.3.22f1` in parallel. You can also select either version individually.
+Preflight checks the image and packages the test project without launching Unity.
 To run the Editor, configure the `UNITY_LICENSE`, `UNITY_EMAIL`, and `UNITY_PASSWORD` Actions secrets and clear
 `preflight_only`. Each version checks the Git API and both ZIP and Unity Version Control history imports.
 The Editor streams output into the job log. Pull requests still use local verification.

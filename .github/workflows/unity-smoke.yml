@@ -7,10 +7,10 @@ on:
         description: Unity editor version
         type: choice
         options:
+          - 'both'
           - '6000.0.67f1'
           - '2022.3.22f1'
-          - 'both'
-        default: '6000.0.67f1'
+        default: 'both'
       preflight_only:
         description: Check the image and test project without starting Unity
         type: boolean
@@ -19,7 +19,7 @@ on:
 permissions:
   contents: read
 
-# One workflow at a time so concurrent manual runs do not compete for a license.
+# Limit overlapping dispatches. The jobs inside each matrix run in parallel.
 concurrency:
   group: unity-batchmode-smoke
   cancel-in-progress: false
@@ -31,7 +31,6 @@ jobs:
     timeout-minutes: 35
     strategy:
       fail-fast: false
-      max-parallel: 1
       matrix:
         unity: ${{ fromJSON(inputs.unity_version == 'both' && '["6000.0.67f1","2022.3.22f1"]' || format('["{0}"]', inputs.unity_version)) }}
     env:

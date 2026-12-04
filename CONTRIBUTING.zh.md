@@ -58,7 +58,8 @@ https://github.com/VRChatCN-Kipfel/unity-git-bettergui.git
 
 ## 冒烟测试
 
-维护者可在 GitHub Actions 手动运行 **Unity batchmode smoke**，选择 `6000.0.67f1`、`2022.3.22f1` 或 `both`。
+维护者可在 GitHub Actions 手动运行 **Unity batchmode smoke**。默认 `both` 会并行检查 `6000.0.67f1` 和
+`2022.3.22f1`。也可以选一个版本单独运行。
 预检会检查镜像并准备测试工程。要实际运行编辑器，请在 Actions 配置 `UNITY_LICENSE`、`UNITY_EMAIL` 和
 `UNITY_PASSWORD`，并取消勾选 `preflight_only`。每个版本会检查 Git API、ZIP 历史导入和 Unity Version Control
 历史导入。编辑器输出直接显示在任务日志里。PR 继续提供本地验证结果。
