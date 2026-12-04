@@ -81,7 +81,14 @@ namespace KF.GitUI.Tests
             ExpectFailure<InvalidDataException>(() => UvcsHistoryImporter.Import(broken, null, brokenTarget, identity));
             var noProjectTarget = Path.Combine(sandbox, "No project at branch root");
             ExpectFailure<InvalidDataException>(() => UvcsHistoryImporter.Import(export, "no-project", noProjectTarget, identity));
-            if (Directory.Exists(missingBranch) || Directory.Exists(brokenTarget) || Directory.Exists(noProjectTarget)
+            var metadataOnly = Path.Combine(sandbox, "Metadata only.fe");
+            File.WriteAllText(metadataOnly, "commit refs/heads/main\ncommitter Fixture <fixture@example.invalid> 1700000000 +0000\ndata 0\n\n"
+                + "M 100644 inline ProjectSettings/ProjectVersion.txt\ndata 0\n\n");
+            var metadataTarget = Path.Combine(sandbox, "Metadata-only target");
+            var metadataError = ExpectFailure<InvalidDataException>(() => UvcsHistoryImporter.Import(metadataOnly, null, metadataTarget, identity));
+            if (metadataError.Message != I18n.L(I18n.Keys.UvcsImportProjectVersionEmpty, "main"))
+                throw new Exception("The metadata-only export did not produce the full export guidance.");
+            if (Directory.Exists(missingBranch) || Directory.Exists(brokenTarget) || Directory.Exists(noProjectTarget) || Directory.Exists(metadataTarget)
                 || Directory.EnumerateDirectories(sandbox, ".gitui-history-import-*").Any()
                 || HashFile(export) != inputDigest || before != FixtureUtil.RunCliOut(git, "show-ref", source.Dir)
                 || before != FixtureUtil.RunCliOut(git, "show-ref", target))
@@ -113,10 +120,10 @@ namespace KF.GitUI.Tests
             return Convert.ToBase64String(hash.ComputeHash(file));
         }
 
-        private static void ExpectFailure<T>(Action action) where T : Exception
+        private static T ExpectFailure<T>(Action action) where T : Exception
         {
             try { action(); }
-            catch (T) { return; }
+            catch (T error) { return error; }
             throw new Exception("Expected an import failure of type " + typeof(T).Name);
         }
     }

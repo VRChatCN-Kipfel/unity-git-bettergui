@@ -68,6 +68,7 @@ namespace KF.GitUI
         public const string UvcsImportIdentityHint = "ui.historyImport.uvcs.identityHint";
         public const string UvcsImportChooseBranch = "ui.historyImport.uvcs.chooseBranch";
         public const string UvcsImportProjectMissing = "ui.historyImport.uvcs.projectMissing";
+        public const string UvcsImportProjectVersionEmpty = "ui.historyImport.uvcs.projectVersionEmpty";
         public const string UvcsImportWorking = "ui.historyImport.uvcs.working";
         public const string UvcsImportDone = "ui.historyImport.uvcs.done";
         public const string SvnImportSource = "ui.historyImport.svn.source";

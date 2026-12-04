@@ -16,9 +16,11 @@ namespace KF.GitUI
                 (session, worktree, _) =>
                 {
                     var result = session.ImportFastExport(source, requestedBranch);
-                    var projectVersion = Path.Combine(worktree, "ProjectSettings", "ProjectVersion.txt");
-                    if (!File.Exists(projectVersion))
+                    var projectVersion = new FileInfo(Path.Combine(worktree, "ProjectSettings", "ProjectVersion.txt"));
+                    if (!projectVersion.Exists)
                         throw new InvalidDataException(I18n.L(I18n.Keys.UvcsImportProjectMissing, result.Branch));
+                    if (projectVersion.Length == 0)
+                        throw new InvalidDataException(I18n.L(I18n.Keys.UvcsImportProjectVersionEmpty, result.Branch));
                     Directory.CreateDirectory(Path.Combine(worktree, "Assets"));
                     return result;
                 });
