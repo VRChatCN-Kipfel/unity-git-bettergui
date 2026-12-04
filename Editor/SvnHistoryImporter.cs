@@ -193,6 +193,8 @@ namespace KF.GitUI
             return revision;
         }
 
+        internal static bool IsSshSource(string source) => source?.TrimStart().StartsWith("svn+ssh://", StringComparison.OrdinalIgnoreCase) == true;
+
         private static string SourceArgument(string source)
         {
             if (string.IsNullOrWhiteSpace(source)) throw new ArgumentException("Choose an SVN working copy or URL.", nameof(source));
@@ -271,6 +273,8 @@ namespace KF.GitUI
                     var safeError = credentials == null ? error : error.Replace(credentials.Password, "••••");
                     if (error.StartsWith("svn: E230001:", StringComparison.Ordinal) || error.Contains("\nsvn: E230001:"))
                         throw new InvalidOperationException(I18n.L(I18n.Keys.SvnImportCertificateFailed) + "\n" + safeError);
+                    if (error.Contains("E210002:") && arguments.Any(IsSshSource))
+                        throw new InvalidOperationException(I18n.L(I18n.Keys.SvnImportSshFailed) + "\n" + safeError);
                     if (error.Contains("E170001:") || error.Contains("E215004:")) throw new AuthenticationException();
                     if (credentials != null && error.Contains("password-from-stdin") && error.Contains("invalid option"))
                         throw new InvalidOperationException(I18n.L(I18n.Keys.SvnImportAuthClient));

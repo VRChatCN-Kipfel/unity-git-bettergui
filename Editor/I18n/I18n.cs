@@ -107,6 +107,8 @@ namespace KF.GitUI
                 [Keys.SvnImportAuthRequired] = "Enter both SVN credentials, or leave both fields empty.",
                 [Keys.SvnImportAuthFailed] = "SVN could not authenticate. Check the SVN username and password, then read revisions again. For SSH, check your client's SSH setup.",
                 [Keys.SvnImportCertificateFailed] = "SVN could not verify the HTTPS certificate. Check the server address and configure the correct certificate authority in your SVN client, then retry.",
+                [Keys.SvnImportSshHint] = "This URL uses the SVN client's SSH setup. Verify the host key and configure an SSH key or agent so SVN can connect without prompting.",
+                [Keys.SvnImportSshFailed] = "The SVN connection over SSH failed. Check the host key, SSH username and key, then retry.",
                 [Keys.SvnImportAuthScheme] = "Username and password require an SVN, HTTP, or HTTPS repository URL. Configure SSH authentication in your SVN client.",
                 [Keys.SvnImportAuthRedirect] = "The SVN server redirected to a different origin. Enter the final repository URL and try again.",
                 [Keys.SvnImportAuthClient] = "This SVN client cannot read the password from standard input. Select a current SVN client or use its configured authentication.",

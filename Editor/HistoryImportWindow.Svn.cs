@@ -17,6 +17,7 @@ namespace KF.GitUI
         private Button svnInspect;
         private ListView svnRevisions;
         private Foldout svnAuth;
+        private Label svnSshHint;
         private TextField svnUsername;
         private TextField svnPassword;
 
@@ -59,6 +60,10 @@ namespace KF.GitUI
             clientRow.Add(svnInspect);
             panel.Add(clientRow);
             panel.Add(BuildSvnAuthentication());
+            svnSshHint = new Label(I18n.L(I18n.Keys.SvnImportSshHint)) { name = "svn-ssh-hint" };
+            svnSshHint.style.whiteSpace = WhiteSpace.Normal;
+            panel.Add(svnSshHint);
+            UpdateSvnAuthenticationMode();
 
             svnRange = new Label { name = "svn-revision-range" };
             svnRange.style.whiteSpace = WhiteSpace.Normal;
@@ -122,6 +127,7 @@ namespace KF.GitUI
         private bool TryReadSvnCredentials(out SvnHistoryImporter.Credentials credentials)
         {
             credentials = null;
+            if (SvnHistoryImporter.IsSshSource(svnSource.value)) return true;
             var username = svnUsername.value;
             var password = svnPassword.value;
             var hasUser = !string.IsNullOrWhiteSpace(username);
@@ -146,8 +152,16 @@ namespace KF.GitUI
             return false;
         }
 
+        private void UpdateSvnAuthenticationMode()
+        {
+            var ssh = SvnHistoryImporter.IsSshSource(svnSource.value);
+            svnAuth.style.display = ssh ? DisplayStyle.None : DisplayStyle.Flex;
+            svnSshHint.style.display = ssh ? DisplayStyle.Flex : DisplayStyle.None;
+        }
+
         private void ClearSvnSource()
         {
+            UpdateSvnAuthenticationMode();
             svnUsername.SetValueWithoutNotify(string.Empty);
             svnPassword.SetValueWithoutNotify(string.Empty);
             ClearSvnPreview();
@@ -157,8 +171,9 @@ namespace KF.GitUI
         {
             svnPreview = null;
             ShowSvnPreview(-1);
-            svnAuth.value = true;
-            ShowStatus(I18n.L(I18n.Keys.SvnImportAuthFailed), true);
+            var ssh = SvnHistoryImporter.IsSshSource(svnSource.value);
+            if (!ssh) svnAuth.value = true;
+            ShowStatus(I18n.L(ssh ? I18n.Keys.SvnImportSshFailed : I18n.Keys.SvnImportAuthFailed), true);
         }
 
         private void ChooseSvnWorkingCopy()
