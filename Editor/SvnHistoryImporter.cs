@@ -273,6 +273,8 @@ namespace KF.GitUI
                     var safeError = credentials == null ? error : error.Replace(credentials.Password, "••••");
                     if (error.StartsWith("svn: E230001:", StringComparison.Ordinal) || error.Contains("\nsvn: E230001:"))
                         throw new InvalidOperationException(I18n.L(I18n.Keys.SvnImportCertificateFailed) + "\n" + safeError);
+                    if (error.StartsWith("svn: E175013:", StringComparison.Ordinal) || error.Contains("\nsvn: E175013:"))
+                        throw new InvalidOperationException(I18n.L(I18n.Keys.SvnImportAccessDenied) + "\n" + safeError);
                     if (error.Contains("E210002:") && arguments.Any(IsSshSource))
                         throw new InvalidOperationException(I18n.L(I18n.Keys.SvnImportSshFailed) + "\n" + safeError);
                     if (error.Contains("E170001:") || error.Contains("E215004:")) throw new AuthenticationException();
