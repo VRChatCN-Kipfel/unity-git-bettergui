@@ -37,6 +37,5 @@ jobs:
         with:
           projectPath: .unity-smoke
           testMode: editmode
-          coverageEnabled: false
           githubToken: '' # The job verdict comes from the test runner; no extra Checks write permission.
           customParameters: -nographics -gituiExpectedUnityVersion ${{ matrix.unity }}
