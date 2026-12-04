@@ -12,6 +12,8 @@
     "docs.meta",
     "README.md",
     "README.md.meta",
+    "README.en.md",
+    "README.en.md.meta",
     "README.zh.md",
     "README.zh.md.meta",
     "CHANGELOG.md",
