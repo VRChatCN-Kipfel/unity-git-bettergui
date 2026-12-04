@@ -1,38 +1,33 @@
 using System;
 using KF.GitUI;
 using KF.GitUI.Tests;
-using UnityEditor;
+using NUnit.Framework;
 using UnityEngine;
 
-// Copied into the disposable host project by prepare-unity-smoke.sh.
-public static class GitUiCiSmoke
+// Copied into the disposable host project's Editor test assembly.
+public sealed class GitUiCiSmoke
 {
-    public static void Run()
+    [OneTimeSetUp]
+    public void CheckEditor()
     {
-        try
-        {
-            var args = Environment.GetCommandLineArgs();
-            var versionArg = Array.IndexOf(args, "-gituiExpectedUnityVersion");
-            if (versionArg < 0 || versionArg + 1 >= args.Length || args[versionArg + 1] != Application.unityVersion)
-                throw new InvalidOperationException("Unexpected Unity editor version: " + Application.unityVersion);
-            if (!Application.isBatchMode)
-                throw new InvalidOperationException("The smoke checks must run in batchmode.");
-
-            using (var session = GitSession.Open(Environment.CurrentDirectory))
-            {
-                if (session.LoadHistory(1).Count != 1)
-                    throw new InvalidOperationException("Git API did not read the synthetic host's initial commit.");
-            }
-            SnapshotHistorySmokeTest.Run();
-            UvcsHistorySmokeTest.Run();
-            Debug.Log("[gitui-ci] ALL OK · Unity " + Application.unityVersion);
-        }
-        catch (Exception ex)
-        {
-            Debug.LogError("[gitui-ci] FAILED: " + ex);
-            EditorApplication.Exit(1);
-            return;
-        }
-        EditorApplication.Exit(0);
+        var args = Environment.GetCommandLineArgs();
+        var versionArg = Array.IndexOf(args, "-gituiExpectedUnityVersion");
+        Assert.That(versionArg, Is.GreaterThanOrEqualTo(0), "Expected editor version argument is missing.");
+        Assert.That(versionArg + 1, Is.LessThan(args.Length));
+        Assert.That(Application.unityVersion, Is.EqualTo(args[versionArg + 1]));
+        Assert.That(Application.isBatchMode, Is.True);
     }
+
+    [Test]
+    public void GitReadsSyntheticHistory()
+    {
+        using (var session = GitSession.Open(Environment.CurrentDirectory))
+            Assert.That(session.LoadHistory(1).Count, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void SnapshotHistoryImport() => SnapshotHistorySmokeTest.Run();
+
+    [Test]
+    public void UnityVersionControlHistoryImport() => UvcsHistorySmokeTest.Run();
 }

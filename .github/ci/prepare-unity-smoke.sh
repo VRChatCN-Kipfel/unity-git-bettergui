@@ -11,6 +11,7 @@ mkdir -p "$project/Assets/Editor" "$project/ProjectSettings" "$package_dir"
 git -C "$source_dir" archive HEAD package.json package.json.meta Editor Editor.meta Tests |
   tar -xf - -C "$package_dir"
 cp "$source_dir/.github/ci/GitUiCiSmoke.cs" "$project/Assets/Editor/"
+printf '%s\n' '{"name":"GitUi.Ci.Tests","references":["com.kf.gitui.editor","com.kf.gitui.Editor.Tests","com.spoiledcat.git"],"includePlatforms":["Editor"],"optionalUnityReferences":["TestAssemblies"]}' > "$project/Assets/Editor/GitUi.Ci.Tests.asmdef"
 # The embedded API test assembly needs NUnit and UnityEngine.TestTools.
 printf '{"dependencies":{"com.unity.test-framework":"1.4.6"}}\n' > "$project/Packages/manifest.json"
 printf 'm_EditorVersion: %s\n' "$unity_version" > "$project/ProjectSettings/ProjectVersion.txt"
