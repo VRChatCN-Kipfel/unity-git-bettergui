@@ -108,7 +108,16 @@ namespace KF.GitUI
         public RowPrinter PrinterForOverlay => printer;
 
         /// <summary>槽位 → x（含钳制；作为 GraphGeometry 的回调传入）。</summary>
-        public Func<int, float> LaneXForOverlay => LaneX;
+        public Func<int, float> LaneXForOverlay
+        {
+            get
+            {
+                var lanes = clampedLanes;
+                return position => LaneX(position, lanes);
+            }
+        }
+
+        internal event Action OverlayGeometryChanged;
 
         /// <summary>命中区当前条目数（public 供 Tests/GitSmokeTest 断言泄漏回归）。
         /// 该值应在每次重绘后与「本次绘制的箭头数」相等，不随重绘次数增长。</summary>
@@ -291,6 +300,7 @@ namespace KF.GitUI
             // MultiColumnListView 的 makeCell/bindCell 走 AttachInlineGraph /
             // BindMessageCell 完成（图谱与消息同格）。
             MarkDirtyRepaint();
+            OverlayGeometryChanged?.Invoke();
         }
 
         /// <summary>refs 标签 chip 名称显示上限（S3-1 / L15）。超出即截断，
@@ -516,12 +526,9 @@ namespace KF.GitUI
         /// 图谱区之外被裁掉。钳制后超限泳道挤在最右一格。
         /// public：GraphGeometry 的 laneX 回调要用（纯几何构建器不持有 GraphTable）。
         /// </summary>
-        public float LaneX(int lanePos)
-        {
-            if (lanePos < 0) lanePos = 0;
-            if (lanePos >= clampedLanes) lanePos = clampedLanes - 1;
-            return LaneWidth * lanePos + LaneWidth / 2f;
-        }
+        public float LaneX(int lanePos) => LaneX(lanePos, clampedLanes);
+
+        private static float LaneX(int lanePos, int lanes) => LaneWidth * Mathf.Clamp(lanePos, 0, lanes - 1) + LaneWidth / 2f;
 
 
         /// <summary>hover 行（L6 / S3-7；-1 = 无）。S0-1 后行由 MultiColumnListView
@@ -570,6 +577,7 @@ namespace KF.GitUI
             // selectedRow/hoverRow 上底色），故只请求列表重建可见行即可。
             // 旧实现遍历 rowElements 是 S0-1 前渲染路径，已随批3 删除。
             RepaintAllCells();
+            OverlayGeometryChanged?.Invoke();
             if (row >= 0) RowSelected?.Invoke(row);
         }
 

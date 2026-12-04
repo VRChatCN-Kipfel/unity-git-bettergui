@@ -1,7 +1,5 @@
 using System;
-using System.Collections.Generic;
 using System.Diagnostics;
-using System.Threading;
 using System.Threading.Tasks;
 using UnityEditor;
 using UnityEngine;
@@ -18,17 +16,9 @@ namespace KF.GitUI
     /// 表现为"接缝处断线 / 边延伸一半被切"。JetBrains 的 JTable 是整表绘制、
     /// 不受此限；UITK 下等价做法就是"单一绘制元素 + 自己跟随滚动"。
     ///
-    /// **异步几何**（作者 2026-10-16 定案）：
-    ///   · 几何计算（GraphGeometry.Build）是纯数据，放线程池算；
-    ///   · 主线程只做两件事：拿结果 → 发 Painter2D 指令（API 非线程安全，必须主线程）；
-    ///   · 计算期间若又滚动，用"代次号"丢弃过期结果，避免闪烁/回跳；
-    ///   · 若几何还没算完，本次绘制用**上一帧结果**（宁可晚一帧，不阻塞主线程）。
-    ///
-    /// 性能：
-    ///   · 只在 scrollOffset 变化时重绘（静止零开销）；
-    ///   · 只算可见区（约 15-20 行），不遍历全表；
-    ///   · 同色线段合并进一条 Path（draw call 数与颜色数相关，不与边数相关）；
-    ///   · 几何容器复用，稳态无 GC。
+    /// 滚动、图谱数据、选中行或布局变化时，只为可见行计算几何。
+    /// 线程池写入备用缓冲，主线程在完成后提交结果和重绘。计算期间有更新时，
+    /// 丢弃过期结果并处理最后一次视图变化。没有待处理变化时暂停调度。
     /// </summary>
     public sealed class GraphOverlay : VisualElement
     {
@@ -37,16 +27,13 @@ namespace KF.GitUI
 
         private IVisualElementScheduledItem ticker;
         private ScrollView scrollView;
-        private float headerHeight = 21f;
-        private float lastOffset = float.NaN;
+        private VisualElement header;
+        private bool running;
+        private bool needsBuild;
+        private Task<double> activeBuild;
 
-        // 几何：双缓冲（后台在 writing 里写，主线程从 ready 里读）
         private GraphGeometry.Result readyGeometry = new GraphGeometry.Result();
         private GraphGeometry.Result writingGeometry = new GraphGeometry.Result();
-        private readonly object geometryLock = new object();
-        private int buildGeneration;
-        private volatile bool buildInFlight;
-        private volatile int completedGeneration;
 
         /// <summary>上一次绘制耗时（ms），供诊断与冒烟断言。</summary>
         public double LastPaintMs { get; private set; }
@@ -91,123 +78,129 @@ namespace KF.GitUI
 
         public void Start()
         {
-            scrollView = list?.Q<ScrollView>();
-            if (scrollView != null)
+            if (list == null || table == null) return;
+            if (!running)
             {
-                var header = scrollView.Q("unity-multi-column-view__header-container");
-                if (header != null && header.layout.height > 0f) headerHeight = header.layout.height;
+                running = true;
+                list.RegisterCallback<GeometryChangedEvent>(OnLayoutChanged);
+                table.OverlayGeometryChanged += RequestBuild;
             }
-            ticker?.Pause();
-            ticker = schedule.Execute(Tick).Every(0);
+            ObserveScrollView();
             RequestBuild();
         }
 
         public void Stop()
         {
+            if (!running) return;
+            running = false;
+            needsBuild = false;
+            list.UnregisterCallback<GeometryChangedEvent>(OnLayoutChanged);
+            table.OverlayGeometryChanged -= RequestBuild;
+            UnobserveScrollView();
             ticker?.Pause();
-            ticker = null;
+            readyGeometry.Clear();
         }
 
-        private float CurrentOffset()
+        private void ObserveScrollView()
         {
-            if (scrollView == null) scrollView = list?.Q<ScrollView>();
-            if (scrollView == null) return float.NaN;
-            var y = scrollView.scrollOffset.y;
-            if (float.IsNaN(y) && scrollView.verticalScroller != null)
-                y = scrollView.verticalScroller.value;
-            return y;
+            var current = list.Q<ScrollView>();
+            var currentHeader = current?.Q("unity-multi-column-view__header-container");
+            if (current == scrollView && currentHeader == header) return;
+            UnobserveScrollView();
+            scrollView = current;
+            header = currentHeader;
+            if (scrollView != null) scrollView.verticalScroller.valueChanged += OnScrollChanged;
+            header?.RegisterCallback<GeometryChangedEvent>(OnLayoutChanged);
+        }
+
+        private void UnobserveScrollView()
+        {
+            if (scrollView != null) scrollView.verticalScroller.valueChanged -= OnScrollChanged;
+            header?.UnregisterCallback<GeometryChangedEvent>(OnLayoutChanged);
+            scrollView = null;
+            header = null;
+        }
+
+        private void OnScrollChanged(float value) => RequestBuild();
+
+        private void OnLayoutChanged(GeometryChangedEvent evt)
+        {
+            ObserveScrollView();
+            RequestBuild();
+        }
+
+        private void RequestBuild()
+        {
+            if (!running) return;
+            needsBuild = true;
+            if (ticker == null) ticker = schedule.Execute(Tick).Every(0);
+            else if (!ticker.isActive) ticker.Resume();
         }
 
         private void Tick()
         {
-            var offset = CurrentOffset();
-            if (float.IsNaN(offset)) return;
-            if (Mathf.Approximately(offset, lastOffset)) return;
-            lastOffset = offset;
-            RequestBuild();
-            MarkDirtyRepaint();
-        }
-
-        /// <summary>可见行区间（含表头偏移，返回 [first, last)）。</summary>
-        private void VisibleRange(float offset, out int firstRow, out int lastRow)
-        {
-            var rowH = GraphTable.RowHeight;
-            var rows = table?.RowCountForOverlay ?? 0;
-            var viewH = list.layout.height - headerHeight;
-            if (viewH <= 0f) viewH = list.layout.height;
-
-            firstRow = Mathf.Max(0, Mathf.FloorToInt(offset / rowH) - 1);
-            lastRow = firstRow + Mathf.CeilToInt(viewH / rowH) + 3;
-            if (lastRow > rows) lastRow = rows;
-            if (firstRow > lastRow) firstRow = lastRow;
-        }
-
-        /// <summary>请求重建几何（异步；同一时刻只允许一个在途）。</summary>
-        private void RequestBuild()
-        {
-            if (table == null) return;
-            var offset = CurrentOffset();
-            if (float.IsNaN(offset)) offset = 0f;
-            int firstRow, lastRow;
-            VisibleRange(offset, out firstRow, out lastRow);
-            if (lastRow <= firstRow) return;
-
-            var gen = ++buildGeneration;
-
-            if (!UseAsyncGeometry)
+            if (activeBuild != null)
             {
-                var sw = Stopwatch.StartNew();
-                GraphGeometry.Build(table.PrinterForOverlay, table.LaneXForOverlay, table.LaneColor,
-                    GraphTable.RowHeight, ListOriginY(), offset, firstRow, lastRow,
-                    table.SelectedRow, writingGeometry);
-                LastBuildMs = sw.Elapsed.TotalMilliseconds;
-                lock (geometryLock) { Swap(); }
-                completedGeneration = gen;
+                if (!activeBuild.IsCompleted) return;
+                if (activeBuild.IsFaulted)
+                    Debug.LogWarning("[gitui] graph geometry build failed: " + activeBuild.Exception.GetBaseException().Message);
+                else if (!needsBuild)
+                    PublishGeometry(activeBuild.Result);
+                activeBuild = null;
+            }
+
+            if (needsBuild)
+            {
+                needsBuild = false;
+                BuildVisibleGeometry();
+            }
+            if (!needsBuild && activeBuild == null) ticker.Pause();
+        }
+
+        private void BuildVisibleGeometry()
+        {
+            var rowHeight = GraphTable.RowHeight;
+            var offset = scrollView?.scrollOffset.y ?? 0f;
+            if (float.IsNaN(offset)) offset = scrollView?.verticalScroller.value ?? 0f;
+            if (float.IsNaN(offset)) offset = 0f;
+            var headerHeight = header != null && header.layout.height > 0f ? header.layout.height : 21f;
+            var listHeight = list.layout.height;
+            var printer = table.PrinterForOverlay;
+            if (printer == null || printer.Rows == 0 || float.IsNaN(listHeight) || listHeight <= 0f)
+            {
+                readyGeometry.Clear();
+                MarkDirtyRepaint();
                 return;
             }
 
-            if (buildInFlight) return;   // 有在途构建，等它完成（下一帧会再触发）
-
-            buildInFlight = true;
-            var originY = ListOriginY();
-            var printer = table.PrinterForOverlay;
+            var firstRow = Mathf.Clamp(Mathf.FloorToInt(offset / rowHeight) - 1, 0, printer.Rows);
+            var viewHeight = Mathf.Max(0f, listHeight - headerHeight);
+            var lastRow = Mathf.Min(printer.Rows, firstRow + Mathf.CeilToInt(viewHeight / rowHeight) + 3);
+            var originY = list.layout.y + headerHeight;
             var laneX = table.LaneXForOverlay;
             var laneColor = (Func<int, Color>)table.LaneColor;
             var selected = table.SelectedRow;
+            var destination = writingGeometry;
 
-            Task.Run(() =>
+            double Build()
             {
-                var sw = Stopwatch.StartNew();
-                try
-                {
-                    GraphGeometry.Build(printer, laneX, laneColor,
-                        GraphTable.RowHeight, originY, offset, firstRow, lastRow,
-                        selected, writingGeometry);
-                    LastBuildMs = sw.Elapsed.TotalMilliseconds;
-                    lock (geometryLock) { Swap(); }
-                    completedGeneration = gen;
-                }
-                catch (Exception ex)
-                {
-                    Debug.LogWarning("[gitui] graph geometry build failed: " + ex.Message);
-                }
-                finally
-                {
-                    buildInFlight = false;
-                }
-            });
+                var elapsed = Stopwatch.StartNew();
+                GraphGeometry.Build(printer, laneX, laneColor, rowHeight, originY, offset, firstRow, lastRow, selected, destination);
+                return elapsed.Elapsed.TotalMilliseconds;
+            }
+
+            if (UseAsyncGeometry) activeBuild = Task.Run(Build);
+            else PublishGeometry(Build());
         }
 
-        /// <summary>交换双缓冲（必须在 lock 内调用）。</summary>
-        private void Swap()
+        private void PublishGeometry(double buildMs)
         {
-            var tmp = readyGeometry;
+            LastBuildMs = buildMs;
+            var previous = readyGeometry;
             readyGeometry = writingGeometry;
-            writingGeometry = tmp;
+            writingGeometry = previous;
+            MarkDirtyRepaint();
         }
-
-        /// <summary>浮层原点对应列表顶边的 y（含 list 在父容器内的 layout.y 偏移）。</summary>
-        private float ListOriginY() => list.layout.y + headerHeight;
 
         private void OnGenerate(MeshGenerationContext mgc)
         {
@@ -216,8 +209,7 @@ namespace KF.GitUI
 
             var sw = Stopwatch.StartNew();
 
-            GraphGeometry.Result geo;
-            lock (geometryLock) { geo = readyGeometry; }
+            var geo = readyGeometry;
 
             // 绘制计划与"实际发指令"分离：计划是纯数据（GraphDrawPlan），
             // 这里只负责把计划翻译成 Painter2D 调用。好处是绘制逻辑
