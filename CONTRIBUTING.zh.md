@@ -58,10 +58,11 @@ https://github.com/VRChatCN-Kipfel/unity-git-bettergui.git
 
 ## 冒烟测试
 
-维护者可在 GitHub Actions 手动运行 **Unity batchmode smoke**。每次都并行执行 `2022.3.22f1` 和
-`6000.0.67f1`，不提供模式选项或仅预检分支。
+所有分支的推送和所有目标分支的 PR 都会自动触发 **Unity batchmode smoke**，也保留手动运行入口。
+每次都并行执行 `2022.3.22f1` 和 `6000.0.67f1`，不提供模式选项或仅预检分支。
 GameCI 使用 Actions Secrets `UNITY_EMAIL`、`UNITY_PASSWORD` 处理授权。
-每个版本检查 Git API、ZIP 历史导入和 Unity Version Control 历史导入。编辑器日志直接输出到任务中。PR 继续提供本地验证结果。
+来自 fork 的 PR 无法取得这些 Secrets，授权阶段可能失败；不会改用 `pull_request_target` 向外部代码提供凭证。
+每个版本检查 Git API、ZIP 历史导入和 Unity Version Control 历史导入。编辑器日志直接输出到任务中。PR 仍需提供本地验证结果。
 
 把包接进宿主 Unity 工程后，在 shell 里以批处理模式运行编辑器
 （`<宿主工程路径>` 指那个 Unity 工程）：

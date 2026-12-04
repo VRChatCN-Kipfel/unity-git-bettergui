@@ -65,11 +65,14 @@ Append `#v0.1.0` for a tagged release. This way you can use the tool window but 
 
 ## Smoke tests
 
-Maintainers can run **Unity batchmode smoke** manually in GitHub Actions. Every run tests
-`2022.3.22f1` and `6000.0.67f1` in parallel, without mode inputs or preflight-only branches.
+**Unity batchmode smoke** runs automatically on pushes to every branch and on pull requests targeting any branch.
+Manual runs remain available. Every run tests `2022.3.22f1` and `6000.0.67f1` in parallel,
+without mode inputs or preflight-only branches.
 GameCI handles activation using the `UNITY_EMAIL` and `UNITY_PASSWORD` Actions secrets.
+Fork pull requests cannot access these secrets and may fail activation; the workflow does not use
+`pull_request_target` to expose credentials to external code.
 Each version checks the Git API and both ZIP and Unity Version Control history imports.
-The Editor streams output into the job log. Pull requests still use local verification.
+The Editor streams output into the job log. Pull requests still require local verification.
 
 With the package wired into a host Unity project, run the editor in batch mode from a shell
 (`<host project path>` is that Unity project):
